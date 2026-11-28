@@ -230,8 +230,10 @@ pgroast batch 62 --out ../pgroast-2026-nov --status "Needs review" --concurrency
 | `--hint TEXT` | directed precedent lookup |
 | `--out DIR` | output directory; default `./pgroast-out/<slug>` (npm) or `out/<slug>` (clone) |
 | `--backend claude\|codex\|agy\|dual` | which installed CLI runs the model |
-| `--roast-level light\|medium\|dark` | intensity: constructive (`light`), balanced (`medium`), or harsh (`dark`) |
+| `--roast-level light\|medium\|dark` | verification depth: `light` (idea, thread & 2,547 precedents), `medium` (+ C/H/SQL diffs, `git apply`, `meson compile`, targeted tests), `dark` (+ live patched Postgres SQL stress & reflection) |
 | `--flavour NAME` | Fictional AI reviewer archetype (`default` House Blend, `edge-case-hunter`, `spec-lawyer`, `systems-architect`, `perf-hawk`, `storage-skeptic`, `index-specialist`, `production-dba`) |
+| `--focus TEXT` | Extra steering prompt to scrutinize specific risk areas deeply (aliases `--steer`, `--prompt`; repeatable). Feeds all 7 angles, Critic, Dark reflection, Synthesizer, and Dark live SQL stress planner |
+| `--focus-file PATH` | Load steering instructions from a text or Markdown file (alias `--steer-file`); works in both `pgroast` and `pgroast batch` |
 | `--self` | your own proposal before you send it; with `--proposal FILE` for a draft that has no thread yet |
 | `--rounds N` | extra reflection rounds after the first pass, default 0 |
 | `--no-enrich` | skip the reading of precedent threads and the relevance pass |

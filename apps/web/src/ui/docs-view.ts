@@ -314,6 +314,7 @@ export function renderDocsTab(params: {
     { cmd: "npx pgroast 7388 --level light", desc: "Roast one patch locally (idea, thread & 2,547 precedents — no account or Postgres needed)" },
     { cmd: "npx pgroast page ./pgroast-out/cf-7388/roast.json", desc: "Render a self-contained HTML report locally (zero LLM calls)" },
     { cmd: "npx pgroast 7388 --level medium --flavour edge-case-hunter", desc: "Code-aware roast: idea scrutiny + C/H/SQL diffs + git apply + meson compile + targeted tests" },
+    { cmd: 'npx pgroast 7388 --level dark --focus "Check WAL crash safety, lock ordering, and standby replay"', desc: "Steered roast: guide all 7 angles, Critic, and Dark live Postgres SQL tests toward specific risk areas (repeatable --focus or --focus-file notes.md)" },
     { cmd: "npx pgroast --self --proposal draft.txt --patch 0001.patch", desc: "Pre-check your own draft proposal privately before posting to pgsql-hackers" },
     { cmd: "npx pgroast login --token <pgroast_pub_...>", desc: "Save your publish-only token once in ~/.pgroast/auth.json (mode 0600) so npx pgroast recognizes you" },
     { cmd: "npx pgroast whoami", desc: "Show your saved publish token status and target hub" },
@@ -505,6 +506,10 @@ export function renderDocsTab(params: {
         <label>
           <span class="dim" style="font-size:11px;display:block;margin-bottom:3px;">CF # / Patch ID</span>
           <input type="text" id="pg-cli-target" value="7388" placeholder="Patch ID or CF #" />
+        </label>
+        <label style="grid-column:1 / -1;">
+          <span class="dim" style="font-size:11px;display:block;margin-bottom:3px;">Steering / focus prompt (optional — adds <code class="mono">--focus</code> to roast &amp; batch)</span>
+          <input type="text" id="pg-cli-focus" value="" placeholder='e.g. Check WAL logging, lock ordering under concurrent DDL, and pg_upgrade compatibility' />
         </label>
       </div>
       <div class="cli-bar">

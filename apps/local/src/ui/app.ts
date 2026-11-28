@@ -2456,9 +2456,13 @@ function renderWorkbenchView(): string {
 
         <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
           <div class="dim" style="font-size:11px;font-weight:600;margin-bottom:4px;">Run the same from CLI (<code>npx pgroast</code>):</div>
-          ${renderCmdSnippet(
+          <div id="roast-cli-snippet-wrap" data-base-cmd="${esc(
             `npx pgroast ${state.detail.entry.cf_id}${defBackend && defBackend !== "auto" ? ` --backend ${defBackend}` : ""} --level ${state.roastLevel} --flavour ${currentFlavourId} --publish`,
-          )}
+          )}">
+            ${renderCmdSnippet(
+              `npx pgroast ${state.detail.entry.cf_id}${defBackend && defBackend !== "auto" ? ` --backend ${defBackend}` : ""} --level ${state.roastLevel} --flavour ${currentFlavourId} --publish`,
+            )}
+          </div>
           <div style="margin-top:6px;">
             ${renderCmdSnippet(`npx pgroast pushback ${state.detail.entry.cf_id}`)}
           </div>
@@ -4670,6 +4674,18 @@ function bindViewEvents(): void {
     return val || fallback || undefined;
   };
 
+  const syncRoastCliSnippet = () => {
+    const wrap = document.getElementById("roast-cli-snippet-wrap");
+    if (!wrap) return;
+    const base = wrap.dataset.baseCmd || "";
+    const focusVal = ((document.getElementById("roast-focus") as HTMLTextAreaElement | null)?.value || "").trim().replace(/\s+/g, " ");
+    const full = focusVal ? `${base} --focus "${focusVal.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : base;
+    const codeEl = wrap.querySelector("code");
+    const copyBtn = wrap.querySelector<HTMLButtonElement>("[data-copy-text]");
+    if (codeEl) codeEl.textContent = full;
+    if (copyBtn) copyBtn.dataset.copyText = full;
+  };
+  document.getElementById("roast-focus")?.addEventListener("input", syncRoastCliSnippet);
   document.querySelectorAll<HTMLButtonElement>("[data-append-focus]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const ta = document.getElementById("roast-focus") as HTMLTextAreaElement | null;
@@ -4679,6 +4695,7 @@ function bindViewEvents(): void {
       if (!cur.includes(snippet)) {
         ta.value = cur ? `${cur}\n${snippet}` : snippet;
       }
+      syncRoastCliSnippet();
       ta.focus();
     });
   });
@@ -4686,6 +4703,7 @@ function bindViewEvents(): void {
     const ta = document.getElementById("roast-focus") as HTMLTextAreaElement | null;
     if (ta) {
       ta.value = "";
+      syncRoastCliSnippet();
       ta.focus();
     }
   });

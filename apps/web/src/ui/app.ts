@@ -2269,7 +2269,7 @@ function renderPatchPage(): string {
             <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast ${cfId} --level dark --publish">Copy</button>
           </div>
           <div class="dim" style="font-size:11px;margin-top:6px;">
-            First <code class="mono">--publish</code> signs you in automatically (saved in <code class="mono">~/.pgroast/auth.json</code>). Omit <code class="mono">--publish</code> to keep results local-only.
+            First <code class="mono">--publish</code> signs you in automatically (saved in <code class="mono">~/.pgroast/auth.json</code>). Omit <code class="mono">--publish</code> to keep results local-only. Add <code class="mono">--focus "…"</code> (or <code class="mono">--focus-file notes.md</code>) to steer deeper scrutiny.
           </div>
         </div>
 
@@ -3809,6 +3809,8 @@ function render(): void {
       const flavour = (document.getElementById("pg-cli-flavour") as HTMLSelectElement | null)?.value || "default";
       const level = (document.getElementById("pg-cli-level") as HTMLSelectElement | null)?.value || "light";
       const target = ((document.getElementById("pg-cli-target") as HTMLInputElement | null)?.value || "7388").trim() || "7388";
+      const focusRaw = ((document.getElementById("pg-cli-focus") as HTMLInputElement | null)?.value || "").trim();
+      const focusFlag = focusRaw ? ` --focus "${focusRaw.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : "";
 
       const mMatch = modelRaw.match(/^(.+?):(low|medium|high|xhigh|max|ultra)$/i);
       const baseModel = mMatch ? mMatch[1]! : modelRaw;
@@ -3825,14 +3827,14 @@ function render(): void {
       let built = "";
       if (cmd === "roast") {
         const fl = flavour === "auto-by-subsystem" ? "default" : flavour;
-        built = `${envPrefix}npx pgroast ${target} --backend ${backend} --level ${level} --flavour ${fl}`;
+        built = `${envPrefix}npx pgroast ${target} --backend ${backend} --level ${level} --flavour ${fl}${focusFlag}`;
       } else if (cmd === "contribute") {
         const qb = backend === "dual" ? "claude" : backend;
         built = `npx pgroast contribute --once --backend ${qb}${baseModel ? ` --model ${baseModel}` : ""}${effort ? ` --effort ${effort}` : ""} --flavour ${flavour} --level ${level} --publish`;
       } else if (cmd === "batch") {
         const fl = flavour === "auto-by-subsystem" ? "default" : flavour;
         const cfNum = /^\d{1,3}$/.test(target) ? target : "62";
-        built = `${envPrefix}npx pgroast batch ${cfNum} --out ./out/cf${cfNum} --status open --concurrency 3 --backend ${backend} --roast-level ${level} --flavour ${fl}`;
+        built = `${envPrefix}npx pgroast batch ${cfNum} --out ./out/cf${cfNum} --status open --concurrency 3 --backend ${backend} --roast-level ${level} --flavour ${fl}${focusFlag}`;
       } else if (cmd === "pushback") {
         built = `${envPrefix}npx pgroast pushback ${target} --backend ${backend}`;
       } else if (cmd === "shortlist") {
@@ -3845,7 +3847,7 @@ function render(): void {
       const outEl = document.getElementById("pg-cli-output");
       if (outEl) outEl.textContent = built;
     };
-    ["pg-cli-cmd", "pg-cli-backend", "pg-cli-model", "pg-cli-flavour", "pg-cli-level", "pg-cli-target"].forEach((id) => {
+    ["pg-cli-cmd", "pg-cli-backend", "pg-cli-model", "pg-cli-flavour", "pg-cli-level", "pg-cli-target", "pg-cli-focus"].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", updateCliPlayground);
       document.getElementById(id)?.addEventListener("input", updateCliPlayground);
     });
