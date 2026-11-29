@@ -2116,7 +2116,7 @@ function renderPatchPage(): string {
                 </div>
                 ${renderEvidenceStrip(evidenceBadges)}
                 ${modelsText ? `<div class="dim mono" style="font-size:11.5px;">Models: ${esc(modelsText)} · Confidence: ${esc(o.confidence || "medium")}</div>` : `<div class="dim" style="font-size:11.5px;">Confidence: ${esc(o.confidence || "medium")}</div>`}
-                ${o.focus_prompt?.trim() ? `<div class="sheet-callout" style="margin:6px 0 8px;"><strong>Steering focus:</strong> ${esc(o.focus_prompt.trim())}</div>` : ""}
+                ${o.focus_prompt?.trim() ? `<div class="sheet-callout" style="margin:6px 0 8px;"><strong>Steering focus:</strong> <em style="color:var(--muted);">“${esc(o.focus_prompt.trim())}”</em></div>` : ""}
                 <div class="opinion-body">${renderOpinionMarkdown(o.focus_prompt?.trim() ? (o.summary || "").replace(/^\*\*Steering focus:\*\*[^\n]*\n+/m, "") : (o.summary || ""))}</div>
               </article>
             `;

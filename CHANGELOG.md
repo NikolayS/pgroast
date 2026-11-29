@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.5.4 (2026-11-28)
+
+Publishes and displays `Steering focus` prompts on the Public App (`/patch/<id>` and `/roasts`), adds interactive `--focus` support to the `/docs` CLI Playground and Backoffice live CLI snippet, and adds continuous `--daemon` mode to `web:sync-hackers` and `web:sync-cf`.
+
+### Changes
+
+- **Steering focus publishing & UI (`src/publish.ts`, `apps/web/`, `apps/local/`, `README.md`):**
+  - `src/publish.ts` now sends `focus_prompt` in the opinion payload and includes `**Steering focus:**` in published Markdown.
+  - Added `focus_prompt` storage in `public_opinions`, a `Steered` badge on `/patch/<id>` and `/roasts`, and an italic quoted `Steering focus:` callout box above steered roast bodies.
+  - Added an interactive `Steering / focus prompt` input in the `/docs` CLI Playground, updated the Patch Detail CLI card, promoted `3. Steering / focus prompt` in the Personal Backoffice with a live-updating `npx pgroast ... --focus "..."` preview, and documented `--focus` / `--focus-file` in `README.md`.
+- **Continuous sync & Career Trajectory fixes (`apps/web/`):**
+  - Added `--daemon` and `--interval` polling to `web:sync-hackers` (with SHA no-op check when upstream master has not moved) and `web:sync-cf`.
+  - Filled zero-activity years and switched to compact `'YY` year labels on contributor Career Trajectory charts.
+
 ## v0.5.3 (2026-11-28)
 
 Adds custom steering and focus prompts across the roast pipeline, CLI, and Personal Backoffice (`--focus` / `--steer` / `--prompt` / `--focus-file`), plus `PgRoast` brand standardization and Stats/Hackers observatory upgrades.

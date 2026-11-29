@@ -2323,9 +2323,9 @@ function renderWorkbenchView(): string {
           </div>
         </div>
 
-        <div class="roast-focus-box" style="margin-top:10px;margin-bottom:10px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;">
-            <label for="roast-focus" style="font-size:12px;font-weight:600;color:var(--text);">Steering / focus prompt <span class="dim" style="font-weight:400;">(optional — passed to all reviewers &amp; Dark SQL planner)</span></label>
+        <div class="roast-section roast-focus-box" style="margin-top:10px;margin-bottom:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <label for="roast-focus" class="roast-section-label" style="margin:0;">3. Steering / focus prompt <span class="dim" style="font-weight:400;text-transform:none;letter-spacing:0;">(optional — passed to all reviewers &amp; Dark SQL planner)</span></label>
             <button type="button" id="roast-focus-clear" style="background:none;border:none;padding:0;font-size:11px;color:var(--dim);cursor:pointer;">Clear</button>
           </div>
           <textarea id="roast-focus" rows="2" placeholder="Optional: steer what to scrutinize deeply (e.g. WAL crash safety, lock ordering under concurrent DDL, logical replication, pg_upgrade catalog changes)…" style="width:100%;box-sizing:border-box;resize:vertical;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font:12.5px/1.45 inherit;"></textarea>
