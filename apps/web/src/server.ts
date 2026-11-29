@@ -1714,6 +1714,7 @@ export async function createWebHandler(opts?: {
           backend?: string;
           roast_level?: string;
           roast_flavour?: string;
+          focus_prompt?: string;
           models?: Record<string, string> | string;
           models_json?: Record<string, string> | string;
           verdict?: string;
@@ -1741,6 +1742,7 @@ export async function createWebHandler(opts?: {
           backend: (body.backend || "ai-harness").slice(0, 60),
           roast_level: body.roast_level || "medium",
           roast_flavour: body.roast_flavour || "default",
+          focus_prompt: body.focus_prompt || "",
           models: body.models ?? body.models_json,
           verdict: body.verdict.trim(),
           confidence: body.confidence || "medium",

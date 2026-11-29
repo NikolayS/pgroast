@@ -153,6 +153,7 @@ export interface PublishOpinionPayload {
   backend: string;
   roast_level: string;
   roast_flavour: string;
+  focus_prompt?: string;
   models: Record<string, string>;
   models_json: string;
   verdict: string;
@@ -165,6 +166,10 @@ export function buildRichOpinionMarkdown(roast: Roast): string {
 
   if (roast.verification?.evidenceBadges?.length) {
     parts.push(`**Verification:** ${roast.verification.evidenceBadges.join(" · ")}`);
+  }
+
+  if (roast.focus_prompt?.trim()) {
+    parts.push(`**Steering focus:** ${roast.focus_prompt.trim()}`);
   }
 
   if (roast.verdict_reasoning?.trim()) {
@@ -293,6 +298,7 @@ export function buildOpinionPayloadFromRoast(
     backend,
     roast_level: level,
     roast_flavour: flavour,
+    ...(roast.focus_prompt?.trim() ? { focus_prompt: roast.focus_prompt.trim().slice(0, 4000) } : {}),
     models: cleanModels,
     models_json: JSON.stringify(cleanModels),
     verdict: roast.verdict,

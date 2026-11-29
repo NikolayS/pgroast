@@ -244,6 +244,7 @@ interface OpinionItem {
   backend: string;
   roast_level?: string;
   roast_flavour?: string;
+  focus_prompt?: string;
   models_json: string;
   verdict: string;
   confidence: string;
@@ -2109,12 +2110,14 @@ function renderPatchPage(): string {
                   <div class="row" style="gap:6px;flex-wrap:wrap;">
                     <span class="opinion-model-badge mono">${esc(formatOpinionModelSpec(o.backend, o.models_json))}</span>
                     <span class="opinion-model-badge">${esc(formatOpinionProfile(o))}</span>
+                    ${o.focus_prompt?.trim() ? `<span class="tag-micro">Steered</span>` : ""}
                     ${verdictPill(o.verdict)}
                   </div>
                 </div>
                 ${renderEvidenceStrip(evidenceBadges)}
                 ${modelsText ? `<div class="dim mono" style="font-size:11.5px;">Models: ${esc(modelsText)} · Confidence: ${esc(o.confidence || "medium")}</div>` : `<div class="dim" style="font-size:11.5px;">Confidence: ${esc(o.confidence || "medium")}</div>`}
-                <div class="opinion-body">${renderOpinionMarkdown(o.summary || "")}</div>
+                ${o.focus_prompt?.trim() ? `<div class="sheet-callout" style="margin:6px 0 8px;"><strong>Steering focus:</strong> ${esc(o.focus_prompt.trim())}</div>` : ""}
+                <div class="opinion-body">${renderOpinionMarkdown(o.focus_prompt?.trim() ? (o.summary || "").replace(/^\*\*Steering focus:\*\*[^\n]*\n+/m, "") : (o.summary || ""))}</div>
               </article>
             `;
               })
@@ -2842,7 +2845,7 @@ function getFilteredOpinions(): OpinionItem[] {
     if (m !== "all" && spec !== m) return false;
     if (q) {
       const title = resolveOpinionTitle(o);
-      const hay = `${o.cf_id} ${title} ${o.entry_authors || ""} ${o.contributor_name} ${o.contributor_handle} ${o.backend} ${spec} ${o.roast_flavour || ""} ${o.summary || ""}`.toLowerCase();
+      const hay = `${o.cf_id} ${title} ${o.entry_authors || ""} ${o.contributor_name} ${o.contributor_handle} ${o.backend} ${spec} ${o.roast_flavour || ""} ${o.focus_prompt || ""} ${o.summary || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2905,6 +2908,7 @@ function renderOpinionsRowsHtml(filtered: OpinionItem[]): string {
         <div class="issue-meta">
           ${verdictPill(o.verdict)}
           <span class="pill ${lvPillCls}" style="font-size:10.5px;padding:1px 7px;">${esc(formatOpinionProfile(o))}</span>
+          ${o.focus_prompt?.trim() ? `<span class="tag-micro" title="${esc(o.focus_prompt.trim())}">Steered</span>` : ""}
           <span class="tag-micro mono">${esc(formatOpinionModelSpec(o.backend, o.models_json))}</span>
           <span class="tag-micro">${esc(o.contributor_name)} (@${esc(o.contributor_handle)})</span>
           ${extractOpinionEvidence(o)
