@@ -84,15 +84,15 @@ export function buildQuotaAgentPrompt(origin: string): string {
   return [
     "Set up PgRoast weekly quota auto-contribute on this machine so unused weekly OAuth quota (Claude, Codex, or Antigravity) roasts open Postgres CommitFest patches right before reset:",
     "",
-    "1. Make sure pgroast is cloned and dependencies are installed (`bun install`), and run `bun run src/cli.ts doctor` to see which AI CLIs are signed in.",
+    "1. Run `npx pgroast doctor` (requires Node.js >= 18; no Bun or repo clone needed) to see which AI CLIs are signed in.",
     `2. Initialize the auto-contribute config pointing at ${origin}:`,
-    `   bun run src/cli.ts contribute --init --hub ${origin}`,
+    `   npx pgroast contribute --init --hub ${origin}`,
     "3. Ask me for:",
     "   - Which AI CLIs to enable (claude, codex, agy) and each subscription's weekly reset day/hour (UTC)",
     "   - How many hours before reset to start (default: 18) and max patches per window (default: 5)",
-    "   - Whether to auto-publish sanitized roasts to the Public App (requires a publish-only token from the Backoffice tab; default is local-only)",
-    "4. Run `bun run src/cli.ts contribute --status` and `bun run src/cli.ts contribute --dry-run` so I can verify the next queued patch and reviewer archetype.",
-    "5. Show me how to either run it via hourly cron (`0 * * * * bun run src/cli.ts contribute --auto`) or trigger it from the Personal Backoffice Settings card.",
+    "   - Whether to auto-publish sanitized roasts to the Public App (default is local-only)",
+    "4. Run `npx pgroast contribute --status` and `npx pgroast contribute --dry-run` so I can verify the next queued patch and reviewer archetype.",
+    "5. Show me how to either run it via hourly cron (`0 * * * * npx pgroast contribute --auto`) or trigger it from the Personal Backoffice Settings card.",
   ].join("\n");
 }
 

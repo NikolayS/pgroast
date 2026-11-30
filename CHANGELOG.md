@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.5.6 (2026-11-30)
+
+`npx pgroast` now runs natively on **plain Node.js ≥ 18 with zero Bun required**, and adds Cloudflare Access header support (`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` / `CF_ACCESS_JWT`) plus clear gate detection when publishing to a hub behind Cloudflare Access.
+
+### Changes
+
+- **Zero-Bun `npx pgroast` (`bin/pgroast.mjs`, `package.json`, `src/`):**
+  - Replaced all Bun-only runtime calls in `src/` (`Bun.which`, `Bun.serve`, `Bun.spawn`, `import.meta.dir`, `import.meta.main`, and top-level `Bun.sql` import) with standard Node.js built-ins.
+  - Added `build:cli` / `prepack` (`bun build src/cli.ts --target=node --outfile=dist/cli.mjs`) so the npm package ships a self-contained Node.js ESM bundle (`dist/cli.mjs`) executed directly by `node`.
+  - Added Node.js `psql` (`-w --no-password`) and raw TCP/Unix socket probing to `npx pgroast init` so machine & Postgres auto-detection works cleanly under plain Node.js without password prompts.
+- **Cloudflare Access support (`src/publish.ts`, `src/contribute.ts`):**
+  - Automatically attaches `CF-Access-Client-Id` / `CF-Access-Client-Secret` (from `CF_ACCESS_CLIENT_ID`/`SECRET` or `PGROAST_CF_ACCESS_*`) and `cf-access-jwt-assertion` (from `CF_ACCESS_JWT` / `PGROAST_CF_ACCESS_JWT`) to hub API calls.
+  - Detects Cloudflare Access `302` login redirects / `Cloudflare-Access` challenges and surfaces clear instructions (Service Token / `cloudflared access token` or `/api/v1/*` Bypass policy).
+- **Updated `/connect`, `/docs`, `/contribute`, and `README.md` (`apps/web/`, `README.md`):**
+  - Replaced user-facing `bun run src/cli.ts` commands with `npx pgroast` and removed the Bun requirement from CLI quickstart instructions.
+
 ## v0.5.5 (2026-11-30)
 
 Adds cross-platform one-line onboarding (`npx pgroast init`, aliases `setup` / `quickstart` / `onboard`) that honors any local Postgres setup (zero-DB bundled mode, Homebrew, Postgres.app, Linux native sockets, Docker/Podman containers, Windows/WSL TCP, or custom DSN) and supports both human interactive and AI-agent (`--json` / `--agent` / `--yes`) flows.

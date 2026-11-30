@@ -11,6 +11,7 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   isValidRoastFlavour,
   isValidRoastLevel,
@@ -333,4 +334,6 @@ export async function batchMain(argv: string[]): Promise<number> {
   }
 }
 
-if (import.meta.main) process.exit(await batchMain(process.argv.slice(2)));
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exit(await batchMain(process.argv.slice(2)));
+}

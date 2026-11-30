@@ -8,7 +8,7 @@ Every roast starts by scrutinizing the **idea and design** (Review Pyramid + 2,5
 
 ## Quick start (one line)
 
-**In your terminal** (macOS, Linux, WSL, or Windows — needs Bun ≥ 1.3.5 and one logged-in AI CLI: `claude`, `codex`, or `agy`):
+**In your terminal** (macOS, Linux, WSL, or Windows — needs **Node.js ≥ 18 (`npx`)** and one logged-in AI CLI: `claude`, `codex`, or `agy`; **no Bun or local Postgres required**):
 
 ```bash
 npx pgroast init
@@ -17,7 +17,7 @@ npx pgroast init
 `npx pgroast init` inspects your machine and honors however you run Postgres — **zero-DB bundled mode** (all 2,547 historical precedents built in, no Postgres needed), **Homebrew**, **Postgres.app**, **Linux native**, **Docker / Podman containers**, **Windows / WSL**, or any custom DSN — and saves `~/.pgroast/config.json`.
 
 - Zero prompts: `npx pgroast init --yes` (or `--zero-db --yes`, or `--dsn postgres://... --yes`)
-- Roast right away (no setup needed for Light): `npx pgroast 7388 --level light` (add `--publish` to share on `pgroast.postgres.ai` with automatic first-run sign-in)
+- Roast right away (no setup needed for Light): `npx pgroast 7388 --level light` (add `--publish` to share on `pgroast.postgres.ai` with automatic first-run sign-in; if a hub is behind Cloudflare Access, pass `CF_ACCESS_CLIENT_ID` + `CF_ACCESS_CLIENT_SECRET` or `CF_ACCESS_JWT`)
 
 **Or paste one line into your AI coding agent** (Claude Code, Codex, Cursor, Windsurf, or Antigravity):
 
@@ -29,18 +29,18 @@ Live public hub: **[https://pgroast.postgres.ai](https://pgroast.postgres.ai)** 
 
 ### Optional: Install Personal Backoffice (full local web UI)
 
-Want the full local web workbench (`http://127.0.0.1:3432`: diff viewer, Work Items, Roast Studio, Gmail drafts)? Paste this into your AI coding agent:
+Want the full local web workbench (`http://127.0.0.1:3432`: diff viewer, Work Items, Roast Studio, Gmail drafts)? The Backoffice uses Bun + Postgres; paste this into your AI coding agent:
 
 ```text
 Install and configure the PgRoast Personal Backoffice on this machine:
 
-1. Check prerequisites: git, bun (>= 1.3.5), Postgres (any local install: Homebrew, Postgres.app, Linux package, Windows/WSL, or Docker/Podman container), and at least one signed-in AI CLI (claude, codex, or agy).
+1. Check prerequisites: git, bun (>= 1.3.5; install if missing), Postgres (any local install: Homebrew, Postgres.app, Linux package, Windows/WSL, or Docker/Podman container), and at least one signed-in AI CLI (claude, codex, or agy).
 2. Clone https://github.com/NikolayS/pgroast.git (or git pull if already cloned) and run `bun install`.
-3. Run `bun run src/cli.ts init --json` to detect local Postgres setups:
+3. Run `npx pgroast init --json` to detect local Postgres setups:
    - If a local or containerized Postgres is already running, reuse it and write `.env` with matching `PGROAST_DSN` and `PGROAST_DATABASE_URL`.
    - Otherwise start the bundled Postgres 19 container (`docker compose -f apps/local/docker-compose.yml up -d`) and copy `.env.example` to `.env`.
 4. Set `PGROAST_PUBLIC_HUB_URL=https://pgroast.postgres.ai` in `.env`.
-5. Run `bun run src/cli.ts init-db` to load the 2,547-row precedent index, and `bun run src/cli.ts doctor` to verify my AI CLI login.
+5. Run `npx pgroast init-db` to load the 2,547-row precedent index, and `npx pgroast doctor` to verify my AI CLI login.
 6. Start the local Backoffice with `bun run app:local`, verify http://127.0.0.1:3432 responds, and show me the link plus optional settings (CommitFest login, publish token, local Postgres git clone) I can configure next.
 ```
 
@@ -50,7 +50,7 @@ Install and configure the PgRoast Personal Backoffice on this machine:
 
 Given a `pgsql-hackers` thread or CommitFest entry, `pgroast` checks earlier rejected attempts and reverts, raises the strongest objections with concrete failure scenarios, and checks 15 Postgres touch points. A Critic pass then tries to refute every objection so only solid findings survive.
 
-Version: `v0.5.5`. The CLI writes local files only unless you explicitly pass `--publish`, run `pgroast publish`, or opt-in to `pgroast contribute --publish`. The Personal Backoffice (`apps/local`) adds explicit-confirmation CommitFest actions, local Gmail drafts, and opt-in publishing of sanitized roasts to the Public App (`apps/web`).
+Version: `v0.5.6`. The CLI writes local files only unless you explicitly pass `--publish`, run `pgroast publish`, or opt-in to `pgroast contribute --publish`. The Personal Backoffice (`apps/local`) adds explicit-confirmation CommitFest actions, local Gmail drafts, and opt-in publishing of sanitized roasts to the Public App (`apps/web`).
 
 ## What you get
 

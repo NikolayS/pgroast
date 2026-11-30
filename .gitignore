@@ -1,6 +1,7 @@
 data/cache/
 apps/local/data/
 apps/web/dist/
+dist/
 node_modules/
 .venv/
 __pycache__/

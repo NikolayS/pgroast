@@ -1,17 +1,23 @@
 // Git source: commits whose message has a line starting with "Revert"
 // (git log --grep='^Revert' -i) in the local Postgres clone. Read-only.
 
-import { resolve as pathResolve } from "node:path";
+import { spawn } from "node:child_process";
+import { dirname, resolve as pathResolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { extractMsgids, flatUrl, touchPoints, type PrecedentRecord } from "./util.ts";
 
-export const PG_REPO = process.env.PGROAST_PG_REPO ?? pathResolve(import.meta.dir, "..", "..", "..", "postgres");
+export const PG_REPO =
+  process.env.PGROAST_PG_REPO ?? pathResolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "postgres");
 export const GITWEB = "https://git.postgresql.org/gitweb/?p=postgresql.git;a=commit;h=";
 
 export async function git(...args: string[]): Promise<{ out: string; code: number }> {
-  const p = Bun.spawn(["git", "-C", PG_REPO, ...args], { stdout: "pipe", stderr: "pipe" });
-  const out = await new Response(p.stdout).text();
-  const code = await p.exited;
-  return { out, code };
+  return new Promise((resolve) => {
+    const child = spawn("git", ["-C", PG_REPO, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const chunks: Buffer[] = [];
+    child.stdout.on("data", (c: Buffer) => chunks.push(c));
+    child.on("error", () => resolve({ out: "", code: 1 }));
+    child.on("close", (code) => resolve({ out: Buffer.concat(chunks).toString("utf8"), code: code ?? 1 }));
+  });
 }
 
 async function gitOk(...args: string[]): Promise<string> {

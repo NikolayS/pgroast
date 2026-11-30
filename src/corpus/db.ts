@@ -6,7 +6,7 @@
 // which fails, so the DSN is parsed here and a socket directory is turned
 // into Bun's `path` option (<dir>/.s.PGSQL.<port>).
 
-import { SQL } from "bun";
+import type { SQL } from "bun";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
@@ -57,6 +57,10 @@ export function parseDsn(dsn: string): Record<string, string> {
 }
 
 export function connect(dsn?: string): SQL {
+  const BunSQL = typeof Bun !== "undefined" ? (Bun as unknown as { SQL?: new (o: unknown) => SQL }).SQL : undefined;
+  if (!BunSQL) {
+    throw new Error("Postgres SQL driver requires Bun runtime; bundled zero-DB precedents are used automatically under Node.js.");
+  }
   const kv = parseDsn(resolveEffectiveDsn(dsn));
   const port = Number(kv.port ?? 5432);
   const opts: Record<string, unknown> = {
@@ -69,7 +73,7 @@ export function connect(dsn?: string): SQL {
   const host = kv.host ?? (platform() === "win32" ? "127.0.0.1" : "/tmp");
   if (host.startsWith("/")) opts.path = join(host, `.s.PGSQL.${port}`);
   else Object.assign(opts, { hostname: host, port });
-  return new SQL(opts as ConstructorParameters<typeof SQL>[0]);
+  return new BunSQL(opts);
 }
 
 /** Apply sql/schema.sql; try pg_trgm. Returns whether pg_trgm is usable. */

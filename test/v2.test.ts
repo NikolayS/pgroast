@@ -1666,4 +1666,30 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("Cloudflare Access headers & 302 login gate detection", async () => {
+    const { getCfAccessHeaders, isCloudflareAccessResponse, formatCloudflareAccessError } = await import("../src/publish.ts");
+    expect(
+      getCfAccessHeaders({
+        CF_ACCESS_CLIENT_ID: "cid-123",
+        CF_ACCESS_CLIENT_SECRET: "csec-456",
+        CF_ACCESS_JWT: "jwt-789",
+      }),
+    ).toEqual({
+      "CF-Access-Client-Id": "cid-123",
+      "CF-Access-Client-Secret": "csec-456",
+      "cf-access-jwt-assertion": "jwt-789",
+    });
+
+    const cfRedirect = new Response("<html><title>Sign in · Cloudflare Access</title></html>", {
+      status: 302,
+      headers: {
+        location: "https://postgres-ai.cloudflareaccess.com/cdn-cgi/access/login/pgroast.postgres.ai",
+        "www-authenticate": 'Cloudflare-Access resource_metadata="https://pgroast.postgres.ai/.well-known/..."',
+      },
+    });
+    expect(isCloudflareAccessResponse(cfRedirect)).toBe(true);
+    expect(isCloudflareAccessResponse(new Response('{"ok":true}', { status: 200 }))).toBe(false);
+    expect(formatCloudflareAccessError("https://pgroast.postgres.ai")).toContain("CF_ACCESS_CLIENT_ID");
+  });
 });

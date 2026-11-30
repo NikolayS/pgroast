@@ -9,7 +9,7 @@
 // evaluation the model cannot look up how a thread ended.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANGLES, validate, type Angle, type JsonSchema } from "./schema.ts";
@@ -171,7 +171,44 @@ export function resolveClaudeEnv(
 }
 
 export function onPath(bin: string): string | null {
-  return Bun.which(bin);
+  if (!bin) return null;
+  if (typeof Bun !== "undefined" && typeof Bun.which === "function") return Bun.which(bin);
+  const isWin = process.platform === "win32";
+  const sep = isWin ? ";" : ":";
+  const hasSep = bin.includes("/") || (isWin && bin.includes("\\"));
+  const exts = isWin
+    ? (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM")
+        .split(";")
+        .map((e) => e.trim())
+        .filter(Boolean)
+    : [""];
+  const check = (candidate: string): string | null => {
+    if (!existsSync(candidate)) return null;
+    try {
+      const st = statSync(candidate);
+      if (!st.isFile()) return null;
+      if (!isWin && (st.mode & 0o111) === 0) return null;
+      return candidate;
+    } catch {
+      return null;
+    }
+  };
+  if (hasSep) {
+    for (const ext of exts) {
+      const hit = check(ext && !bin.toLowerCase().endsWith(ext.toLowerCase()) ? `${bin}${ext}` : bin);
+      if (hit) return hit;
+    }
+    return check(bin);
+  }
+  for (const dir of (process.env.PATH || "").split(sep)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const name = ext && !bin.toLowerCase().endsWith(ext.toLowerCase()) ? `${bin}${ext}` : bin;
+      const hit = check(join(dir, name));
+      if (hit) return hit;
+    }
+  }
+  return null;
 }
 
 /** --backend / PGROAST_BACKEND, else claude when installed, else codex, else agy. */

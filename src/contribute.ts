@@ -267,19 +267,26 @@ export async function fetchNextPatchFromHub(opts: {
   if (opts.excludeCfIds?.length) qs.set("exclude", opts.excludeCfIds.join(","));
   if (opts.dryRun) qs.set("dry_run", "1");
 
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const { getCfAccessHeaders, isCloudflareAccessResponse, formatCloudflareAccessError } = await import("./publish.ts");
+  const hubBase = opts.hubUrl.replace(/\/$/, "");
+  const headers: Record<string, string> = { Accept: "application/json", ...getCfAccessHeaders() };
   // Never send publish credentials on anonymous dry-run queue previews.
   if (!opts.dryRun && opts.token?.trim()) headers.Authorization = `Bearer ${opts.token.trim()}`;
 
   const fn = opts.fetchFn ?? fetch;
-  const res = await fn(`${opts.hubUrl.replace(/\/$/, "")}/api/v1/contribute/next?${qs.toString()}`, {
+  const res = await fn(`${hubBase}/api/v1/contribute/next?${qs.toString()}`, {
+    method: opts.dryRun ? "GET" : "POST",
     headers,
     signal: AbortSignal.timeout(15_000),
   });
+  const text = await res.text();
+  if (isCloudflareAccessResponse(res, text)) {
+    throw new Error(formatCloudflareAccessError(hubBase));
+  }
   if (!res.ok) {
     throw new Error(`Public App /api/v1/contribute/next returned HTTP ${res.status}`);
   }
-  return (await res.json()) as NextPatchResponse;
+  return JSON.parse(text) as NextPatchResponse;
 }
 
 export async function runContributeCycle(opts: {
@@ -661,12 +668,16 @@ export async function contributeMain(argv: string[]): Promise<number> {
     console.log("");
 
     try {
+      const { getCfAccessHeaders, isCloudflareAccessResponse, formatCloudflareAccessError } = await import("./publish.ts");
       const res = await fetch(`${cfg.hubUrl}/api/v1/contribute/status`, {
-        headers: { Accept: "application/json" },
+        headers: { Accept: "application/json", ...getCfAccessHeaders() },
         signal: AbortSignal.timeout(10_000),
       });
-      if (res.ok) {
-        const cov = (await res.json()) as {
+      const text = await res.text();
+      if (isCloudflareAccessResponse(res, text)) {
+        console.log(formatCloudflareAccessError(cfg.hubUrl));
+      } else if (res.ok) {
+        const cov = JSON.parse(text) as {
           totalOpen: number;
           baselineRoastedOpen: number;
           opinionsTotal: number;

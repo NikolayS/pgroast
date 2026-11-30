@@ -11,6 +11,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { renderPage, safeUrl, siteFiles } from "./roast/page.ts";
 import type { Roast } from "./roast/schema.ts";
 import { loadPushbackInput, pushbackSlug, renderPushbackMarkdown, runPushback } from "./roast/pushback.ts";
@@ -396,8 +397,7 @@ async function initDb(): Promise<number> {
   return 0;
 }
 
-async function main(): Promise<number> {
-  const rawArgs = process.argv.slice(2);
+export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<number> {
   if (rawArgs.length === 0) {
     console.log(renderUsage());
     return 0;
@@ -593,7 +593,7 @@ async function main(): Promise<number> {
   return 0;
 }
 
-if (import.meta.main) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().then(
     (code) => process.exit(code),
     (e) => {

@@ -358,7 +358,7 @@ export function renderDocsTab(params: {
           <div class="viz-kicker">Step-by-Step Tutorial</div>
           <h2>Roast One Postgres Patch in 5 Minutes</h2>
           <div class="dim" style="font-size:12.5px;margin-top:3px;">
-            <strong>No Backoffice, no account, and nothing leaves your machine.</strong> You need <strong>Bun &ge; 1.3.5</strong> on <code class="mono">PATH</code> and one logged-in AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, or <code class="mono">agy</code>). Run directly with <code class="mono">npx pgroast</code> or <code class="mono">bunx pgroast</code>.
+            <strong>No Bun, no Backoffice, no account, and nothing leaves your machine.</strong> You only need <strong>Node.js &ge; 18 (<code class="mono">npx</code>)</strong> and one logged-in AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, or <code class="mono">agy</code>).
           </div>
         </div>
         <span class="pill p-ok">Uses your Claude / Codex login · Zero API keys</span>
@@ -388,7 +388,7 @@ export function renderDocsTab(params: {
             <strong>Run guided setup (or check CLIs)</strong>
           </div>
           <p class="muted" style="font-size:12.5px;margin:0;line-height:1.5;">
-            Detects Bun, your AI CLI login (<code class="mono">claude</code>, <code class="mono">codex</code>, or <code class="mono">agy</code>), and local/container Postgres — or picks zero-DB mode with no Postgres needed.
+            Detects Node.js, your AI CLI login (<code class="mono">claude</code>, <code class="mono">codex</code>, or <code class="mono">agy</code>), and local/container Postgres — or picks zero-DB mode with no Postgres needed.
           </p>
           <div class="qs-cmd">
             <code class="mono">npx pgroast init</code>

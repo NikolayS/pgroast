@@ -3,10 +3,22 @@
 // keeps unknown fields so the report can show them.
 
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { canonMsgid } from "../corpus/util.ts";
 
-export const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+function findEvalRoot(startDir: string): string {
+  let dir = startDir;
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return resolve(startDir, "..", "..");
+}
+
+export const REPO_ROOT = findEvalRoot(dirname(fileURLToPath(import.meta.url)));
 export const CASES_PATH = join(REPO_ROOT, "eval", "cases.json");
 
 export type Outcome = "rejected" | "accepted" | "reverted";

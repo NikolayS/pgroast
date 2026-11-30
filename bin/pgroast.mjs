@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Launcher for `npx pgroast`. PG Roast is written for Bun (TypeScript sources, Bun.sql), so this
-// small Node script handles fast --version checks directly and hands everything else to `bun`.
+// Launcher for `npx pgroast`.
+// Runs directly on Node.js >= 18 using the bundled `dist/cli.mjs` (zero Bun required!).
+// In an unbuilt git clone, falls back to `bun run src/cli.ts`.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -15,7 +16,21 @@ if (args.length === 1 && (args[0] === "-V" || args[0] === "-v" || args[0] === "-
     console.log(`pgroast ${pkg.version || "0.0.0"}`);
     process.exit(0);
   } catch {
-    // fall through to bun
+    // fall through
+  }
+}
+
+const bundled = join(root, "dist", "cli.mjs");
+if (existsSync(bundled)) {
+  const mod = await import(pathToFileURL(bundled).href);
+  if (typeof mod.main === "function") {
+    try {
+      const code = await mod.main(args);
+      process.exit(typeof code === "number" ? code : 0);
+    } catch (err) {
+      console.error(`pgroast: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
   }
 }
 
@@ -28,7 +43,7 @@ if (r.error) {
         ? 'powershell -c "irm bun.sh/install.ps1 | iex"'
         : "curl -fsSL https://bun.sh/install | bash";
     console.error(
-      `pgroast needs Bun 1.3.5 or later (https://bun.sh), and \`bun\` was not found on PATH.\nInstall it: ${installCmd}\nThen run:   npx pgroast init`,
+      `pgroast: dist/cli.mjs is not built yet, and \`bun\` was not found on PATH.\nInstall from npm (no Bun needed): npx pgroast@latest init\nOr install Bun for local development: ${installCmd}`,
     );
     process.exit(127);
   }

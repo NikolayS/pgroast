@@ -11,10 +11,22 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+function findPackageRoot(startDir: string): string {
+  let dir = startDir;
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return resolve(startDir, "..", "..");
+}
 
 export const USER_AGENT = "pgroast/0.1";
 export const MIN_INTERVAL_MS = 1100;
-export const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+export const REPO_ROOT = findPackageRoot(dirname(fileURLToPath(import.meta.url)));
 /** True when running from an installed package (npx, bunx, global install), not from a clone. */
 export const INSTALLED = /[\\/]node_modules[\\/]/.test(REPO_ROOT);
 /**

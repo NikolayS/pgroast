@@ -7,10 +7,51 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { normalizeRoastFlavour, normalizeRoastLevel } from "./roast/flavours.ts";
 import type { Roast } from "./roast/schema.ts";
+
+/** Optional Cloudflare Access authentication headers when the hub is behind a CF Access gate. */
+export function getCfAccessHeaders(env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const clientId = (env.PGROAST_CF_ACCESS_CLIENT_ID || env.CF_ACCESS_CLIENT_ID || "").trim();
+  const clientSecret = (env.PGROAST_CF_ACCESS_CLIENT_SECRET || env.CF_ACCESS_CLIENT_SECRET || "").trim();
+  if (clientId && clientSecret) {
+    headers["CF-Access-Client-Id"] = clientId;
+    headers["CF-Access-Client-Secret"] = clientSecret;
+  }
+  const jwt = (env.PGROAST_CF_ACCESS_JWT || env.CF_ACCESS_JWT || "").trim();
+  if (jwt) {
+    headers["cf-access-jwt-assertion"] = jwt;
+  }
+  return headers;
+}
+
+/** Detect whether an HTTP response was intercepted by a Cloudflare Access login gate. */
+export function isCloudflareAccessResponse(res: Response, bodyText = ""): boolean {
+  const wwwAuth = (res.headers.get("www-authenticate") || "").toLowerCase();
+  if (wwwAuth.includes("cloudflare-access")) return true;
+  const loc = (res.headers.get("location") || "").toLowerCase();
+  if (loc.includes("cloudflareaccess.com") || loc.includes("/cdn-cgi/access/login")) return true;
+  const finalUrl = (res.url || "").toLowerCase();
+  if (finalUrl.includes("cloudflareaccess.com") || finalUrl.includes("/cdn-cgi/access/login")) return true;
+  if (/cloudflare\s*access/i.test(bodyText) && /<html|<!doctype/i.test(bodyText)) return true;
+  return false;
+}
+
+export function formatCloudflareAccessError(hubBase: string): string {
+  return [
+    `Hub ${hubBase} is behind a Cloudflare Access login gate, which blocked the CLI API request.`,
+    `To publish through Cloudflare Access, either:`,
+    `  1. (Team / private hub) Pass a Cloudflare Access Service Token:`,
+    `     CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... npx pgroast ... --publish`,
+    `     or a user JWT via \`CF_ACCESS_JWT=$(cloudflared access token -app=${hubBase})\`,`,
+    `  2. (Public community hub) Add a Cloudflare Access Bypass rule for \`/api/v1/*\``,
+    `     (those endpoints already enforce Bearer publish tokens and rate limits).`,
+  ].join("\n");
+}
 
 export const DEFAULT_HUB_URL = "https://pgroast.postgres.ai";
 export const AUTH_FILE_PATH = join(homedir(), ".pgroast", "auth.json");
@@ -348,11 +389,15 @@ export async function publishRoastOpinion(opts: {
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${opts.token.trim()}`,
+      ...getCfAccessHeaders(),
     },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(20_000),
   });
   const text = await res.text();
+  if (isCloudflareAccessResponse(res, text)) {
+    throw new Error(formatCloudflareAccessError(hubBase));
+  }
   let parsed: { error?: string } = {};
   try {
     parsed = JSON.parse(text) as { error?: string };
@@ -447,40 +492,47 @@ async function runBrowserCliLogin(hubBase: string, log: (m: string) => void): Pr
     rejectAuth = rej;
   });
 
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req) {
-      const u = new URL(req.url);
-      if (u.pathname !== "/callback") {
-        return new Response("Not found", { status: 404 });
-      }
-      const st = (u.searchParams.get("state") || "").trim();
-      const tok = (u.searchParams.get("token") || "").trim();
-      const handle = (u.searchParams.get("handle") || "").trim();
-      if (st !== nonce || !tok.startsWith("pgroast_pub_")) {
-        return new Response("Invalid login callback.", { status: 400 });
-      }
-      setTimeout(() => resolveAuth({ token: tok, handle }), 50);
-      return new Response(
-        `<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#0b0c0e;color:#e7e9ee;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="text-align:center;max-width:400px;padding:24px;"><h2>Signed in to pgroast${handle ? ` as @${handle.replace(/[<>&"]/g, "")}` : ""}</h2><p style="color:#9ca3b5;">You can close this tab and return to your terminal.</p></div></body></html>`,
-        { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
-      );
-    },
+  const server = createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (u.pathname !== "/callback") {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+      return;
+    }
+    const st = (u.searchParams.get("state") || "").trim();
+    const tok = (u.searchParams.get("token") || "").trim();
+    const handle = (u.searchParams.get("handle") || "").trim();
+    if (st !== nonce || !tok.startsWith("pgroast_pub_")) {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Invalid login callback.");
+      return;
+    }
+    setTimeout(() => resolveAuth({ token: tok, handle }), 50);
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(
+      `<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#0b0c0e;color:#e7e9ee;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="text-align:center;max-width:400px;padding:24px;"><h2>Signed in to PgRoast${handle ? ` as @${handle.replace(/[<>&"]/g, "")}` : ""}</h2><p style="color:#9ca3b5;">You can close this tab and return to your terminal.</p></div></body></html>`,
+    );
   });
+
+  await new Promise<void>((res, rej) => {
+    server.once("error", rej);
+    server.listen(0, "127.0.0.1", () => res());
+  });
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
 
   const timer = setTimeout(() => {
     rejectAuth(new Error("Browser sign-in timed out after 2 minutes."));
   }, 120_000);
 
   try {
-    const authUrl = `${hubBase}/auth/cli?port=${server.port}&state=${encodeURIComponent(nonce)}`;
+    const authUrl = `${hubBase}/auth/cli?port=${port}&state=${encodeURIComponent(nonce)}`;
     log(`Opening browser to sign in: ${authUrl}`);
     openBrowserUrl(authUrl);
     return await done;
   } finally {
     clearTimeout(timer);
-    server.stop(true);
+    server.close();
   }
 }
 
@@ -524,17 +576,23 @@ export async function ensurePublishAuth(opts: {
   }
 
   // Probe hub health to check whether browser OAuth is configured.
+  const cfHeaders = getCfAccessHeaders();
   let oauthAvailable = false;
   try {
     const hr = await fn(`${hubBase}/api/v1/health`, {
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", ...cfHeaders },
       signal: AbortSignal.timeout(5000),
     });
+    const hText = await hr.text();
+    if (isCloudflareAccessResponse(hr, hText)) {
+      throw new Error(formatCloudflareAccessError(hubBase));
+    }
     if (hr.ok) {
-      const h = (await hr.json()) as { oauth?: { githubConfigured?: boolean; googleConfigured?: boolean } };
+      const h = JSON.parse(hText) as { oauth?: { githubConfigured?: boolean; googleConfigured?: boolean } };
       oauthAvailable = Boolean(h.oauth?.githubConfigured || h.oauth?.googleConfigured);
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof Error && e.message.includes("Cloudflare Access")) throw e;
     // continue to cli-register attempt
   }
 
@@ -554,7 +612,7 @@ export async function ensurePublishAuth(opts: {
   const tryRegister = async (handle: string) =>
     fn(`${hubBase}/api/v1/auth/cli-register`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", ...cfHeaders },
       body: JSON.stringify({ handle, name: displayName, avatarUrl }),
       signal: AbortSignal.timeout(15_000),
     });
@@ -564,11 +622,16 @@ export async function ensurePublishAuth(opts: {
     const altHandle = sanitizeHandle(`${baseHandle.slice(0, 33)}-${randomBytes(2).toString("hex")}`);
     regRes = await tryRegister(altHandle);
   }
-  const regBody = (await regRes.json().catch(() => ({}))) as {
-    token?: string;
-    contributor?: { handle?: string; name?: string };
-    error?: string;
-  };
+  const regText = await regRes.text();
+  if (isCloudflareAccessResponse(regRes, regText)) {
+    throw new Error(formatCloudflareAccessError(hubBase));
+  }
+  let regBody: { token?: string; contributor?: { handle?: string; name?: string }; error?: string } = {};
+  try {
+    regBody = JSON.parse(regText) as typeof regBody;
+  } catch {
+    // non-JSON
+  }
   if (!regRes.ok || !regBody.token) {
     throw new Error(
       `Could not sign in to ${hubBase} (HTTP ${regRes.status}): ${regBody.error || "registration failed"}. Try: npx pgroast login --handle <your-handle>`,

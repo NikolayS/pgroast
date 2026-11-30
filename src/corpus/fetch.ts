@@ -12,10 +12,22 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+function findCorpusRoot(startDir: string): string {
+  let dir = startDir;
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return resolve(startDir, "..", "..");
+}
 
 export const USER_AGENT = "pgroast-research/0.1";
 const MIN_INTERVAL_MS = 1050;
-export const ROOT = resolve(import.meta.dir, "..", "..");
+export const ROOT = findCorpusRoot(dirname(fileURLToPath(import.meta.url)));
 export const CACHE_DIR = process.env.PGROAST_CACHE_DIR ?? join(ROOT, "data", "cache");
 
 export const fetchStats = { fetched: 0, cached: 0, failed: 0, notFound: 0 };

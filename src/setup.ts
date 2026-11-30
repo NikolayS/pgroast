@@ -16,6 +16,7 @@
 
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { homedir, platform, arch } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -66,6 +67,8 @@ export interface DetectedAiCli {
 export interface EnvironmentProbe {
   os: "macos" | "linux" | "wsl" | "windows";
   arch: string;
+  runtime: "bun" | "node";
+  nodeVersion: string | null;
   bunVersion: string | null;
   aiClis: DetectedAiCli[];
   recommendedBackend: BackendName | null;
@@ -271,54 +274,108 @@ function discoverPostgresContainers(runtimes: Array<"docker" | "podman">): Array
   return out;
 }
 
-/** Quick connectivity check using Bun.sql (works even without `psql` installed on the host!). */
-async function probePostgresConnection(dsn: string): Promise<{ reachable: boolean; serverVersion?: string; hasPrecedentDb?: boolean }> {
-  try {
-    const { SQL } = await import("bun");
-    const kv = parseDsn(dsn);
-    const port = Number(kv.port ?? 5432);
-    const baseOpts: Record<string, unknown> = {
-      username: kv.user ?? process.env.PGUSER ?? process.env.USER ?? "postgres",
-      max: 1,
-      idleTimeout: 2,
-      connectionTimeout: 2,
-    };
-    if (kv.password) baseOpts.password = kv.password;
-    const host = kv.host ?? "127.0.0.1";
-    if (host.startsWith("/")) baseOpts.path = join(host, `.s.PGSQL.${port}`);
-    else Object.assign(baseOpts, { hostname: host, port });
+/** Quick connectivity check: Bun.SQL under Bun; psql or raw TCP/Unix socket probe under Node.js. */
+async function probePostgresConnection(
+  dsn: string,
+  psqlBin?: string | null,
+): Promise<{ reachable: boolean; serverVersion?: string; hasPrecedentDb?: boolean }> {
+  const kv = parseDsn(dsn);
+  const port = Number(kv.port ?? 5432);
+  const host = kv.host ?? "127.0.0.1";
+  const targetDb = kv.dbname ?? "pgroast";
 
-    const tryDb = async (database: string): Promise<{ ok: boolean; version?: string; hasPrecedent?: boolean }> => {
-      const sql = new SQL({ ...baseOpts, database } as ConstructorParameters<typeof SQL>[0]);
-      try {
-        const res = await Promise.race([
-          sql`select current_setting('server_version') as v, to_regclass('public.precedent') is not null as has_p`,
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 2_000)),
-        ]);
-        const row = res[0] as { v?: string; has_p?: boolean } | undefined;
-        return { ok: true, version: row?.v?.split(" ")[0], hasPrecedent: Boolean(row?.has_p) };
-      } catch {
-        return { ok: false };
-      } finally {
-        await sql.close().catch(() => undefined);
+  // 1. Bun native SQL fast path
+  const BunSQL = typeof Bun !== "undefined" ? (Bun as unknown as { SQL?: new (o: unknown) => {
+    (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]>;
+    close: () => Promise<void>;
+  } }).SQL : undefined;
+  if (BunSQL) {
+    try {
+      const baseOpts: Record<string, unknown> = {
+        username: kv.user ?? process.env.PGUSER ?? process.env.USER ?? "postgres",
+        max: 1,
+        idleTimeout: 2,
+        connectionTimeout: 2,
+      };
+      if (kv.password) baseOpts.password = kv.password;
+      if (host.startsWith("/")) baseOpts.path = join(host, `.s.PGSQL.${port}`);
+      else Object.assign(baseOpts, { hostname: host, port });
+
+      const tryDb = async (database: string): Promise<{ ok: boolean; version?: string; hasPrecedent?: boolean }> => {
+        const sql = new BunSQL({ ...baseOpts, database });
+        try {
+          const res = await Promise.race([
+            sql`select current_setting('server_version') as v, to_regclass('public.precedent') is not null as has_p`,
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 2_000)),
+          ]);
+          const row = res[0] as { v?: string; has_p?: boolean } | undefined;
+          return { ok: true, version: row?.v?.split(" ")[0], hasPrecedent: Boolean(row?.has_p) };
+        } catch {
+          return { ok: false };
+        } finally {
+          await sql.close().catch(() => undefined);
+        }
+      };
+
+      const first = await tryDb(targetDb);
+      if (first.ok) return { reachable: true, serverVersion: first.version, hasPrecedentDb: first.hasPrecedent };
+      if (targetDb !== "postgres") {
+        const fallback = await tryDb("postgres");
+        if (fallback.ok) return { reachable: true, serverVersion: fallback.version, hasPrecedentDb: false };
       }
-    };
+      return { reachable: false };
+    } catch {
+      return { reachable: false };
+    }
+  }
 
-    const targetDb = kv.dbname ?? "pgroast";
-    const first = await tryDb(targetDb);
-    if (first.ok) {
-      return { reachable: true, serverVersion: first.version, hasPrecedentDb: first.hasPrecedent };
+  // 2. Node.js path: use psql if available for exact version + precedent check
+  if (psqlBin) {
+    const env = {
+      ...process.env,
+      ...(kv.host ? { PGHOST: kv.host } : {}),
+      ...(kv.port ? { PGPORT: kv.port } : {}),
+      ...(kv.user ? { PGUSER: kv.user } : {}),
+      ...(kv.password ? { PGPASSWORD: kv.password } : {}),
+      PGCONNECT_TIMEOUT: "2",
+    };
+    const queryDb = (db: string) =>
+      spawnSync(
+        psqlBin,
+        ["-w", "-XAtq", "-d", db, "-c", "select current_setting('server_version') || '|' || (to_regclass('public.precedent') is not null)::text"],
+        { env, encoding: "utf8", timeout: 2_500, stdio: ["ignore", "pipe", "pipe"] },
+      );
+    const r1 = queryDb(targetDb);
+    if (r1.status === 0 && r1.stdout.trim()) {
+      const [ver = "", hasP = ""] = r1.stdout.trim().split("|");
+      return { reachable: true, serverVersion: ver.split(" ")[0] || undefined, hasPrecedentDb: hasP === "true" || hasP === "t" };
     }
     if (targetDb !== "postgres") {
-      const fallback = await tryDb("postgres");
-      if (fallback.ok) {
-        return { reachable: true, serverVersion: fallback.version, hasPrecedentDb: false };
+      const r2 = queryDb("postgres");
+      if (r2.status === 0 && r2.stdout.trim()) {
+        const [ver = ""] = r2.stdout.trim().split("|");
+        return { reachable: true, serverVersion: ver.split(" ")[0] || undefined, hasPrecedentDb: false };
       }
     }
-    return { reachable: false };
-  } catch {
-    return { reachable: false };
   }
+
+  // 3. Pure Node.js fallback: raw socket/TCP connect check (no psql needed)
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (reachable: boolean) => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      resolve({ reachable });
+    };
+    const sock = host.startsWith("/")
+      ? createConnection(join(host, `.s.PGSQL.${port}`))
+      : createConnection({ host, port });
+    sock.setTimeout(1_500);
+    sock.once("connect", () => finish(true));
+    sock.once("timeout", () => finish(false));
+    sock.once("error", () => finish(false));
+  });
 }
 
 export function buildDsnForCandidate(opts: { host: string; port: number; dbname?: string; user?: string }): string {
@@ -335,7 +392,9 @@ export function buildDsnForCandidate(opts: { host: string; port: number; dbname?
 
 export async function probeEnvironment(env: Record<string, string | undefined> = process.env): Promise<EnvironmentProbe> {
   const osKind = detectOsKind();
-  const bunVersion = typeof Bun !== "undefined" ? Bun.version : null;
+  const isBun = typeof Bun !== "undefined";
+  const bunVersion = isBun ? Bun.version : null;
+  const nodeVersion = process.versions?.node || null;
 
   // 1. Detect AI CLIs (fast: PATH + --version only, no LLM calls)
   const aiClis: DetectedAiCli[] = CLI_BACKENDS.map((name) => {
@@ -468,7 +527,7 @@ export async function probeEnvironment(env: Record<string, string | undefined> =
       if (!c.dsn) {
         return { ...c, reachable: false };
       }
-      const r = await probePostgresConnection(c.dsn);
+      const r = await probePostgresConnection(c.dsn, psqlBin);
       return {
         ...c,
         reachable: r.reachable,
@@ -487,6 +546,8 @@ export async function probeEnvironment(env: Record<string, string | undefined> =
   return {
     os: osKind,
     arch: arch(),
+    runtime: isBun ? "bun" : "node",
+    nodeVersion,
     bunVersion,
     aiClis,
     recommendedBackend,
@@ -697,7 +758,8 @@ export function renderInitHelp(): string {
 
 function renderProbeSummary(probe: EnvironmentProbe): string {
   const lines: string[] = [];
-  lines.push(`PgRoast quickstart (${probe.os}/${probe.arch}, bun ${probe.bunVersion ?? "?"})`);
+  const rtLabel = probe.runtime === "bun" ? `bun ${probe.bunVersion ?? "?"}` : `node ${probe.nodeVersion ?? "?"}`;
+  lines.push(`PgRoast quickstart (${probe.os}/${probe.arch}, ${rtLabel})`);
   lines.push("");
   const foundClis = probe.aiClis.filter((c) => c.found);
   lines.push(
