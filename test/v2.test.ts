@@ -1667,19 +1667,43 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     }
   });
 
-  test("Cloudflare Access headers & 302 login gate detection", async () => {
-    const { getCfAccessHeaders, isCloudflareAccessResponse, formatCloudflareAccessError } = await import("../src/publish.ts");
-    expect(
-      getCfAccessHeaders({
-        CF_ACCESS_CLIENT_ID: "cid-123",
-        CF_ACCESS_CLIENT_SECRET: "csec-456",
-        CF_ACCESS_JWT: "jwt-789",
-      }),
-    ).toEqual({
-      "CF-Access-Client-Id": "cid-123",
-      "CF-Access-Client-Secret": "csec-456",
-      "cf-access-jwt-assertion": "jwt-789",
-    });
+  test("Cloudflare Access headers, auth.json persistence & 302 login gate detection", async () => {
+    const { getCfAccessHeaders, isCloudflareAccessResponse, formatCloudflareAccessError, saveAuth, loadSavedAuth } =
+      await import("../src/publish.ts");
+    const tmpDir = mkdtempSync(join(tmpdir(), "pgroast-cfauth-"));
+    const authFile = join(tmpDir, "auth.json");
+    try {
+      saveAuth(
+        {
+          hubUrl: "https://pgroast.postgres.ai",
+          token: "pgroast_pub_test1234567890",
+          cfAccessClientId: "saved-cid.access",
+          cfAccessClientSecret: "saved-csec",
+        },
+        authFile,
+      );
+      expect(loadSavedAuth(authFile)?.cfAccessClientId).toBe("saved-cid.access");
+      expect(getCfAccessHeaders({}, authFile)).toEqual({
+        "CF-Access-Client-Id": "saved-cid.access",
+        "CF-Access-Client-Secret": "saved-csec",
+      });
+      expect(
+        getCfAccessHeaders(
+          {
+            CF_ACCESS_CLIENT_ID: "cid-123",
+            CF_ACCESS_CLIENT_SECRET: "csec-456",
+            CF_ACCESS_JWT: "jwt-789",
+          },
+          authFile,
+        ),
+      ).toEqual({
+        "CF-Access-Client-Id": "cid-123",
+        "CF-Access-Client-Secret": "csec-456",
+        "cf-access-jwt-assertion": "jwt-789",
+      });
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
 
     const cfRedirect = new Response("<html><title>Sign in · Cloudflare Access</title></html>", {
       status: 302,
@@ -1690,6 +1714,6 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     });
     expect(isCloudflareAccessResponse(cfRedirect)).toBe(true);
     expect(isCloudflareAccessResponse(new Response('{"ok":true}', { status: 200 }))).toBe(false);
-    expect(formatCloudflareAccessError("https://pgroast.postgres.ai")).toContain("CF_ACCESS_CLIENT_ID");
+    expect(formatCloudflareAccessError("https://pgroast.postgres.ai")).toContain("--cf-client-id");
   });
 });

@@ -55,7 +55,7 @@ interface AppState {
   settings: AppSettings | null;
   identity: ContributorIdentity | null;
   cfAuth: CfAuthStatus | null;
-  hubStatus: { url: string; hasToken: boolean } | null;
+  hubStatus: { url: string; hasToken: boolean; hasCfAccess?: boolean } | null;
 
   shortlistTab: "top20" | "top50";
   shortlistKindFilter: "all" | "bugfix" | "feature" | "prod" | "my_topics";
@@ -901,7 +901,7 @@ async function loadHealth(): Promise<void> {
     cfAuth: CfAuthStatus;
     settings: AppSettings;
     identity?: ContributorIdentity;
-    hubStatus?: { url: string; hasToken: boolean };
+    hubStatus?: { url: string; hasToken: boolean; hasCfAccess?: boolean };
     aiSummary?: AppState["aiSummary"];
     skillsSummary?: AppState["skillsSummary"];
   }>("/api/health");
@@ -1244,7 +1244,7 @@ async function loadSettingsAndDoctor(): Promise<void> {
         settings: AppSettings;
         identity?: ContributorIdentity;
         cfAuth: CfAuthStatus;
-        hubStatus?: { url: string; hasToken: boolean };
+        hubStatus?: { url: string; hasToken: boolean; hasCfAccess?: boolean };
         aiSummary?: AppState["aiSummary"];
         skillsSummary?: AppState["skillsSummary"];
       }>("/api/settings"),
@@ -3700,9 +3700,12 @@ function renderSettingsView(): string {
         <div class="card">
           <div class="card-header">
             <h3>Public Companion Hub (Local → Public Sync)</h3>
-            <span class="pill ${state.hubStatus?.hasToken ? "pill-ok" : "pill-neutral"}">
-              ${state.hubStatus?.hasToken ? "Publish token set" : "Optional"}
-            </span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <span class="pill ${state.hubStatus?.hasToken ? "pill-ok" : "pill-neutral"}">
+                ${state.hubStatus?.hasToken ? "Publish token set" : "Optional"}
+              </span>
+              ${state.hubStatus?.hasCfAccess ? `<span class="pill pill-ok">CF Access set</span>` : ""}
+            </div>
           </div>
           <p class="muted" style="margin-top:0;font-size:12px;">
             Trust flows strictly <strong>local → public</strong>: push sanitized roasts or interactive CommitFest briefs to your Public App (e.g. <code>https://pgroast.postgres.ai</code>), and pull teammates' roasts. Your local Work Items, cookies, and skills never leave this machine.
@@ -3715,10 +3718,21 @@ function renderSettingsView(): string {
             <label>Publish-Only Token (stored AES-256-GCM encrypted in local PostgreSQL)</label>
             <input type="password" id="hub-token-input" placeholder="pgroast_pub_…" />
           </div>
+          <div class="form-grid" style="margin-top:8px;">
+            <div class="form-field">
+              <label>CF-Access-Client-Id <span class="dim">(optional — for Cloudflare Access)</span></label>
+              <input type="password" id="hub-cf-id-input" placeholder="${state.hubStatus?.hasCfAccess ? "Saved (leave blank to keep)" : "xxxxxxxx.access"}" />
+            </div>
+            <div class="form-field">
+              <label>CF-Access-Client-Secret <span class="dim">(optional — encrypted locally)</span></label>
+              <input type="password" id="hub-cf-secret-input" placeholder="${state.hubStatus?.hasCfAccess ? "Saved (leave blank to keep)" : "Service Token secret"}" />
+            </div>
+          </div>
           <div class="inline-row">
             <button type="button" class="btn btn-primary btn-sm" id="hub-save-btn">Save Companion Config</button>
             ${state.hubStatus?.url ? `<a class="btn btn-secondary btn-sm" href="${esc(state.hubStatus.url)}" target="_blank" rel="noopener">Open Companion ↗</a>` : ""}
             ${state.hubStatus?.hasToken ? `<button type="button" class="btn btn-danger btn-sm" id="hub-clear-btn">Clear Token</button>` : ""}
+            ${state.hubStatus?.hasCfAccess ? `<button type="button" class="btn btn-ghost btn-sm" id="hub-clear-cf-btn">Clear CF Access</button>` : ""}
           </div>
         </div>
 
@@ -5551,13 +5565,15 @@ function bindViewEvents(): void {
   document.getElementById("hub-save-btn")?.addEventListener("click", async () => {
     const url = (document.getElementById("hub-url-input") as HTMLInputElement).value.trim();
     const token = (document.getElementById("hub-token-input") as HTMLInputElement).value.trim();
+    const cfClientId = (document.getElementById("hub-cf-id-input") as HTMLInputElement | null)?.value.trim() || "";
+    const cfClientSecret = (document.getElementById("hub-cf-secret-input") as HTMLInputElement | null)?.value.trim() || "";
     try {
-      const res = await api<{ hubStatus: { url: string; hasToken: boolean } }>("/api/hub/token", {
+      const res = await api<{ hubStatus: { url: string; hasToken: boolean; hasCfAccess?: boolean } }>("/api/hub/token", {
         method: "POST",
-        body: JSON.stringify({ url, token }),
+        body: JSON.stringify({ url, token, cfClientId, cfClientSecret }),
       });
       state.hubStatus = res.hubStatus;
-      toast("Public Companion Hub config saved (token encrypted locally)", "ok");
+      toast("Public Companion Hub config saved (secrets encrypted locally)", "ok");
       await Promise.all([loadHealth(), loadSettingsAndDoctor()]);
     } catch (err) {
       toastError(err, "Failed to save Public Companion config");
@@ -5565,12 +5581,25 @@ function bindViewEvents(): void {
   });
   document.getElementById("hub-clear-btn")?.addEventListener("click", async () => {
     try {
-      const res = await api<{ hubStatus: { url: string; hasToken: boolean } }>("/api/hub/token", {
+      const res = await api<{ hubStatus: { url: string; hasToken: boolean; hasCfAccess?: boolean } }>("/api/hub/token", {
         method: "POST",
         body: JSON.stringify({ clear: true }),
       });
       state.hubStatus = res.hubStatus;
       toast("Cleared Public Companion publish token", "info");
+      await Promise.all([loadHealth(), loadSettingsAndDoctor()]);
+    } catch (err) {
+      toastError(err);
+    }
+  });
+  document.getElementById("hub-clear-cf-btn")?.addEventListener("click", async () => {
+    try {
+      const res = await api<{ hubStatus: { url: string; hasToken: boolean; hasCfAccess?: boolean } }>("/api/hub/token", {
+        method: "POST",
+        body: JSON.stringify({ clearCfAccess: true }),
+      });
+      state.hubStatus = res.hubStatus;
+      toast("Cleared Cloudflare Access Service Token", "info");
       await Promise.all([loadHealth(), loadSettingsAndDoctor()]);
     } catch (err) {
       toastError(err);

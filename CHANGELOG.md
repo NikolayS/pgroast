@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5.8 (2026-11-30)
+
+Adds full zero-Bypass Cloudflare Access Service Token support across both CLI (`npx pgroast login --cf-client-id ... --cf-client-secret ...`) and Personal Backoffice (`apps/local` Settings, AES-256-GCM encrypted).
+
+### Changes
+
+- **CLI Cloudflare Access persistence (`src/publish.ts`):**
+  - Added `--cf-client-id` and `--cf-client-secret` flags to `pgroast login`, saved in `~/.pgroast/auth.json` (mode `0600`) and sent automatically as `CF-Access-Client-Id` / `CF-Access-Client-Secret` on all hub requests (`--publish`, `publish`, `login`, `contribute`).
+  - `pgroast whoami` now reports whether a Cloudflare Access Service Token / JWT is configured.
+- **Personal Backoffice Cloudflare Access support (`apps/local/`):**
+  - Added AES-256-GCM encrypted `CF-Access-Client-Id` and `CF-Access-Client-Secret` storage in local Postgres (`apps/local/src/db.ts`) and Settings → Public Companion Hub UI (`apps/local/src/ui/app.ts`).
+  - Wired Cloudflare Access headers into `publishOpinionToHub`, `pullOpinionsFromHub`, `publishBriefToHub`, `/api/contribute/state`, and forwarded them to spawned Roast / Auto-Contribute CLI jobs.
+
 ## v0.5.7 (2026-11-30)
 
 Improves the first-run experience in the Personal Backoffice (`apps/local`) when starting with an empty local database.

@@ -520,9 +520,45 @@ export class AppDatabase {
     return decryptSecret(enc, this.secretKeyPath);
   }
 
-  async getHubStatus(): Promise<{ url: string; hasToken: boolean }> {
-    const [settings, tok] = await Promise.all([this.getSettings(), this.getHubTokenDecrypted()]);
-    return { url: settings.publicHubUrl || "", hasToken: Boolean(tok) };
+  async setHubCfAccess(clientId: string, clientSecret: string): Promise<void> {
+    if (clientId.trim()) {
+      await this.setRawSetting("hub_cf_client_id_enc", encryptSecret(clientId.trim(), this.secretKeyPath));
+    }
+    if (clientSecret.trim()) {
+      await this.setRawSetting("hub_cf_client_secret_enc", encryptSecret(clientSecret.trim(), this.secretKeyPath));
+    }
+  }
+
+  async clearHubCfAccess(): Promise<void> {
+    await this.sql.unsafe(`DELETE FROM ${this.t("settings")} WHERE key IN ('hub_cf_client_id_enc', 'hub_cf_client_secret_enc')`);
+  }
+
+  async getHubCfAccessDecrypted(): Promise<{ clientId: string; clientSecret: string }> {
+    const [encId, encSec] = await Promise.all([
+      this.getRawSetting("hub_cf_client_id_enc"),
+      this.getRawSetting("hub_cf_client_secret_enc"),
+    ]);
+    return {
+      clientId: encId ? decryptSecret(encId, this.secretKeyPath) : "",
+      clientSecret: encSec ? decryptSecret(encSec, this.secretKeyPath) : "",
+    };
+  }
+
+  async getHubStatus(): Promise<{ url: string; hasToken: boolean; hasCfAccess: boolean }> {
+    const [settings, tok, cf] = await Promise.all([
+      this.getSettings(),
+      this.getHubTokenDecrypted(),
+      this.getHubCfAccessDecrypted(),
+    ]);
+    const hasEnvCf = Boolean(
+      (process.env.PGROAST_CF_ACCESS_CLIENT_ID || process.env.CF_ACCESS_CLIENT_ID) &&
+        (process.env.PGROAST_CF_ACCESS_CLIENT_SECRET || process.env.CF_ACCESS_CLIENT_SECRET),
+    );
+    return {
+      url: settings.publicHubUrl || "",
+      hasToken: Boolean(tok),
+      hasCfAccess: Boolean((cf.clientId && cf.clientSecret) || hasEnvCf),
+    };
   }
 
   // ---------------- CommitFest Entries ----------------

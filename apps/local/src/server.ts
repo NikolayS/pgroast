@@ -22,7 +22,7 @@ import {
 } from "./services/github.ts";
 import { generateNikDraft, saveDraftToGmail, searchGmailThreads } from "./services/gmail.ts";
 import { detectAvailableAiBackends, runDoctor } from "./services/health.ts";
-import { publishBriefToHub, publishOpinionToHub, pullOpinionsFromHub } from "./services/hub.ts";
+import { buildHubCfAccessHeaders, publishBriefToHub, publishOpinionToHub, pullOpinionsFromHub } from "./services/hub.ts";
 import {
   computeResetWindowStatus,
   fetchNextPatchFromHub,
@@ -948,7 +948,14 @@ export async function createAppHandler(opts?: {
 
         // ---- Public Companion Hub (Local -> Public ONLY) ----
         if (method === "POST" && path === "/api/hub/token") {
-          const body = await readBody<{ token?: string; url?: string; clear?: boolean }>(req);
+          const body = await readBody<{
+            token?: string;
+            url?: string;
+            cfClientId?: string;
+            cfClientSecret?: string;
+            clear?: boolean;
+            clearCfAccess?: boolean;
+          }>(req);
           if (body.url !== undefined) {
             await db.updateSettings({ publicHubUrl: body.url.trim() });
           }
@@ -957,9 +964,18 @@ export async function createAppHandler(opts?: {
             await db.logAudit("hub_token_cleared", "hub", {});
             return json({ ok: true, hubStatus: await db.getHubStatus() });
           }
+          if (body.clearCfAccess) {
+            await db.clearHubCfAccess();
+            await db.logAudit("hub_cf_access_cleared", "hub", {});
+            return json({ ok: true, hubStatus: await db.getHubStatus() });
+          }
           if (body.token?.trim()) {
             await db.setHubToken(body.token.trim());
             await db.logAudit("hub_token_saved", "hub", {});
+          }
+          if (body.cfClientId?.trim() || body.cfClientSecret?.trim()) {
+            await db.setHubCfAccess(body.cfClientId || "", body.cfClientSecret || "");
+            await db.logAudit("hub_cf_access_saved", "hub", {});
           }
           return json({ ok: true, hubStatus: await db.getHubStatus() });
         }
@@ -1026,8 +1042,9 @@ export async function createAppHandler(opts?: {
           }
           let coverage: unknown = null;
           try {
+            const cfHeaders = await buildHubCfAccessHeaders(db);
             const covRes = await fetch(`${cfg.hubUrl}/api/v1/contribute/status`, {
-              headers: { Accept: "application/json" },
+              headers: { Accept: "application/json", ...cfHeaders },
               signal: AbortSignal.timeout(6_000),
             });
             if (covRes.ok) coverage = await covRes.json();

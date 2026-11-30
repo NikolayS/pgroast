@@ -14,10 +14,18 @@ import { normalizeRoastFlavour, normalizeRoastLevel } from "./roast/flavours.ts"
 import type { Roast } from "./roast/schema.ts";
 
 /** Optional Cloudflare Access authentication headers when the hub is behind a CF Access gate. */
-export function getCfAccessHeaders(env: Record<string, string | undefined> = process.env): Record<string, string> {
+export function getCfAccessHeaders(
+  env: Record<string, string | undefined> = process.env,
+  authFilePath: string = AUTH_FILE_PATH,
+): Record<string, string> {
   const headers: Record<string, string> = {};
-  const clientId = (env.PGROAST_CF_ACCESS_CLIENT_ID || env.CF_ACCESS_CLIENT_ID || "").trim();
-  const clientSecret = (env.PGROAST_CF_ACCESS_CLIENT_SECRET || env.CF_ACCESS_CLIENT_SECRET || "").trim();
+  let clientId = (env.PGROAST_CF_ACCESS_CLIENT_ID || env.CF_ACCESS_CLIENT_ID || "").trim();
+  let clientSecret = (env.PGROAST_CF_ACCESS_CLIENT_SECRET || env.CF_ACCESS_CLIENT_SECRET || "").trim();
+  if (!clientId || !clientSecret) {
+    const saved = loadSavedAuth(authFilePath);
+    if (!clientId && saved?.cfAccessClientId) clientId = saved.cfAccessClientId;
+    if (!clientSecret && saved?.cfAccessClientSecret) clientSecret = saved.cfAccessClientSecret;
+  }
   if (clientId && clientSecret) {
     headers["CF-Access-Client-Id"] = clientId;
     headers["CF-Access-Client-Secret"] = clientSecret;
@@ -43,13 +51,12 @@ export function isCloudflareAccessResponse(res: Response, bodyText = ""): boolea
 
 export function formatCloudflareAccessError(hubBase: string): string {
   return [
-    `Hub ${hubBase} is behind a Cloudflare Access login gate, which blocked the CLI API request.`,
-    `To publish through Cloudflare Access, either:`,
-    `  1. (Team / private hub) Pass a Cloudflare Access Service Token:`,
-    `     CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... npx pgroast ... --publish`,
-    `     or a user JWT via \`CF_ACCESS_JWT=$(cloudflared access token -app=${hubBase})\`,`,
-    `  2. (Public community hub) Add a Cloudflare Access Bypass rule for \`/api/v1/*\``,
-    `     (those endpoints already enforce Bearer publish tokens and rate limits).`,
+    `Hub ${hubBase} is behind a Cloudflare Access gate, which blocked the CLI API request.`,
+    `Save your Cloudflare Access Service Token once (stored mode 0600 in ~/.pgroast/auth.json):`,
+    `  npx pgroast login --cf-client-id <CLIENT_ID> --cf-client-secret <CLIENT_SECRET>`,
+    `Or pass env vars per command:`,
+    `  CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... npx pgroast ... --publish`,
+    `  (or CF_ACCESS_JWT=$(cloudflared access token -app=${hubBase}))`,
   ].join("\n");
 }
 
@@ -61,6 +68,8 @@ export interface SavedAuth {
   token: string;
   handle?: string;
   name?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
   savedAt: string;
 }
 
@@ -68,12 +77,17 @@ export function loadSavedAuth(authFilePath: string = AUTH_FILE_PATH): SavedAuth 
   try {
     if (!existsSync(authFilePath)) return null;
     const raw = JSON.parse(readFileSync(authFilePath, "utf8")) as Partial<SavedAuth>;
-    if (!raw.token || typeof raw.token !== "string") return null;
+    const token = typeof raw.token === "string" ? raw.token.trim() : "";
+    const cfAccessClientId = typeof raw.cfAccessClientId === "string" ? raw.cfAccessClientId.trim() : "";
+    const cfAccessClientSecret = typeof raw.cfAccessClientSecret === "string" ? raw.cfAccessClientSecret.trim() : "";
+    if (!token && !(cfAccessClientId && cfAccessClientSecret)) return null;
     return {
       hubUrl: typeof raw.hubUrl === "string" && raw.hubUrl.trim() ? raw.hubUrl.trim() : DEFAULT_HUB_URL,
-      token: raw.token.trim(),
+      token,
       handle: typeof raw.handle === "string" && raw.handle.trim() ? raw.handle.trim() : undefined,
       name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : undefined,
+      ...(cfAccessClientId ? { cfAccessClientId } : {}),
+      ...(cfAccessClientSecret ? { cfAccessClientSecret } : {}),
       savedAt: typeof raw.savedAt === "string" ? raw.savedAt : "",
     };
   } catch {
@@ -82,16 +96,28 @@ export function loadSavedAuth(authFilePath: string = AUTH_FILE_PATH): SavedAuth 
 }
 
 export function saveAuth(
-  auth: { hubUrl: string; token: string; handle?: string; name?: string },
+  auth: {
+    hubUrl: string;
+    token?: string;
+    handle?: string;
+    name?: string;
+    cfAccessClientId?: string;
+    cfAccessClientSecret?: string;
+  },
   authFilePath: string = AUTH_FILE_PATH,
 ): void {
   const dir = dirname(authFilePath);
   mkdirSync(dir, { recursive: true });
+  const existing = loadSavedAuth(authFilePath);
+  const cfId = (auth.cfAccessClientId ?? existing?.cfAccessClientId ?? "").trim();
+  const cfSec = (auth.cfAccessClientSecret ?? existing?.cfAccessClientSecret ?? "").trim();
   const data: SavedAuth = {
-    hubUrl: auth.hubUrl.trim().replace(/\/$/, "") || DEFAULT_HUB_URL,
-    token: auth.token.trim(),
-    ...(auth.handle?.trim() ? { handle: auth.handle.trim() } : {}),
-    ...(auth.name?.trim() ? { name: auth.name.trim() } : {}),
+    hubUrl: auth.hubUrl.trim().replace(/\/$/, "") || existing?.hubUrl || DEFAULT_HUB_URL,
+    token: (auth.token ?? existing?.token ?? "").trim(),
+    ...((auth.handle ?? existing?.handle)?.trim() ? { handle: (auth.handle ?? existing?.handle)!.trim() } : {}),
+    ...((auth.name ?? existing?.name)?.trim() ? { name: (auth.name ?? existing?.name)!.trim() } : {}),
+    ...(cfId ? { cfAccessClientId: cfId } : {}),
+    ...(cfSec ? { cfAccessClientSecret: cfSec } : {}),
     savedAt: new Date().toISOString(),
   };
   writeFileSync(authFilePath, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
@@ -738,11 +764,13 @@ export async function publishMain(argv: string[]): Promise<number> {
 
 const LOGIN_USAGE = `Usage: pgroast login [--handle NAME] [--name "Full Name"] [--hub URL]
        pgroast login --token <pgroast_pub_...> [--hub URL]
+       pgroast login --cf-client-id <ID> --cf-client-secret <SECRET> [--token <pgroast_pub_...>]
        pgroast login --logout
        pgroast whoami
 
   Signs in automatically (browser OAuth when configured on the hub, or instant CLI handle
-  registration) and saves your publish-only token in ~/.pgroast/auth.json (mode 0600).
+  registration) and saves your publish-only token (and optional Cloudflare Access Service
+  Token) in ~/.pgroast/auth.json (mode 0600).
   You can also just pass --publish on any roast (\`npx pgroast 7388 --level light --publish\`)
   and pgroast will sign you in automatically on the first run.`;
 
@@ -750,8 +778,11 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
   if (mode === "whoami") {
     const r = resolvePublishToken();
     const saved = loadSavedAuth();
+    const cfHdrs = getCfAccessHeaders();
+    const hasCf = Boolean(cfHdrs["CF-Access-Client-Id"] || cfHdrs["cf-access-jwt-assertion"]);
     if (!r.token) {
-      console.log("Not logged in to a pgroast Public App hub.");
+      console.log("Not logged in to a PgRoast Public App hub.");
+      if (hasCf) console.log("CF Access: Service Token / JWT configured.");
       console.log("Run `npx pgroast login` (or add `--publish` to any roast) to sign in automatically.");
       return 0;
     }
@@ -760,6 +791,7 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
     console.log(`Publish token configured (${prefix}…)`);
     console.log(`Source: ${r.source}`);
     console.log(`Hub:    ${process.env.PGROAST_PUBLIC_HUB_URL || r.hubUrl || DEFAULT_HUB_URL}`);
+    if (hasCf) console.log(`CF Access: ${cfHdrs["CF-Access-Client-Id"] ? "Service Token configured" : "JWT configured"}`);
     return 0;
   }
 
@@ -767,6 +799,8 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
   let hubUrl = process.env.PGROAST_PUBLIC_HUB_URL || DEFAULT_HUB_URL;
   let handleOverride = "";
   let nameOverride = "";
+  let cfClientId = "";
+  let cfClientSecret = "";
   let logout = false;
   const rest = [...argv];
   while (rest.length) {
@@ -782,6 +816,10 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
       handleOverride = rest.shift() || "";
     } else if (tok === "--name") {
       nameOverride = rest.shift() || "";
+    } else if (tok === "--cf-client-id") {
+      cfClientId = rest.shift() || "";
+    } else if (tok === "--cf-client-secret") {
+      cfClientSecret = rest.shift() || "";
     } else if (tok === "--logout") {
       logout = true;
     } else if (!token && tok.startsWith("pgroast_pub_")) {
@@ -801,6 +839,15 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
       console.log("No saved publish token found.");
     }
     return 0;
+  }
+
+  if ((cfClientId && !cfClientSecret) || (!cfClientId && cfClientSecret)) {
+    console.error("pgroast login: pass both --cf-client-id and --cf-client-secret together.");
+    return 2;
+  }
+  if (cfClientId && cfClientSecret) {
+    saveAuth({ hubUrl, cfAccessClientId: cfClientId, cfAccessClientSecret: cfClientSecret });
+    console.log(`Saved Cloudflare Access Service Token to ${AUTH_FILE_PATH} (mode 0600).`);
   }
 
   if (!token.trim()) {
@@ -823,7 +870,7 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
     return 2;
   }
 
-  saveAuth({ hubUrl, token });
+  saveAuth({ hubUrl, token, ...(cfClientId ? { cfAccessClientId: cfClientId, cfAccessClientSecret: cfClientSecret } : {}) });
   console.log(`Saved publish token (${token.trim().slice(0, 18)}…) to ${AUTH_FILE_PATH} (mode 0600).`);
   console.log(`Hub: ${hubUrl.replace(/\/$/, "")}`);
   console.log("Future `npx pgroast --publish` and `npx pgroast publish` runs will recognize you automatically.");

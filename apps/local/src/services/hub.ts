@@ -6,8 +6,37 @@ import { buildStatsReport } from "./stats.ts";
 
 const HUB_FETCH_TIMEOUT_MS = 15_000;
 
+export async function buildHubCfAccessHeaders(db: AppDatabase): Promise<Record<string, string>> {
+  const cf = await db.getHubCfAccessDecrypted();
+  const clientId = cf.clientId || (process.env.PGROAST_CF_ACCESS_CLIENT_ID || process.env.CF_ACCESS_CLIENT_ID || "").trim();
+  const clientSecret =
+    cf.clientSecret || (process.env.PGROAST_CF_ACCESS_CLIENT_SECRET || process.env.CF_ACCESS_CLIENT_SECRET || "").trim();
+  const headers: Record<string, string> = {};
+  if (clientId && clientSecret) {
+    headers["CF-Access-Client-Id"] = clientId;
+    headers["CF-Access-Client-Secret"] = clientSecret;
+  }
+  const jwt = (process.env.PGROAST_CF_ACCESS_JWT || process.env.CF_ACCESS_JWT || "").trim();
+  if (jwt) headers["cf-access-jwt-assertion"] = jwt;
+  return headers;
+}
+
 async function readSafeJson<T>(res: Response): Promise<T & { error?: string }> {
   const text = await res.text();
+  const wwwAuth = (res.headers.get("www-authenticate") || "").toLowerCase();
+  const loc = (res.headers.get("location") || "").toLowerCase();
+  const finalUrl = (res.url || "").toLowerCase();
+  if (
+    wwwAuth.includes("cloudflare-access") ||
+    loc.includes("cloudflareaccess.com") ||
+    finalUrl.includes("cloudflareaccess.com") ||
+    (/cloudflare\s*access/i.test(text) && /<html|<!doctype/i.test(text))
+  ) {
+    return {
+      error:
+        "Public Companion is behind Cloudflare Access. Add your CF-Access-Client-Id and CF-Access-Client-Secret in Settings -> Public Companion Hub.",
+    } as T & { error?: string };
+  }
   if (!text.trim()) return {} as T & { error?: string };
   try {
     return JSON.parse(text) as T & { error?: string };
@@ -100,11 +129,13 @@ export async function publishOpinionToHub(
     throw new Error(`Public-Confidentiality HARD BLOCK: ${msgs}`);
   }
 
+  const cfHeaders = await buildHubCfAccessHeaders(db);
   const res = await fetch(`${hubBase}/api/v1/publish/opinion`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
+      ...cfHeaders,
     },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(HUB_FETCH_TIMEOUT_MS),
@@ -125,8 +156,9 @@ export async function pullOpinionsFromHub(
   cfId: number,
 ): Promise<{ imported: number; totalRemote: number; hubUrl: string }> {
   const hubBase = resolveHubBase(settings);
+  const cfHeaders = await buildHubCfAccessHeaders(db);
   const res = await fetch(`${hubBase}/api/v1/entries/${cfId}/opinions`, {
-    headers: { Accept: "application/json" },
+    headers: { Accept: "application/json", ...cfHeaders },
     signal: AbortSignal.timeout(HUB_FETCH_TIMEOUT_MS),
   });
   const data = await readSafeJson<{
@@ -274,11 +306,13 @@ export async function publishBriefToHub(
     throw new Error(`Public-Confidentiality HARD BLOCK: ${msgs}`);
   }
 
+  const cfHeaders = await buildHubCfAccessHeaders(db);
   const res = await fetch(`${hubBase}/api/v1/publish/brief`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
+      ...cfHeaders,
     },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(30_000),

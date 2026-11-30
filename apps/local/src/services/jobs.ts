@@ -355,9 +355,16 @@ export class JobRunner {
 
     const extraEnv: Record<string, string> = {};
     if (shouldPublish) {
-      const hubTok = await this.db.getHubTokenDecrypted();
+      const [hubTok, cfAcc] = await Promise.all([
+        this.db.getHubTokenDecrypted(),
+        this.db.getHubCfAccessDecrypted(),
+      ]);
       if (hubTok) extraEnv.PGROAST_PUBLISH_TOKEN = hubTok;
       if (settings.publicHubUrl) extraEnv.PGROAST_PUBLIC_HUB_URL = settings.publicHubUrl;
+      if (cfAcc.clientId && cfAcc.clientSecret) {
+        extraEnv.PGROAST_CF_ACCESS_CLIENT_ID = cfAcc.clientId;
+        extraEnv.PGROAST_CF_ACCESS_CLIENT_SECRET = cfAcc.clientSecret;
+      }
     }
     if (params.claudeModel) {
       extraEnv.PGROAST_ROASTER_MODEL = params.claudeModel;
@@ -885,7 +892,10 @@ echo "=== Build & test complete (PGPORT=${pgPort}) ==="
     else if (params.publish === false) args.push("--no-publish");
     if (settings.publicHubUrl) args.push("--hub", settings.publicHubUrl);
 
-    const token = await this.db.getHubTokenDecrypted();
+    const [token, cfAcc] = await Promise.all([
+      this.db.getHubTokenDecrypted(),
+      this.db.getHubCfAccessDecrypted(),
+    ]);
     const id = makeJobId("contribute");
     const logPath = join(LOGS_DIR, `${id}.log`);
     const modelLabel = params.model ? `${params.model}${params.effort ? `:${params.effort}` : ""}` : params.mode;
@@ -901,6 +911,10 @@ echo "=== Build & test complete (PGPORT=${pgPort}) ==="
     const extraEnv: Record<string, string> = {};
     if (token) extraEnv.PGROAST_PUBLISH_TOKEN = token;
     if (settings.publicHubUrl) extraEnv.PGROAST_PUBLIC_HUB_URL = settings.publicHubUrl;
+    if (cfAcc.clientId && cfAcc.clientSecret) {
+      extraEnv.PGROAST_CF_ACCESS_CLIENT_ID = cfAcc.clientId;
+      extraEnv.PGROAST_CF_ACCESS_CLIENT_SECRET = cfAcc.clientSecret;
+    }
     if (params.backend === "codex" && params.model) extraEnv.PGROAST_CODEX_MODEL = params.model;
     if (params.effort) extraEnv.PGROAST_CODEX_EFFORT = params.effort;
 
