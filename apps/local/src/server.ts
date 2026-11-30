@@ -315,7 +315,15 @@ export async function createAppHandler(opts?: {
         // ---- Import Batch ----
         if (method === "POST" && path === "/api/import/batch") {
           const body = await readBody<{ dir?: string }>(req);
-          const targetDir = body.dir || (await db.getSettings()).roastDataDir;
+          const targetDir = (body.dir || (await db.getSettings()).roastDataDir || "").trim();
+          if (!targetDir) {
+            return json({
+              imported: 0,
+              skipped: 0,
+              errors: ["No Roast Data Dir is configured in Settings yet. Click Sync CF #62 to load CommitFest patches, or set Roast Data Dir in Settings to import local batch folders."],
+              stats: await db.getVerdictStats(),
+            });
+          }
           const result = await db.importRoastBatch(targetDir);
           await db.logAudit("import_batch", targetDir, { imported: result.imported, skipped: result.skipped, errors: result.errors.length });
           return json({ ...result, stats: await db.getVerdictStats() });

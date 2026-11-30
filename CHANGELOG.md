@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.7 (2026-11-30)
+
+Improves the first-run experience in the Personal Backoffice (`apps/local`) when starting with an empty local database.
+
+### Changes
+
+- **Auto-sync & clear first-run empty state (`apps/local/src/ui/app.ts`, `apps/local/src/ui/index.html`, `apps/local/src/server.ts`):**
+  - Automatically triggers a one-time read-only CommitFest #62 sync on first open when `Total Entries` is `0`, instead of leaving the user staring at an empty table.
+  - Replaced the misleading `"No entries match this filter."` message on an empty DB with a first-run card and **`Sync CF #62 now`** / **`Open Setup guide`** buttons (plus a clear `"Browse in Explorer"` link when entries are synced but none roasted yet).
+  - Promoted **`Sync CF #62`** to the primary top-bar CTA and demoted **`Import Batch`** to a secondary action.
+  - Replaced the opaque `"Imported 0 roasts (1 errors)"` toast with the actual error reason (including a clear message when `Roast Data Dir` is not configured yet) and logged error details to DevTools Console.
+
 ## v0.5.6 (2026-11-30)
 
 `npx pgroast` now runs natively on **plain Node.js ≥ 18 with zero Bun required**, and adds Cloudflare Access header support (`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` / `CF_ACCESS_JWT`) plus clear gate detection when publishing to a hub behind Cloudflare Access.

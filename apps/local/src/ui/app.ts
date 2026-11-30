@@ -1353,6 +1353,29 @@ async function switchView(view: ViewId): Promise<void> {
 
 // ---------------- Renderers ----------------
 
+function renderEmptyDbRow(colspan: number, filteredFallbackHtml: string): string {
+  const totalInDb = state.stats?.TOTAL ?? 0;
+  if (totalInDb === 0) {
+    return `
+      <tr>
+        <td colspan="${colspan}" class="empty-state" style="padding:36px 20px;">
+          <div style="max-width:460px;margin:0 auto;">
+            <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px;">No CommitFest patches synced yet</div>
+            <div class="muted" style="font-size:12.5px;line-height:1.5;margin-bottom:14px;">
+              Sync open patches from <code>commitfest.postgresql.org</code> (read-only, ~5 s, no CommitFest login needed) to populate your local workbench.
+            </div>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" data-trigger-cf-sync="1">Sync CF #62 now</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-open-setup="1">Open Setup guide</button>
+            </div>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+  return filteredFallbackHtml;
+}
+
 function renderShortlistView(): string {
   const s = state.stats;
   const q = state.shortlistSearch.trim().toLowerCase();
@@ -1459,7 +1482,14 @@ function renderShortlistView(): string {
               state.loading.shortlist && filteredTop20.length === 0
                 ? `<tr><td colspan="6">${renderLoader(state.loadingMessage || "Loading Shortlist…")}</td></tr>`
                 : filteredTop20.length === 0
-                  ? `<tr><td colspan="6" class="empty-state">No entries match this filter.</td></tr>`
+                  ? renderEmptyDbRow(
+                      6,
+                      `<tr><td colspan="6" class="empty-state">${
+                        state.shortlist.length === 0 && !state.shortlistSearch.trim()
+                          ? `CommitFest entries are synced (${s.TOTAL ?? 0} patches), none roasted locally yet. <button type="button" class="btn btn-secondary btn-sm" data-switch-view="explorer" style="margin-left:8px;">Browse in Explorer →</button>`
+                          : "No entries match this filter."
+                      }</td></tr>`,
+                    )
                   : filteredTop20
                     .map(
                       (item, idx) => `
@@ -1529,7 +1559,7 @@ function renderShortlistView(): string {
           <tbody>
             ${
               filteredTop50.length === 0
-                ? `<tr><td colspan="6" class="empty-state">No closing/rethinking candidates yet.</td></tr>`
+                ? renderEmptyDbRow(6, `<tr><td colspan="6" class="empty-state">No closing/rethinking candidates yet.</td></tr>`)
                 : filteredTop50
                     .map(
                       (item, idx) => `
@@ -1957,7 +1987,10 @@ function renderExplorerView(): string {
             state.loading.explorer
               ? `<tr><td colspan="8">${renderLoader(state.loadingMessage || "Loading CommitFest entries…")}</td></tr>`
               : state.entries.length === 0
-                ? `<tr><td colspan="8" class="empty-state">No entries match the current filters. <button class="btn btn-secondary btn-sm" id="exp-clear-filters-btn" style="margin-left:8px;">Reset filters</button></td></tr>`
+                ? renderEmptyDbRow(
+                    8,
+                    `<tr><td colspan="8" class="empty-state">No entries match the current filters. <button class="btn btn-secondary btn-sm" id="exp-clear-filters-btn" style="margin-left:8px;">Reset filters</button></td></tr>`,
+                  )
                 : state.entries
                     .map((e) => {
                       let tags: string[] = [];
@@ -6642,9 +6675,9 @@ function initGlobalControls(): void {
   };
   document.getElementById("open-guide-btn")?.addEventListener("click", openGuideModal);
 
-  const runGlobalSync = async () => {
+  const runGlobalSync = async (silentStart = false) => {
     try {
-      toast("Syncing CommitFest PG20-3 (#62)…", "info");
+      if (!silentStart) toast("Syncing CommitFest PG20-3 (#62)…", "info");
       const res = await api<{ synced: number }>("/api/cf/sync", {
         method: "POST",
         body: JSON.stringify({ cfNumber: 62 }),
@@ -6655,27 +6688,54 @@ function initGlobalControls(): void {
       else if (state.view === "shortlist") await loadShortlist();
       else if (state.view === "stats") await loadStats();
     } catch (err) {
+      console.error("[PgRoast] CommitFest sync failed:", err);
       toastError(err, "CommitFest Sync failed", () => void runGlobalSync());
     }
   };
   document.getElementById("global-sync-btn")?.addEventListener("click", () => void runGlobalSync());
+  document.addEventListener("click", (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest("[data-trigger-cf-sync]")) {
+      void runGlobalSync();
+    } else if (target.closest("[data-open-setup]")) {
+      void openOnboarding(1);
+    } else {
+      const sw = target.closest<HTMLElement>("[data-switch-view]");
+      if (sw?.dataset.switchView) {
+        void switchView(sw.dataset.switchView as ViewId);
+      }
+    }
+  });
 
   const runGlobalImport = async () => {
     try {
-      const res = await api<{ imported: number; errors: string[] }>("/api/import/batch", {
+      const res = await api<{ imported: number; skipped?: number; errors: string[] }>("/api/import/batch", {
         method: "POST",
         body: JSON.stringify({}),
       });
-      toast(`Imported ${res.imported} roasts (${res.errors.length} errors)`, res.imported > 0 ? "ok" : "warn");
+      if (res.errors.length > 0) {
+        console.warn("[PgRoast] Import Batch warnings/errors:", res.errors);
+      }
+      if (res.imported > 0) {
+        const errSuffix = res.errors.length > 0 ? ` (${res.errors.length} warnings — see DevTools Console)` : "";
+        toast(`Imported ${res.imported} roasts${errSuffix}`, "ok");
+      } else if (res.errors.length > 0) {
+        toast(`Import Batch: ${res.errors[0]}`, "warn");
+      } else {
+        toast("Import Batch: no new roasts found in Roast Data Dir.", "info");
+      }
       await loadHealth();
       if (state.view === "shortlist") await loadShortlist();
       else if (state.view === "explorer") await loadEntries();
       else if (state.view === "stats") await loadStats();
     } catch (err) {
+      console.error("[PgRoast] Batch Import failed:", err);
       toastError(err, "Batch Import failed", () => void runGlobalImport());
     }
   };
   document.getElementById("global-import-btn")?.addEventListener("click", () => void runGlobalImport());
+  (window as unknown as { __pgroastGlobalSync?: (silent?: boolean) => Promise<void> }).__pgroastGlobalSync = runGlobalSync;
 
   // Keyboard shortcuts (⌘K / Ctrl+K focuses global search, 1-7 switch view, / focuses search, Escape closes modal/drawer)
   document.addEventListener("keydown", (ev) => {
@@ -6731,6 +6791,15 @@ async function boot(): Promise<void> {
   initGlobalControls();
   try {
     await Promise.all([loadHealth(), loadShortlist(), refreshJobsList(), loadWorkItems(), loadSavedSearches()]);
+    // First-run polish: if the local DB has 0 CommitFest entries, automatically sync CF #62 once (read-only)
+    if ((state.stats?.TOTAL ?? 0) === 0 && !sessionStorage.getItem("pgroast-autosync-attempted")) {
+      sessionStorage.setItem("pgroast-autosync-attempted", "1");
+      const fn = (window as unknown as { __pgroastGlobalSync?: (silent?: boolean) => Promise<void> }).__pgroastGlobalSync;
+      if (fn) {
+        toast("First run: syncing CommitFest #62 patches…", "info");
+        void fn(true);
+      }
+    }
     // Safe read-only GET handoff from public companion: http://127.0.0.1:3432/?cf=5879
     const cfParam = Number(new URL(window.location.href).searchParams.get("cf") || 0);
     if (cfParam > 0) {
