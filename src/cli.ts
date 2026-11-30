@@ -9,11 +9,8 @@
 // Writes roast.md, roast.json and roast-summary.txt to a local directory. It never posts
 // anything anywhere.
 
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
-import { DEFAULT_DSN, parseDsn } from "./corpus/db.ts";
 import { renderPage, safeUrl, siteFiles } from "./roast/page.ts";
 import type { Roast } from "./roast/schema.ts";
 import { loadPushbackInput, pushbackSlug, renderPushbackMarkdown, runPushback } from "./roast/pushback.ts";
@@ -81,13 +78,16 @@ export function renderUsage(useColor = Boolean(process.stdout.isTTY && !process.
     `  ${cmd("pgroast")} <command> [options]      Run a subcommand`,
     "",
     h("Quick Start:"),
+    `  ${cmd("pgroast init")}                                  ${d("Guided setup (zero-DB, local Postgres, Docker/Podman, or custom DSN)")}`,
+    `  ${cmd("pgroast init --agent")}                          ${d("Print a 1-paste onboarding prompt for your AI coding agent")}`,
     `  ${cmd("pgroast doctor")}                                ${d("Check AI CLIs, Postgres repo, build tools & login")}`,
-    `  ${cmd("pgroast 7388 --level light")}                    ${d("Idea & design scrutiny + 2,547 precedents (fast)")}`,
+    `  ${cmd("pgroast 7388 --level light")}                    ${d("Idea & design scrutiny + 2,547 precedents (no Postgres needed)")}`,
     `  ${cmd("pgroast 7388 --level medium")}                   ${d("+ C/H/SQL diffs, git apply, meson compile & tests")}`,
     `  ${cmd("pgroast 7388 --level dark")}                     ${d("+ isolated patched Postgres live SQL stress & reflection")}`,
     `  ${cmd("pgroast 7388 --level medium --publish")}         ${d("Roast locally, run privacy gate & publish to hub")}`,
     "",
     h("Commands:"),
+    `  ${cmd("init")} / ${cmd("setup")}          Cross-platform quickstart wizard (--yes, --zero-db, --dsn, --json, --agent)`,
     `  ${cmd("doctor")}                Check AI CLIs, Postgres repo, meson/ninja/psql, and publish token`,
     `  ${cmd("login")} / ${cmd("whoami")}        Save or inspect your publish-only token (~/.pgroast/auth.json)`,
     `  ${cmd("publish")} <path>        Run confidentiality gate and publish a sanitized roast`,
@@ -377,47 +377,22 @@ export function runPage(page: NonNullable<CliArgs["page"]>, log: (m: string) => 
  * the usual libpq environment (PGHOST, PGPORT, PGUSER); the database name is `pgroast`, or
  * the dbname of PGROAST_DSN.
  */
-function initDb(): number {
-  const dump = join(REPO_ROOT, "data", "precedents.sql.gz");
-  if (!existsSync(dump)) {
-    console.error(`pgroast: ${dump} is missing`);
+async function initDb(): Promise<number> {
+  const { loadPrecedentDb, loadUserConfig } = await import("./setup.ts");
+  const { resolveEffectiveDsn } = await import("./corpus/db.ts");
+  const cfg = loadUserConfig();
+  const dsn = resolveEffectiveDsn();
+  const res = loadPrecedentDb({
+    dsn,
+    psqlBin: cfg?.psqlBin,
+    containerRuntime: cfg?.containerRuntime,
+    containerName: cfg?.containerName,
+  });
+  if (!res.ok) {
+    console.error(`pgroast: ${res.message}`);
     return 1;
   }
-  const kv = parseDsn(process.env.PGROAST_DSN ?? DEFAULT_DSN);
-  const db = kv.dbname ?? "pgroast";
-  const env = {
-    ...process.env,
-    ...(kv.host ? { PGHOST: kv.host } : {}),
-    ...(kv.port ? { PGPORT: kv.port } : {}),
-    ...(kv.user ? { PGUSER: kv.user } : {}),
-    ...(kv.password ? { PGPASSWORD: kv.password } : {}),
-  };
-  const run = (cmd: string, argv: string[], input?: Buffer) => spawnSync(cmd, argv, { env, input, encoding: "utf8", maxBuffer: 1 << 28 });
-  const has = run("psql", ["-XAtq", "-d", db, "-c", "select to_regclass('public.precedent') is not null"]);
-  if (has.error) {
-    console.error("pgroast: psql was not found on PATH; install the Postgres client tools");
-    return 1;
-  }
-  if (has.status === 0 && has.stdout.trim() === "t") {
-    const n = run("psql", ["-XAtq", "-d", db, "-c", "select count(*) from precedent"]);
-    console.log(`database "${db}" already holds the precedent index (${n.stdout.trim()} rows); nothing to do`);
-    return 0;
-  }
-  if (has.status !== 0) {
-    const c = run("createdb", [db]);
-    if (c.status !== 0) {
-      console.error(`pgroast: createdb ${db} failed: ${(c.stderr || c.error?.message || "").trim()}\nIs Postgres running? Set PGROAST_DSN (for example "dbname=pgroast host=localhost") if it is not on the local socket.`);
-      return 1;
-    }
-    console.log(`created database "${db}"`);
-  }
-  const load = run("psql", ["-Xq", "-v", "ON_ERROR_STOP=1", "-d", db], gunzipSync(readFileSync(dump)));
-  if (load.status !== 0) {
-    console.error(`pgroast: loading the index failed: ${(load.stderr || "").trim().split("\n").slice(0, 5).join("\n")}`);
-    return 1;
-  }
-  const n = run("psql", ["-XAtq", "-d", db, "-c", "select count(*) from precedent"]);
-  console.log(`loaded the precedent index into "${db}": ${n.stdout.trim()} rows`);
+  console.log(res.message);
   return 0;
 }
 
@@ -426,6 +401,9 @@ async function main(): Promise<number> {
   if (rawArgs.length === 0) {
     console.log(renderUsage());
     return 0;
+  }
+  if (rawArgs[0] === "init" || rawArgs[0] === "setup" || rawArgs[0] === "quickstart" || rawArgs[0] === "onboard") {
+    return (await import("./setup.ts")).initMain(rawArgs.slice(1));
   }
   if (rawArgs[0] === "batch") return (await import("./batch.ts")).batchMain(rawArgs.slice(1));
   if (rawArgs[0] === "shortlist") return (await import("./shortlist.ts")).shortlistMain(rawArgs.slice(1));
@@ -454,18 +432,24 @@ async function main(): Promise<number> {
     runPage(args.page, (m) => console.log(m));
     return 0;
   }
-  if (args.initDb) return initDb();
+  if (args.initDb) return await initDb();
   if (args.doctor) {
     const d = await runDoctor();
     console.log(d.text);
     return d.ok ? 0 : 1;
   }
+  const { loadUserConfig } = await import("./setup.ts");
+  const userCfg = loadUserConfig();
+  const effectiveBackendFlag = args.backend ?? (!process.env.PGROAST_BACKEND ? userCfg?.backend : undefined);
+  const effectivePgRepo = args.pgRepo ?? (!process.env.PGROAST_PG_REPO ? userCfg?.pgRepo : undefined);
+  const effectiveHubUrl = args.hubUrl ?? (!process.env.PGROAST_PUBLIC_HUB_URL ? userCfg?.hubUrl : undefined);
+
   const t0 = Date.now();
   const useColor = Boolean(process.stdout.isTTY && !process.env.NO_COLOR);
   const st = makeStyle(useColor);
   const log = (m: string) => console.log(m);
   const warn = (m: string) => console.error(m);
-  const backendName: BackendName = args.dryRun ? (args.backend ?? "claude") : pickBackend(args.backend);
+  const backendName: BackendName = args.dryRun ? (effectiveBackendFlag ?? "claude") : pickBackend(effectiveBackendFlag);
   const modelEnv: Record<string, string | undefined> = { ...process.env };
   if (args.model) {
     if (backendName === "codex") modelEnv.PGROAST_CODEX_MODEL = args.model;
@@ -513,7 +497,7 @@ async function main(): Promise<number> {
   if (args.publish && !args.dryRun) {
     const { ensurePublishAuth } = await import("./publish.ts");
     const auth = await ensurePublishAuth({
-      hubUrl: args.hubUrl,
+      hubUrl: effectiveHubUrl,
       explicitToken: args.token,
       log,
     });
@@ -568,7 +552,7 @@ async function main(): Promise<number> {
     roastLevel: args.roastLevel,
     roastFlavour: args.roastFlavour,
     focusPrompt,
-    pgRepo: args.pgRepo,
+    pgRepo: effectivePgRepo,
     skipVerify: args.skipVerify,
     offline: args.offline,
     rounds: args.rounds,

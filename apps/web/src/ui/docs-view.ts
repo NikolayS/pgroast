@@ -310,6 +310,9 @@ export function renderDocsTab(params: {
   ];
 
   const cliCommands: Array<{ cmd: string; desc: string }> = [
+    { cmd: "npx pgroast init", desc: "Guided cross-platform setup (zero-DB, Homebrew, Postgres.app, Linux, Windows/WSL, Docker/Podman, or custom DSN)" },
+    { cmd: "npx pgroast init --yes", desc: "Zero-prompt auto-configuration — detects your AI CLI & Postgres setup and saves ~/.pgroast/config.json" },
+    { cmd: "npx pgroast init --agent", desc: "Print a ready-to-paste onboarding prompt with your machine probe for Claude Code / Codex / Cursor / agy" },
     { cmd: "npx pgroast doctor", desc: "Check installed AI CLIs (claude, codex, agy) and your local login status" },
     { cmd: "npx pgroast 7388 --level light", desc: "Roast one patch locally (idea, thread & 2,547 precedents — no account or Postgres needed)" },
     { cmd: "npx pgroast page ./pgroast-out/cf-7388/roast.json", desc: "Render a self-contained HTML report locally (zero LLM calls)" },
@@ -361,18 +364,35 @@ export function renderDocsTab(params: {
         <span class="pill p-ok">Uses your Claude / Codex login · Zero API keys</span>
       </div>
 
+      <div class="sheet-callout" style="margin-bottom:14px;">
+        <div style="font-weight:600;font-size:13px;margin-bottom:6px;">One-line onboarding (macOS, Linux, WSL, Windows · any Postgres setup or zero-DB)</div>
+        <div class="cli-bar" style="margin-bottom:6px;">
+          <span class="cli-bar-label">Terminal</span>
+          <code class="mono cli-bar-cmd">npx pgroast init</code>
+          <button type="button" class="btn btn-primary btn-sm" data-copy-snippet="npx pgroast init">Copy</button>
+        </div>
+        <div class="cli-bar">
+          <span class="cli-bar-label">AI agent</span>
+          <code class="mono cli-bar-cmd">Run npx pgroast init --json, configure PgRoast for my local Postgres setup (or zero-DB mode), and roast CommitFest patch 7388.</code>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-snippet="Run npx pgroast init --json, configure PgRoast for my local Postgres setup (or zero-DB mode), and roast CommitFest patch 7388.">Copy</button>
+        </div>
+        <div class="dim" style="font-size:11.5px;margin-top:6px;">
+          Auto-detects Homebrew, Postgres.app, Linux sockets, Docker/Podman containers, Windows TCP, or zero-DB bundled mode (2,547 precedents built in) and saves <code class="mono">~/.pgroast/config.json</code>. Add <code class="mono">--yes</code> for zero prompts.
+        </div>
+      </div>
+
       <div class="qs-steps">
         <div class="qs-step">
           <div class="qs-step-head">
             <span class="intro-num">1</span>
-            <strong>Check your local AI CLI</strong>
+            <strong>Run guided setup (or check CLIs)</strong>
           </div>
           <p class="muted" style="font-size:12.5px;margin:0;line-height:1.5;">
-            Confirm Bun and at least one AI CLI are logged in. <code class="mono">pgroast</code> removes API key env vars and uses your regular CLI login.
+            Detects Bun, your AI CLI login (<code class="mono">claude</code>, <code class="mono">codex</code>, or <code class="mono">agy</code>), and local/container Postgres — or picks zero-DB mode with no Postgres needed.
           </p>
           <div class="qs-cmd">
-            <code class="mono">npx pgroast doctor</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast doctor">Copy</button>
+            <code class="mono">npx pgroast init</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast init">Copy</button>
           </div>
         </div>
 

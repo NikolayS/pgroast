@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.5.5 (2026-11-30)
+
+Adds cross-platform one-line onboarding (`npx pgroast init`, aliases `setup` / `quickstart` / `onboard`) that honors any local Postgres setup (zero-DB bundled mode, Homebrew, Postgres.app, Linux native sockets, Docker/Podman containers, Windows/WSL TCP, or custom DSN) and supports both human interactive and AI-agent (`--json` / `--agent` / `--yes`) flows.
+
+### Changes
+
+- **Cross-platform onboarding & persistent config (`src/setup.ts`, `src/cli.ts`, `src/corpus/db.ts`, `src/roast/precedents.ts`, `src/roast/enrich.ts`, `bin/pgroast.mjs`):**
+  - Added `npx pgroast init` (interactive 3-step wizard), `npx pgroast init --yes` (zero-prompt auto-config), `npx pgroast init --zero-db --yes`, `npx pgroast init --dsn <url> --yes`, `npx pgroast init --json` (machine-readable machine & Postgres probe for AI coding agents), and `npx pgroast init --agent` (ready-to-paste onboarding prompt).
+  - Auto-detects macOS, Linux, WSL, and Windows; finds `psql`/`createdb` across `PATH`, Postgres.app, Homebrew, Linux packages, and Windows Program Files; discovers running Docker/Podman Postgres containers (strictly filtering out non-server tools like `postgrest` or exporters) and local Unix sockets (`/tmp`, `/var/run/postgresql`).
+  - Saves defaults (`postgresMode`, `dsn`, `backend`, `pgRepo`, `hubUrl`) in `~/.pgroast/config.json` (mode `0600`) and honors `zero-db` mode silently without probing Postgres.
+  - Made `pgroast init-db` work across host `psql` paths and Docker/Podman container exec (`docker exec -i <name> psql`), and added Windows PowerShell Bun install guidance in `bin/pgroast.mjs`.
+- **One-line Quick Start in `/docs` and `README.md` (`apps/web/src/ui/docs-view.ts`, `apps/web/src/ui/backoffice-prompt.ts`, `README.md`):**
+  - Added copyable one-line terminal (`npx pgroast init`) and AI-agent onboarding prompts at the top of `README.md` and `/docs`.
+
 ## v0.5.4 (2026-11-28)
 
 Publishes and displays `Steering focus` prompts on the Public App (`/patch/<id>` and `/roasts`), adds interactive `--focus` support to the `/docs` CLI Playground and Backoffice live CLI snippet, and adds continuous `--daemon` mode to `web:sync-hackers` and `web:sync-cf`.

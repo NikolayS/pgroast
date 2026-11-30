@@ -117,6 +117,14 @@ create table if not exists precedent_enrichment (
 
 /** The store in the corpus database (`pgroast`, PGROAST_DSN). Null when it cannot be reached. */
 export async function openPgEnrichmentStore(root: string = REPO_ROOT): Promise<EnrichmentStore | null> {
+  if (!process.env.PGROAST_DSN) {
+    try {
+      const { loadUserConfig } = await import("../setup.ts");
+      if (loadUserConfig()?.postgresMode === "zero-db") return null;
+    } catch {
+      // ignore
+    }
+  }
   const dbPath = join(root, "src", "corpus", "db.ts");
   if (!existsSync(dbPath)) return null;
   try {

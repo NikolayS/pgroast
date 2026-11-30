@@ -1594,4 +1594,76 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     expect(promptBlock).toContain("Check torn-page safety during crash recovery");
     expect(buildRoastProfilePrompt("medium", "default", "")).not.toContain("## Reviewer Steering & Extra Focus");
   });
+
+  test("init/quickstart: parses flags, filters real Postgres containers, and persists config.json", async () => {
+    const {
+      parseInitArgs,
+      parsePostgresContainersOutput,
+      saveUserConfig,
+      loadUserConfig,
+      buildAgentOnboardingPrompt,
+    } = await import("../src/setup.ts");
+    const { resolveEffectiveDsn } = await import("../src/corpus/db.ts");
+
+    const parsed = parseInitArgs(["--yes", "--zero-db", "--backend", "agy", "--json"]);
+    expect(parsed.yes).toBe(true);
+    expect(parsed.zeroDb).toBe(true);
+    expect(parsed.backend).toBe("agy");
+    expect(parsed.json).toBe(true);
+
+    const dockerOut = [
+      "pg18\tpostgres:18\t127.0.0.1:5439->5432/tcp",
+      "pgvec\tpgvector/pgvector:pg17\t0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp",
+      "pg-internal\tpostgres:17\t5432/tcp",
+      "api\tpostgrest/postgrest:v12\t0.0.0.0:3000->3000/tcp",
+      "exp\tprometheuscommunity/postgres-exporter:v0.19\t9187/tcp",
+      "watch\tregistry.gitlab.com/postgres-ai/postgresai/pgwatch:latest\t8080/tcp",
+      "extpg\tpostgresai/extended-postgres:17\t127.0.0.1:5440->5432/tcp",
+    ].join("\n");
+    const ctrs = parsePostgresContainersOutput(dockerOut, "docker");
+    expect(ctrs.map((c) => [c.name, c.hostPort])).toEqual([
+      ["pg18", 5439],
+      ["pgvec", 5433],
+      ["pg-internal", null],
+      ["extpg", 5440],
+    ]);
+
+    const dir = mkdtempSync(join(tmpdir(), "pgroast-cfg-test-"));
+    const cfgPath = join(dir, "config.json");
+    const savedEnv = { PGROAST_CONFIG_PATH: process.env.PGROAST_CONFIG_PATH, PGROAST_DSN: process.env.PGROAST_DSN };
+    try {
+      process.env.PGROAST_CONFIG_PATH = cfgPath;
+      delete process.env.PGROAST_DSN;
+      saveUserConfig({
+        version: 1,
+        updatedAt: "2026-11-30T00:00:00.000Z",
+        postgresMode: "custom",
+        dsn: "postgres://postgres@127.0.0.1:5440/pgroast",
+        backend: "agy",
+      });
+      const loaded = loadUserConfig();
+      expect(loaded?.postgresMode).toBe("custom");
+      expect(loaded?.dsn).toBe("postgres://postgres@127.0.0.1:5440/pgroast");
+      expect(loaded?.backend).toBe("agy");
+      expect(resolveEffectiveDsn()).toBe("postgres://postgres@127.0.0.1:5440/pgroast");
+
+      saveUserConfig({
+        version: 1,
+        updatedAt: "2026-11-30T00:00:00.000Z",
+        postgresMode: "zero-db",
+      });
+      expect(loadUserConfig()?.postgresMode).toBe("zero-db");
+      expect(resolveEffectiveDsn()).not.toContain("5440");
+
+      const agentPrompt = buildAgentOnboardingPrompt();
+      expect(agentPrompt).toContain("npx pgroast init --json");
+      expect(agentPrompt).toContain("zero-DB");
+    } finally {
+      if (savedEnv.PGROAST_CONFIG_PATH === undefined) delete process.env.PGROAST_CONFIG_PATH;
+      else process.env.PGROAST_CONFIG_PATH = savedEnv.PGROAST_CONFIG_PATH;
+      if (savedEnv.PGROAST_DSN === undefined) delete process.env.PGROAST_DSN;
+      else process.env.PGROAST_DSN = savedEnv.PGROAST_DSN;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

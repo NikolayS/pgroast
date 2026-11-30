@@ -9,10 +9,10 @@ export function buildBackofficeInstallPrompt(origin = "https://pgroast.postgres.
   return [
     "Install and configure the PgRoast Personal Backoffice on this machine:",
     "",
-    "1. Check prerequisites: git, bun (>= 1.3.5), Postgres 18 or 19 (local or Docker), and at least one signed-in AI CLI (claude, codex, or agy).",
+    "1. Check prerequisites: git, bun (>= 1.3.5), Postgres (any local setup: Homebrew, Postgres.app, Linux package, Windows/WSL, or Docker/Podman container), and at least one signed-in AI CLI (claude, codex, or agy).",
     "2. Clone https://github.com/NikolayS/pgroast.git (or git pull if already cloned) and run `bun install`.",
-    "3. Configure Postgres:",
-    "   - If local Postgres 18/19 is already running, reuse it and write `.env` with matching `PGROAST_DSN` and `PGROAST_DATABASE_URL`.",
+    "3. Run `bun run src/cli.ts init --json` to detect local Postgres setups:",
+    "   - If local or containerized Postgres is already running, reuse it and write `.env` with matching `PGROAST_DSN` and `PGROAST_DATABASE_URL`.",
     "   - Otherwise start the bundled Postgres 19 container (`docker compose -f apps/local/docker-compose.yml up -d`) and copy `.env.example` to `.env`.",
     `4. Set \`PGROAST_PUBLIC_HUB_URL=${cleanOrigin}\` in \`.env\`.`,
     "5. Run `bun run src/cli.ts init-db` to load the 2,547-row precedent index, and `bun run src/cli.ts doctor` to verify my AI CLI login.",

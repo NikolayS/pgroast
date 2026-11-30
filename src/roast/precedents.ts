@@ -397,7 +397,16 @@ export async function detectBackend(root: string = REPO_ROOT): Promise<{ name: s
   let found: { name: string; fn: SearchFn | null; warning?: string } | null = null;
 
   const tsPath = join(root, "src", "corpus", "search.ts");
-  if (existsSync(tsPath)) {
+  let skipPgByConfig = false;
+  if (!process.env.PGROAST_DSN) {
+    try {
+      const { loadUserConfig } = await import("../setup.ts");
+      skipPgByConfig = loadUserConfig()?.postgresMode === "zero-db";
+    } catch {
+      // ignore
+    }
+  }
+  if (!skipPgByConfig && existsSync(tsPath)) {
     try {
       const mod = (await import(tsPath)) as { searchPrecedents?: unknown; closeSearch?: unknown };
       if (typeof mod.searchPrecedents === "function") {

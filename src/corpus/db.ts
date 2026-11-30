@@ -7,12 +7,35 @@
 // into Bun's `path` option (<dir>/.s.PGSQL.<port>).
 
 import { SQL } from "bun";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "./fetch.ts";
 import type { Kind, PrecedentRecord } from "./util.ts";
 
 export const DEFAULT_DSN = "dbname=pgroast host=/tmp";
+
+function readConfiguredDsn(): string | undefined {
+  try {
+    const cfgPath = process.env.PGROAST_CONFIG_PATH?.trim() || join(process.env.HOME || process.env.USERPROFILE || homedir(), ".pgroast", "config.json");
+    if (!existsSync(cfgPath)) return undefined;
+    const raw = JSON.parse(readFileSync(cfgPath, "utf8")) as { postgresMode?: string; dsn?: string };
+    if (raw?.postgresMode === "zero-db") return undefined;
+    return typeof raw?.dsn === "string" && raw.dsn.trim() ? raw.dsn.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolveEffectiveDsn(explicit?: string): string {
+  if (explicit?.trim()) return explicit.trim();
+  if (process.env.PGROAST_DSN?.trim()) return process.env.PGROAST_DSN.trim();
+  const fromCfg = readConfiguredDsn();
+  if (fromCfg) return fromCfg;
+  if (platform() === "win32") return "postgres://127.0.0.1:5432/pgroast";
+  if (platform() === "linux" && existsSync("/var/run/postgresql")) return "dbname=pgroast host=/var/run/postgresql";
+  return DEFAULT_DSN;
+}
 
 export function parseDsn(dsn: string): Record<string, string> {
   const kv: Record<string, string> = {};
@@ -33,8 +56,8 @@ export function parseDsn(dsn: string): Record<string, string> {
   return kv;
 }
 
-export function connect(dsn = process.env.PGROAST_DSN ?? DEFAULT_DSN): SQL {
-  const kv = parseDsn(dsn);
+export function connect(dsn?: string): SQL {
+  const kv = parseDsn(resolveEffectiveDsn(dsn));
   const port = Number(kv.port ?? 5432);
   const opts: Record<string, unknown> = {
     database: kv.dbname ?? "pgroast",
@@ -43,7 +66,7 @@ export function connect(dsn = process.env.PGROAST_DSN ?? DEFAULT_DSN): SQL {
     idleTimeout: 5,
   };
   if (kv.password) opts.password = kv.password;
-  const host = kv.host ?? "/tmp";
+  const host = kv.host ?? (platform() === "win32" ? "127.0.0.1" : "/tmp");
   if (host.startsWith("/")) opts.path = join(host, `.s.PGSQL.${port}`);
   else Object.assign(opts, { hostname: host, port });
   return new SQL(opts as ConstructorParameters<typeof SQL>[0]);
