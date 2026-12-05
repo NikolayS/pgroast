@@ -280,7 +280,7 @@ export function renderStatsObservatory(params: {
       showTrends || showWindow
         ? gitOverview && gitOverview.synced
           ? `
-      ${renderPostgresGitStatsSections(gitOverview, gitWindow, showTrends && showWindow ? "all" : showTrends ? "trends" : "window")}
+      ${renderPostgresGitStatsSections(gitOverview, gitWindow, showTrends && showWindow ? "all" : showTrends ? "trends" : "window", Boolean(gitLoading))}
       `
           : gitLoading
             ? `<div class="card" style="padding:18px;margin-bottom:14px;"><div class="dim">Loading Postgres git and PG11–PG20 release trends…</div></div>`

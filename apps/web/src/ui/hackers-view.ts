@@ -497,6 +497,7 @@ export function renderPostgresGitStatsSections(
   overview: HackersOverviewData,
   win: HackerWindow,
   mode: "all" | "trends" | "window" = "all",
+  loading = false,
 ): string {
   if (!overview.synced || !overview.totals) return "";
   const t = overview.totals;
@@ -974,15 +975,19 @@ export function renderPostgresGitStatsSections(
   const windowSection = `
     <section id="stats-window-activity" style="margin-bottom:18px;">
       <div class="sticky-window-bar">
-        <div>
-          <div class="viz-kicker" style="margin-bottom:1px;">Postgres activity by time window · ${esc(winLabel)}</div>
-          <div class="dim" style="font-size:11.5px;">Every KPI and chart in this section updates when you switch period</div>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;">
+          <div>
+            <div class="viz-kicker" style="margin-bottom:1px;">Postgres activity by time window · ${esc(winLabel)}</div>
+            <div class="dim" style="font-size:11.5px;">Every KPI and chart in this section updates when you switch period</div>
+          </div>
+          ${loading ? `<span class="loading-pill" role="status" aria-live="polite"><span class="inline-spinner" aria-hidden="true"></span>Loading ${esc(winLabel)}…</span>` : ""}
         </div>
         <div class="chips" role="tablist" aria-label="Time window">
-          ${HACKER_WINDOWS.map((w) => `<button type="button" class="chip ${win === w.id ? "active" : ""}" data-hacker-window="${w.id}">${esc(w.label)}</button>`).join("")}
+          ${HACKER_WINDOWS.map((w) => `<button type="button" class="chip ${win === w.id ? "active" : ""}" data-hacker-window="${w.id}">${win === w.id && loading ? `<span class="inline-spinner" aria-hidden="true"></span> ` : ""}${esc(w.label)}</button>`).join("")}
         </div>
       </div>
 
+      <div class="window-data-region${loading ? " is-updating" : ""}" aria-busy="${loading ? "true" : "false"}">
       <!-- Window KPI Strip -->
       <div class="kpis">
         <div class="kpi" style="cursor:default;">
@@ -1041,6 +1046,7 @@ export function renderPostgresGitStatsSections(
           </div>
         </div>
         ${bf.svg}
+      </div>
       </div>
     </section>
   `;
@@ -1239,20 +1245,24 @@ export function renderHackersTab(params: {
 
     <section>
       <div class="sticky-window-bar">
-        <div class="dim" style="font-size:12px;">
-          Leaderboards and KPIs window: <strong style="color:var(--text);">${esc(windows.find((w) => w.id === win)?.label || win)}</strong>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;">
+          <div class="dim" style="font-size:12px;">
+            Leaderboards and KPIs window: <strong style="color:var(--text);">${esc(windows.find((w) => w.id === win)?.label || win)}</strong>
+          </div>
+          ${loading ? `<span class="loading-pill" role="status" aria-live="polite"><span class="inline-spinner" aria-hidden="true"></span>Loading ${esc(windows.find((w) => w.id === win)?.label || win)}…</span>` : ""}
         </div>
         <div class="chips" role="tablist" aria-label="Time window">
           ${windows
             .map(
               (w) => `
-            <button type="button" class="chip ${win === w.id ? "active" : ""}" data-hacker-window="${w.id}">${esc(w.label)}</button>
+            <button type="button" class="chip ${win === w.id ? "active" : ""}" data-hacker-window="${w.id}">${win === w.id && loading ? `<span class="inline-spinner" aria-hidden="true"></span> ` : ""}${esc(w.label)}</button>
           `,
             )
             .join("")}
         </div>
       </div>
 
+    <div class="window-data-region${loading ? " is-updating" : ""}" aria-busy="${loading ? "true" : "false"}">
     <!-- People KPI Strip -->
     <div class="kpis">
       <div class="kpi" style="cursor:default;">
@@ -1404,6 +1414,7 @@ export function renderHackersTab(params: {
             : ""
         }
       </div>
+    </div>
     </div>
     </section>
 

@@ -543,12 +543,56 @@ function renderSvgDonut(segments: Array<{ label: string; value: number; color: s
   `;
 }
 
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const mergedHeaders = { "Content-Type": "application/json", ...(init?.headers || {}) };
-  const res = await fetch(url, { ...init, headers: mergedHeaders });
-  const data = (await res.json()) as T & { error?: string };
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
+let inflightApiCount = 0;
+let topBarShowTimer: ReturnType<typeof setTimeout> | null = null;
+
+function ensureTopLoadingBar(): HTMLElement {
+  let bar = document.getElementById("top-loading-bar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "top-loading-bar";
+    bar.setAttribute("aria-hidden", "true");
+    document.body.appendChild(bar);
+  }
+  return bar;
+}
+
+function beginTopProgress(): void {
+  inflightApiCount++;
+  if (inflightApiCount === 1) {
+    const bar = ensureTopLoadingBar();
+    if (topBarShowTimer) clearTimeout(topBarShowTimer);
+    // Avoid flash on < 30ms local/cached hits; show immediately for any real network wait
+    topBarShowTimer = setTimeout(() => {
+      topBarShowTimer = null;
+      if (inflightApiCount > 0) bar.classList.add("is-active");
+    }, 30);
+  }
+}
+
+function endTopProgress(): void {
+  inflightApiCount = Math.max(0, inflightApiCount - 1);
+  if (inflightApiCount === 0) {
+    if (topBarShowTimer) {
+      clearTimeout(topBarShowTimer);
+      topBarShowTimer = null;
+    }
+    document.getElementById("top-loading-bar")?.classList.remove("is-active");
+  }
+}
+
+async function api<T>(url: string, init?: RequestInit, opts?: { silent?: boolean }): Promise<T> {
+  const showBar = !opts?.silent;
+  if (showBar) beginTopProgress();
+  try {
+    const mergedHeaders = { "Content-Type": "application/json", ...(init?.headers || {}) };
+    const res = await fetch(url, { ...init, headers: mergedHeaders });
+    const data = (await res.json()) as T & { error?: string };
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  } finally {
+    if (showBar) endTopProgress();
+  }
 }
 
 function getLocalBackofficeUrl(cfId?: number | null): string {
@@ -719,15 +763,52 @@ async function openPatchPage(cfId: number, pushHistory = true, initialMrTab: MrT
 }
 
 let hackerDirTimer: ReturnType<typeof setTimeout> | null = null;
+const HACKERS_OVERVIEW_CACHE_TTL_MS = 60_000;
+const hackersOverviewCache = new Map<HackerWindow, { data: HackersOverviewData; at: number }>();
+const hackersOverviewInflight = new Map<HackerWindow, Promise<HackersOverviewData>>();
+
+function fetchHackersOverviewWindow(win: HackerWindow, silent = false): Promise<HackersOverviewData> {
+  const cached = hackersOverviewCache.get(win);
+  if (cached && Date.now() - cached.at < HACKERS_OVERVIEW_CACHE_TTL_MS) {
+    return Promise.resolve(cached.data);
+  }
+  const existing = hackersOverviewInflight.get(win);
+  if (existing) return existing;
+  const p = api<HackersOverviewData>(`/api/v1/hackers/overview?window=${encodeURIComponent(win)}`, undefined, { silent })
+    .then((data) => {
+      hackersOverviewCache.set(win, { data, at: Date.now() });
+      return data;
+    })
+    .finally(() => {
+      hackersOverviewInflight.delete(win);
+    });
+  hackersOverviewInflight.set(win, p);
+  return p;
+}
+
+function prefetchHackersOverview(win: HackerWindow): void {
+  const cached = hackersOverviewCache.get(win);
+  if (cached && Date.now() - cached.at < HACKERS_OVERVIEW_CACHE_TTL_MS) return;
+  void fetchHackersOverviewWindow(win, true).catch(() => {});
+}
 
 async function loadHackersOverview(win?: HackerWindow): Promise<void> {
   if (win) state.hackersWindow = win;
   const reqWin = state.hackersWindow;
+  const cached = hackersOverviewCache.get(reqWin);
+  if (cached && Date.now() - cached.at < HACKERS_OVERVIEW_CACHE_TTL_MS) {
+    state.hackersOverview = cached.data;
+    state.hackersLoading = false;
+    state.hackersError = "";
+    render();
+    return;
+  }
   state.hackersLoading = true;
   state.hackersError = "";
   render();
+  beginTopProgress();
   try {
-    const data = await api<HackersOverviewData>(`/api/v1/hackers/overview?window=${encodeURIComponent(reqWin)}`);
+    const data = await fetchHackersOverviewWindow(reqWin, true);
     if (state.hackersWindow !== reqWin) return;
     state.hackersOverview = data;
     state.hackersLoading = false;
@@ -737,6 +818,8 @@ async function loadHackersOverview(win?: HackerWindow): Promise<void> {
     state.hackersLoading = false;
     state.hackersError = err instanceof Error ? err.message : String(err);
     render();
+  } finally {
+    endTopProgress();
   }
 }
 
@@ -746,6 +829,8 @@ async function loadHackersDirectory(updateDomOnly = false): Promise<void> {
   if (state.hackersDirRole && state.hackersDirRole !== "all") qs.set("role", state.hackersDirRole);
   if (state.hackersDirSort) qs.set("sort", state.hackersDirSort);
   qs.set("limit", "60");
+  const mountBefore = updateDomOnly ? document.getElementById("hacker-dir-mount") : null;
+  mountBefore?.classList.add("is-updating");
   try {
     const data = await api<{ hackers: HackerListItem[] }>(`/api/v1/hackers?${qs.toString()}`);
     state.hackersDirectory = data.hackers;
@@ -753,6 +838,7 @@ async function loadHackersDirectory(updateDomOnly = false): Promise<void> {
       const mount = document.getElementById("hacker-dir-mount");
       if (mount) {
         mount.innerHTML = renderHackerDirectoryCards(state.hackersDirectory);
+        mount.classList.remove("is-updating");
         bindHackerClicks(mount);
         return;
       }
@@ -761,7 +847,7 @@ async function loadHackersDirectory(updateDomOnly = false): Promise<void> {
       render();
     }
   } catch {
-    // keep previous directory list on transient error
+    mountBefore?.classList.remove("is-updating");
   }
 }
 
@@ -917,6 +1003,8 @@ async function loadListsMessages(updateDomOnly = false): Promise<void> {
   if (state.listsSelected && state.listsSelected !== "all") qs.set("list", state.listsSelected);
   if (state.listsSearch.trim()) qs.set("search", state.listsSearch.trim());
   if (state.listsAttachmentsOnly) qs.set("attachments", "1");
+  const mountBefore = updateDomOnly ? document.getElementById("lists-messages-mount") : null;
+  mountBefore?.classList.add("is-updating");
   try {
     const res = await api<{ messages: MailingListMessageItem[] }>(`/api/v1/lists/messages?${qs.toString()}`);
     state.listsMessages = res.messages;
@@ -924,13 +1012,14 @@ async function loadListsMessages(updateDomOnly = false): Promise<void> {
       const mount = document.getElementById("lists-messages-mount");
       if (mount) {
         mount.innerHTML = renderListMessagesRows(state.listsMessages);
+        mount.classList.remove("is-updating");
         bindHackerClicks(mount);
         return;
       }
     }
     if (state.tab === "lists" && !state.activePatchId && !state.activeHackerSlug) render();
   } catch {
-    // keep previous list on transient error
+    mountBefore?.classList.remove("is-updating");
   }
 }
 
@@ -4085,6 +4174,9 @@ function render(): void {
         }
       };
       el.addEventListener("click", trigger);
+      const prefWin = (el.dataset.hackerWindow as HackerWindow) || "PG20";
+      el.addEventListener("pointerenter", () => prefetchHackersOverview(prefWin), { passive: true });
+      el.addEventListener("focus", () => prefetchHackersOverview(prefWin), { passive: true });
       if (el.tagName === "TR") {
         el.addEventListener("keydown", (ev) => {
           if (ev.key === "Enter" || ev.key === " ") {
@@ -4187,6 +4279,9 @@ function render(): void {
         }
       };
       el.addEventListener("click", trigger);
+      const prefWin = (el.dataset.hackerWindow as HackerWindow) || "PG20";
+      el.addEventListener("pointerenter", () => prefetchHackersOverview(prefWin), { passive: true });
+      el.addEventListener("focus", () => prefetchHackersOverview(prefWin), { passive: true });
       if (el.tagName === "TR") {
         el.addEventListener("keydown", (ev) => {
           if (ev.key === "Enter" || ev.key === " ") {
