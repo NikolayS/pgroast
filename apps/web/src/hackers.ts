@@ -1602,6 +1602,7 @@ export async function syncHackersToDb(
     );
   }
 
+  db.notifyWrite();
   log(
     `Done! ${commitRows.length} commits, ${people.length} people (${multiEmailPeople} with multiple emails unified), ${creditRows.length} credits.`,
   );

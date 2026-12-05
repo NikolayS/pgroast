@@ -39,36 +39,74 @@ function parseCfCliArgs(argv: string[]): { cliIds: number[]; daemon: boolean; in
 }
 
 async function syncOnce(db: WebDatabase, cliIds: number[]): Promise<{ cfIds: number[]; totalUpserted: number }> {
+  const archHtml = await fetchHtml(`${CF_BASE}/archive/`);
+  const allCfs = parseArchive(archHtml);
+  const byId = new Map(allCfs.map((c) => [c.id, c]));
+
   let cfIds = cliIds;
   if (cfIds.length === 0) {
-    const archHtml = await fetchHtml(`${CF_BASE}/archive/`);
-    const allCfs = parseArchive(archHtml);
     const active = allCfs.filter((c) => /open|in progress/i.test(c.state || ""));
-    // Always include the latest 2 CommitFests (current + next open)
+    // Include latest 1 closed non-draft CF for recent comparison alongside all Open / In Progress CFs
+    const latestClosed = allCfs.filter((c) => /closed/i.test(c.state || "") && !/draft/i.test(c.name || "")).slice(-1);
     const latestTwo = allCfs.slice(-2);
-    cfIds = Array.from(new Set([...active.map((c) => c.id), ...latestTwo.map((c) => c.id)])).sort((a, b) => a - b);
+    cfIds = Array.from(new Set([...latestClosed.map((c) => c.id), ...active.map((c) => c.id), ...latestTwo.map((c) => c.id)])).sort(
+      (a, b) => a - b,
+    );
   }
 
   let totalUpserted = 0;
   for (const id of cfIds) {
+    const meta = byId.get(id);
     const html = await fetchHtml(`${CF_BASE}/${id}/`);
     const rows = parseList(html);
-    console.log(`[cf-sync] CommitFest #${id}: parsed ${rows.length} patches`);
+    const cfLabel = meta?.name || `CF #${id}`;
+    const cfState = meta?.state || "";
+    console.log(`[cf-sync] CommitFest #${id} (${cfLabel}, ${cfState || "unknown"}): parsed ${rows.length} patches`);
+
+    const isClosedCf = /closed/i.test(cfState);
     for (const r of rows) {
       const isBug =
         r.tags.some((t) => /bug/i.test(t)) ||
         /\b(bug\s*#\d+|fix\b|crash|segfault|panic|leak|deadlock|race)\b/i.test(r.title);
-      await db.upsertPublicEntry({
-        cf_id: r.id,
-        title: r.title,
-        status: r.status || "Needs review",
-        authors: r.authors,
-        reviewers: r.reviewers,
-        committer: r.committer,
-        kind: isBug ? "bugfix" : "feature",
-      });
+      // Only let closed CFs fill missing public_entries without clobbering active CF statuses
+      if (isClosedCf) {
+        await db.ensurePublicEntryIfMissing({
+          cf_id: r.id,
+          title: r.title,
+          status: r.status || "Needs review",
+          authors: r.authors,
+          reviewers: r.reviewers,
+          committer: r.committer,
+          kind: isBug ? "bugfix" : "feature",
+        });
+      } else {
+        await db.upsertPublicEntry({
+          cf_id: r.id,
+          title: r.title,
+          status: r.status || "Needs review",
+          authors: r.authors,
+          reviewers: r.reviewers,
+          committer: r.committer,
+          kind: isBug ? "bugfix" : "feature",
+        });
+      }
       totalUpserted++;
     }
+
+    await db.syncCommitfestSnapshot(
+      {
+        id,
+        name: cfLabel,
+        state: cfState,
+        startDate: meta?.start || "",
+        endDate: meta?.end || "",
+      },
+      rows.map((r) => ({
+        cf_id: r.id,
+        status: r.status || "Needs review",
+        hasHumanReviewers: Boolean((r.reviewers || "").trim() || (r.committer || "").trim()),
+      })),
+    );
   }
   console.log(JSON.stringify({ ok: true, at: new Date().toISOString(), cfIds, totalUpserted }));
   return { cfIds, totalUpserted };

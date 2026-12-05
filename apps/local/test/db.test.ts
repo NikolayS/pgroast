@@ -208,6 +208,36 @@ describe("AppDatabase (PostgreSQL schema, CRUD, secrets & batch import)", () => 
       });
       const mine = await db.listEntries({ mineOnly: true });
       expect(mine.items.some((e) => e.cf_id === 5879)).toBe(true);
+
+      // Concurrency safety: 15 simultaneous mixed-column queries MUST all succeed (no Bun.SQL pipelining desync)
+      const parallelResults = await Promise.all([
+        db.getSettings(),
+        db.getHubStatus(),
+        db.getCfAuthStatus(),
+        db.getVerdictStats(),
+        db.listJobs(undefined, 20),
+        db.listWorkItems(),
+        db.listSavedSearches(),
+        db.listEntries({ limit: 20 }),
+        db.getHubTokenDecrypted(),
+        db.getHubCfAccessDecrypted(),
+      ]);
+      expect(parallelResults.length).toBe(10);
+
+      // Orphaned job reaping: dead PID job transitions from running -> failed
+      const deadJob = await db.createJob({
+        id: "roast-dead-orphan-1",
+        kind: "roast",
+        cf_id: 5879,
+        title: "Dead roast job",
+        log_path: join(dir, "dead.log"),
+      });
+      await db.updateJob(deadJob.id, { status: "running", pid: 99999999 });
+      const reaped = await db.reapOrphanedJobs();
+      expect(reaped).toBe(1);
+      const afterReap = await db.getJob(deadJob.id);
+      expect(afterReap?.status).toBe("failed");
+      expect(afterReap?.error).toContain("server restart");
     } finally {
       await db.dropSchemaAndClose();
       rmSync(dir, { recursive: true, force: true });

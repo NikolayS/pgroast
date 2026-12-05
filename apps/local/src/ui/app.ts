@@ -2476,7 +2476,13 @@ function renderWorkbenchView(): string {
           <div class="roast-action-box roast-action-primary">
             <button type="button" class="btn btn-primary roast-cta-btn" id="run-roast-btn">${runBtnHtml}</button>
             <div class="roast-action-explain">
-              <strong>Adversarial pre-review:</strong> runs 7 parallel review angles + critic against 2,500+ prior Postgres rejections &amp; reverts to surface new design objections.
+              ${
+                state.roastLevel === "dark"
+                  ? `<strong>Dark Roast (full adversarial):</strong> builds &amp; boots an isolated patched Postgres cluster, runs live adversarial SQL stress tests, plus 7 parallel review angles &amp; critic against 2,500+ prior rejections.`
+                  : state.roastLevel === "light"
+                    ? `<strong>Light Roast (fast idea check):</strong> runs 7 parallel review angles + critic against 2,500+ prior Postgres rejections &amp; reverts to surface new design objections without building C code.`
+                    : `<strong>Medium Roast (code + meson build):</strong> inspects patch code hunks, runs meson compile + targeted tests, plus 7 parallel review angles &amp; critic against 2,500+ prior rejections.`
+              }
             </div>
           </div>
           <div class="roast-action-box">

@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.5.9 (2026-12-05)
+
+Makes the public `pgroast.dev` companion app load in a single round-trip with compact payloads and in-memory gzip/ETag caching, adds multi-CommitFest progress tracking, and fixes the Bun.SQL concurrency bug that broke concurrent requests and Brew Dark Roast in the Personal Backoffice.
+
+### Changes
+
+- **Fast single-round-trip public companion (`apps/web/`):**
+  - Embedded XSS-safe `#pgroast-bootstrap` JSON into `/` so the home page renders on the first round-trip with zero blocking API calls. Cold wire size for `/` drops from 1.2 MB to 142 KB, and warm responses return in under 1 ms from RAM.
+  - Added compact list projections for `/api/v1/opinions` (default `limit=100`, dropping full roast Markdown to cut payload from 1.58 MB raw / 391 KB gz to 87 KB raw / 16.5 KB gz; `?full=1` keeps the full payload) and `/api/v1/entries`. Added `GET /api/v1/opinions/:id` and `GET /api/v1/home`.
+  - Direct `/patch/:cfId` and `/hacker/:slug` visits now fetch only their target record instead of downloading the full opinions and entries lists.
+  - Added a bounded in-memory response cache (30 s TTL, instant invalidation on writes) serving `Content-Encoding: gzip`, `ETag` / `304 Not Modified`, and `Cache-Control: public, max-age=30, stale-while-revalidate=300` across public pages, APIs, `/docs`, and `/sitemap.xml`, with minified and pre-gzipped static assets.
+  - Added multi-CommitFest progress views (`/api/v1/progress`, `/join.txt`, `?commitfest=` filter, and the home progress dashboard separating Official vs AI Roasting tracks).
+  - Unified the document title across SSR and SPA navigation.
+- **Database concurrency & sync reliability (`apps/local/src/db.ts`, `apps/web/src/db.ts`, `apps/web/src/lists.ts`):**
+  - Replaced shared `Bun.SQL` pools with `SafeSqlPool`, keeping independent single-connection `SQL({ max: 1, prepare: false })` slots with per-slot serialization. This eliminates both `"bind message has N result formats but query has M columns"` and `"unnamed prepared statement does not exist"` errors under concurrent `sql.unsafe()` queries on Bun 1.3.5.
+  - Hardened `apps/web/src/lists.ts` batch `INSERT` against `mailing_list_messages_person_id_fkey` foreign-key violations when `sync-hackers` rebuilds `people` concurrently.
+- **Personal Backoffice fixes (`apps/local/`):**
+  - Fixed `Build & Test` Meson invocation (`apps/local/src/services/jobs.ts`) to run `--suite setup` and pass `--suite` for suite names (`regress`, `isolation`) instead of treating them as test names.
+  - Reaped orphaned `running` and `queued` jobs whose OS process exited before restart (`reapOrphanedJobs()`), clearing stale job badges on boot.
+  - Moved hub-token lookup ahead of `createJob()` in `startRoastJob()` so pre-flight failures never leave stuck `queued` rows.
+  - Classified database and internal runtime errors as HTTP `500` instead of `400`, aligned the Roast action box copy with Light / Medium / Dark levels, and wrapped long CLI snippets so commands stay readable without horizontal clipping.
+
 ## v0.5.8 (2026-11-30)
 
 Adds full zero-Bypass Cloudflare Access Service Token support across both CLI (`npx pgroast login --cf-client-id ... --cf-client-secret ...`) and Personal Backoffice (`apps/local` Settings, AES-256-GCM encrypted).

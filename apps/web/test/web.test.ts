@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -35,7 +35,10 @@ beforeAll(async () => {
     databaseUrl: process.env.PGROAST_WEB_DATABASE_URL || "postgres://localhost:5432/pgroast_web",
     schema,
   });
-  const app = await createWebHandler({ db, config: { allowDevTokenMint: true } });
+  const app = await createWebHandler({
+    db,
+    config: { allowDevTokenMint: true, cliRegisterInviteSecret: "test-invite-secret", accessLog: false },
+  });
   appFetch = app.fetch;
 });
 
@@ -858,8 +861,19 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(dryJson.leaseExpiresAt).toBeNull();
     expect(dryJson.coverage.activeLeases.length).toBe(0);
 
-    // 2. Real claim acquires a 45m soft lease for claude on 9101
-    const claim1 = await (await req("/api/v1/contribute/next?backend=claude&strategy=unroasted-first&flavour=auto-by-subsystem")).json() as {
+    // 1b. GET without dry_run is rejected (405) and unauthenticated POST is rejected (401)
+    const getMutate = await req("/api/v1/contribute/next?backend=claude&strategy=unroasted-first&flavour=auto-by-subsystem");
+    expect(getMutate.status).toBe(405);
+    const unauthPost = await req("/api/v1/contribute/next?backend=claude&strategy=unroasted-first&flavour=auto-by-subsystem", {
+      method: "POST",
+    });
+    expect(unauthPost.status).toBe(401);
+
+    // 2. Real claim via authenticated POST acquires a 45m soft lease for claude on 9101
+    const claim1 = await (await req("/api/v1/contribute/next?backend=claude&strategy=unroasted-first&flavour=auto-by-subsystem", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${pubToken}` },
+    })).json() as {
       patch: { cf_id: number } | null;
       suggestedFlavour: string;
       leaseExpiresAt: string | null;
@@ -871,7 +885,10 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(claim1.coverage.activeLeases.some((l) => l.cf_id === 9101 && l.backend === "claude")).toBe(true);
 
     // 3. Second claude worker skips soft-leased 9101 and gets 9102 with index-specialist!
-    const claim2 = await (await req("/api/v1/contribute/next?backend=claude&strategy=unroasted-first&flavour=auto-by-subsystem")).json() as {
+    const claim2 = await (await req("/api/v1/contribute/next?backend=claude&strategy=unroasted-first&flavour=auto-by-subsystem", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${pubToken}` },
+    })).json() as {
       patch: { cf_id: number } | null;
       suggestedFlavour: string;
     };
@@ -1012,25 +1029,33 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(cliPage.status).toBe(200);
     expect(await cliPage.text()).toContain("Sign in to PgRoast CLI");
 
+    // 1b. Unauthenticated cli-register is blocked with 403
+    const unauthReg = await req("/api/v1/auth/cli-register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.10" },
+      body: JSON.stringify({ handle: "unauth_user" }),
+    });
+    expect(unauthReg.status).toBe(403);
+
     // 2. Reject invalid handles (400) and secrets/paths (422)
     const badHandle = await req("/api/v1/auth/cli-register", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.11" },
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.11", "X-Invite-Secret": "test-invite-secret" },
       body: JSON.stringify({ handle: "x" }),
     });
     expect(badHandle.status).toBe(400);
 
     const leakName = await req("/api/v1/auth/cli-register", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.12" },
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.12", "X-Invite-Secret": "test-invite-secret" },
       body: JSON.stringify({ handle: "dmor_leak", name: "/Users/dmor/secret" }),
     });
     expect(leakName.status).toBe(422);
 
-    // 3. Fresh handle registers and mints a publish-only token with Cache-Control: no-store
+    // 3. Fresh handle registers with valid invite secret and mints a publish-only token with Cache-Control: no-store
     const reg = await req("/api/v1/auth/cli-register", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.13" },
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.13", "X-Invite-Secret": "test-invite-secret" },
       body: JSON.stringify({ handle: "dmor_test", name: "Denis Morozov" }),
     });
     expect(reg.status).toBe(201);
@@ -1046,7 +1071,7 @@ describe("pgroast-web public companion API & security gates", () => {
     // 4. Re-claiming the same handle (even different case) is blocked with 409
     const dup = await req("/api/v1/auth/cli-register", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.14" },
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.14", "X-Invite-Secret": "test-invite-secret" },
       body: JSON.stringify({ handle: "DMOR_TEST", name: "Impostor" }),
     });
     expect(dup.status).toBe(409);
@@ -1055,7 +1080,7 @@ describe("pgroast-web public companion API & security gates", () => {
     await db.upsertContributor({ provider: "github", handle: "NikolayS", name: "Nikolay Samokhvalov" });
     const hijack = await req("/api/v1/auth/cli-register", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.15" },
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.15", "X-Invite-Secret": "test-invite-secret" },
       body: JSON.stringify({ handle: "nikolays", name: "Impostor" }),
     });
     expect(hijack.status).toBe(409);
@@ -1078,5 +1103,311 @@ describe("pgroast-web public companion API & security gates", () => {
       }),
     });
     expect(pub.status).toBe(201);
+  });
+
+  test("Multi-CommitFest progress (/api/v1/progress, /join.txt, ?commitfest= filter) separates Official vs AI Roasting tracks", async () => {
+    await db.upsertPublicEntry({ cf_id: 9201, title: "Committed patch", status: "Committed", verdict: "NO-FUNDAMENTAL-OBJECTION" });
+    await db.upsertPublicEntry({ cf_id: 9202, title: "Unreviewed incoming patch", status: "Needs review", verdict: "UNROASTED" });
+    await db.upsertPublicEntry({ cf_id: 9203, title: "Intake roasted patch", status: "Needs review", verdict: "UNROASTED" });
+    const contributor = await db.upsertContributor({ provider: "github", handle: "prog_tester", name: "Progress Tester" });
+    await db.publishOpinion({
+      cf_id: 9203,
+      contributor,
+      backend: "claude",
+      roast_level: "dark",
+      roast_flavour: "default",
+      verdict: "NEEDS-COMMITTER-EYES",
+      summary: "Dark roast before human review.",
+    });
+
+    await db.syncCommitfestSnapshot(
+      { id: 62, name: "PG20-3", state: "In Progress", startDate: "2026-11-01", endDate: "2026-11-30" },
+      [
+        { cf_id: 9201, status: "Committed", hasHumanReviewers: true },
+        { cf_id: 9202, status: "Needs review", hasHumanReviewers: false },
+      ],
+    );
+    await db.syncCommitfestSnapshot(
+      { id: 63, name: "PG20-4", state: "Open", startDate: "2027-01-01", endDate: "2027-01-31" },
+      [
+        { cf_id: 9202, status: "Needs review", hasHumanReviewers: false },
+        { cf_id: 9203, status: "Needs review", hasHumanReviewers: false },
+      ],
+    );
+
+    const progRes = await req("/api/v1/progress");
+    expect(progRes.status).toBe(200);
+    const prog = (await progRes.json()) as {
+      overall: { activeCfCount: number; totalPatches: number; roastedPatches: number; unroastedPatches: number };
+      commitfests: Array<{
+        id: number;
+        name: string;
+        phase: string;
+        total: number;
+        official: { processed: number; committed: number; pctProcessed: number };
+        roasting: { roasted: number; communityRoasted: number; darkRoasted: number; unroasted: number; beforeHumanTotal: number; beforeHumanRoasted: number; nextUnroastedCfId: number | null };
+      }>;
+    };
+    // Deduplicated across CF 62 & 63: 3 distinct patches (9201, 9202, 9203), 2 roasted (9201 baseline + 9203 dark)
+    expect(prog.overall.activeCfCount).toBe(2);
+    expect(prog.overall.totalPatches).toBe(3);
+    expect(prog.overall.roastedPatches).toBe(2);
+    expect(prog.overall.unroastedPatches).toBe(1);
+
+    const cf62 = prog.commitfests.find((c) => c.id === 62)!;
+    const cf63 = prog.commitfests.find((c) => c.id === 63)!;
+    expect(cf62.phase).toBe("processing");
+    expect(cf62.official.committed).toBe(1);
+    expect(cf62.official.pctProcessed).toBe(50);
+    expect(cf62.roasting.roasted).toBe(1);
+    expect(cf62.roasting.nextUnroastedCfId).toBe(9202);
+
+    expect(cf63.phase).toBe("intake");
+    expect(cf63.official.processed).toBe(0);
+    expect(cf63.roasting.roasted).toBe(1);
+    expect(cf63.roasting.darkRoasted).toBe(1);
+    expect(cf63.roasting.beforeHumanTotal).toBe(2);
+    expect(cf63.roasting.beforeHumanRoasted).toBe(1);
+
+    // Filter /api/v1/entries by CommitFest ID
+    const entRes = await req("/api/v1/entries?commitfest=63");
+    expect(entRes.status).toBe(200);
+    const entJson = (await entRes.json()) as { entries: Array<{ cf_id: number; commitfest_ids?: number[] }> };
+    expect(entJson.entries.map((e) => e.cf_id).sort((a, b) => a - b)).toEqual([9202, 9203]);
+    expect(entJson.entries.find((e) => e.cf_id === 9202)?.commitfest_ids).toEqual([63, 62]);
+
+    // Plain-text /join.txt for AI agents
+    const joinRes = await req("/join.txt");
+    expect(joinRes.status).toBe(200);
+    expect(joinRes.headers.get("content-type")).toContain("text/plain");
+    const joinText = await joinRes.text();
+    expect(joinText).toContain("npx pgroast init --yes --zero-db");
+    expect(joinText).toContain("PG20-4");
+  });
+
+  test("Performance & edge caching: compact /api/v1/opinions, detail endpoint, gzip+ETag+304, RAM cache invalidation, XSS-safe #pgroast-bootstrap, FK race safety, SafeSqlPool, and CSS border guard", async () => {
+    // 1. Publish a large roast with 6 KB markdown summary + XSS-ish characters in entry title
+    const giantBody =
+      "**Verification:** Code Diff (4 files) · git apply ✓ · meson compile ✓\n\n### Verdict Reasoning\n\n" +
+      "Clean locking invariant verified across concurrent vacuums. " +
+      "Detailed SQL trace: " +
+      "SELECT 1; ".repeat(650);
+    const pubLarge = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9301,
+        entry: {
+          cf_id: 9301,
+          title: "Safe </script><img onerror=alert(1)> & patch test",
+          status: "Needs review",
+          authors: "Perf Tester",
+          thread_url: "https://www.postgresql.org/message-id/perf-9301@example.org",
+          workaround: "Long workaround text that belongs only on detail views",
+        },
+        backend: "claude",
+        roast_level: "dark",
+        roast_flavour: "storage-skeptic",
+        models: {
+          spec: "anthropic/claude-opus:high",
+          roaster: "claude-opus-high",
+          critic: "claude-opus-high",
+          synth: "claude-opus-high",
+          evidence: "Code Diff (4 files) | git apply ✓ | meson compile ✓",
+        },
+        verdict: "NO-FUNDAMENTAL-OBJECTION",
+        confidence: "high",
+        summary: giantBody,
+      }),
+    });
+    expect(pubLarge.status).toBe(201);
+    expect(pubLarge.headers.get("cache-control")).toBe("no-store");
+    const savedOpId = ((await pubLarge.json()) as { opinion: { id: number } }).opinion.id;
+
+    // 2. Compact /api/v1/opinions omits giant summary blob and keeps payload tiny
+    const compactRes = await req("/api/v1/opinions");
+    expect(compactRes.status).toBe(200);
+    expect(compactRes.headers.get("cache-control")).toBe("public, max-age=30, stale-while-revalidate=300");
+    const compactEtag = compactRes.headers.get("etag") || "";
+    expect(compactEtag.length).toBeGreaterThan(4);
+    const compactJson = (await compactRes.json()) as {
+      compact: boolean;
+      total: number;
+      opinions: Array<{ id: number; cf_id: number; summary?: string; summary_preview?: string; models_json: string }>;
+    };
+    expect(compactJson.compact).toBe(true);
+    expect(compactJson.total).toBeGreaterThanOrEqual(1);
+    const compactRow = compactJson.opinions.find((o) => o.id === savedOpId);
+    expect(compactRow).toBeDefined();
+    expect(compactRow?.summary).toBeUndefined();
+    expect(compactRow?.summary_preview).toContain("Clean locking invariant");
+    expect((compactRow?.summary_preview || "").length).toBeLessThanOrEqual(180);
+
+    // 2b. ?full=1 backwards-compat returns full summary
+    const fullListRes = await req("/api/v1/opinions?full=1");
+    expect(fullListRes.status).toBe(200);
+    const fullListJson = (await fullListRes.json()) as { compact: boolean; opinions: Array<{ id: number; summary?: string }> };
+    expect(fullListJson.compact).toBe(false);
+    expect(fullListJson.opinions.find((o) => o.id === savedOpId)?.summary?.length).toBeGreaterThan(5000);
+
+    // 2c. Detail endpoints GET /api/v1/opinions/:id AND GET /api/v1/entries/:cfId return full markdown
+    const opDetailRes = await req(`/api/v1/opinions/${savedOpId}`);
+    expect(opDetailRes.status).toBe(200);
+    const opDetailJson = (await opDetailRes.json()) as { opinion: { id: number; summary: string } };
+    expect(opDetailJson.opinion.id).toBe(savedOpId);
+    expect(opDetailJson.opinion.summary.length).toBeGreaterThan(5000);
+
+    const entryDetailRes = await req("/api/v1/entries/9301");
+    expect(entryDetailRes.status).toBe(200);
+    const entryDetailJson = (await entryDetailRes.json()) as {
+      entry: { thread_url: string; workaround: string };
+      opinions: Array<{ id: number; summary: string }>;
+    };
+    expect(entryDetailJson.entry.thread_url).toContain("perf-9301");
+    expect(entryDetailJson.opinions.find((o) => o.id === savedOpId)?.summary.length).toBeGreaterThan(5000);
+
+    // 2d. Compact /api/v1/entries omits thread_url & workaround by default, ?full=1 includes them
+    const entriesCompact = (await (await req("/api/v1/entries?limit=100")).json()) as {
+      entries: Array<{ cf_id: number; thread_url?: string; workaround?: string }>;
+    };
+    const e9301Compact = entriesCompact.entries.find((e) => e.cf_id === 9301);
+    expect(e9301Compact).toBeDefined();
+    expect(e9301Compact?.thread_url).toBeUndefined();
+    expect(e9301Compact?.workaround).toBeUndefined();
+
+    const entriesFull = (await (await req("/api/v1/entries?limit=100&full=1")).json()) as {
+      entries: Array<{ cf_id: number; thread_url?: string }>;
+    };
+    expect(entriesFull.entries.find((e) => e.cf_id === 9301)?.thread_url).toContain("perf-9301");
+
+    // 3. Gzip + Vary + ETag + 304 Not Modified on API, static assets, /docs, and /sitemap.xml
+    const gzRes = await req("/api/v1/opinions", { headers: { "Accept-Encoding": "gzip" } });
+    expect(gzRes.status).toBe(200);
+    expect(gzRes.headers.get("content-encoding")).toBe("gzip");
+    expect(gzRes.headers.get("vary")).toContain("Accept-Encoding");
+    expect(gzRes.headers.get("etag")).toBe(compactEtag);
+    const unzipped = JSON.parse(Buffer.from(Bun.gunzipSync(new Uint8Array(await gzRes.arrayBuffer()))).toString("utf8")) as {
+      compact: boolean;
+    };
+    expect(unzipped.compact).toBe(true);
+
+    const notModRes = await req("/api/v1/opinions", { headers: { "If-None-Match": compactEtag } });
+    expect(notModRes.status).toBe(304);
+
+    // Static /app.js & /styles.css pre-compressed in RAM with 300s/3600s Cache-Control + ETag + 304
+    for (const assetPath of ["/app.js", "/styles.css"]) {
+      const aRes = await req(assetPath, { headers: { "Accept-Encoding": "gzip" } });
+      expect(aRes.status).toBe(200);
+      expect(aRes.headers.get("content-encoding")).toBe("gzip");
+      expect(aRes.headers.get("cache-control")).toBe("public, max-age=300, stale-while-revalidate=3600");
+      const aEtag = aRes.headers.get("etag")!;
+      expect(aEtag).toBeTruthy();
+      const a304 = await req(assetPath, { headers: { "If-None-Match": aEtag } });
+      expect(a304.status).toBe(304);
+      const aImm = await req(`${assetPath}?v=abc123`);
+      expect(aImm.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    }
+
+    // /docs and /sitemap.xml cached with gzip + ETag + 304
+    const docsGz = await req("/docs", { headers: { "Accept-Encoding": "gzip" } });
+    expect(docsGz.status).toBe(200);
+    expect(docsGz.headers.get("content-encoding")).toBe("gzip");
+    expect(docsGz.headers.get("cache-control")).toBe("public, max-age=30, stale-while-revalidate=300");
+    expect((await req("/docs", { headers: { "If-None-Match": docsGz.headers.get("etag")! } })).status).toBe(304);
+
+    const smGz = await req("/sitemap.xml", { headers: { "Accept-Encoding": "gzip" } });
+    expect(smGz.status).toBe(200);
+    expect(smGz.headers.get("content-encoding")).toBe("gzip");
+    expect((await req("/sitemap.xml", { headers: { "If-None-Match": smGz.headers.get("etag")! } })).status).toBe(304);
+
+    // 4. RAM cache invalidates immediately on POST mutation
+    const pubInvalidate = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9301,
+        backend: "codex",
+        roast_level: "light",
+        verdict: "NEEDS-COMMITTER-EYES",
+        summary: "Second opinion to verify immediate RAM cache invalidation.",
+      }),
+    });
+    expect(pubInvalidate.status).toBe(201);
+    const afterMutRes = await req("/api/v1/opinions");
+    expect(afterMutRes.headers.get("etag")).not.toBe(compactEtag);
+    const afterMutJson = (await afterMutRes.json()) as { opinions: Array<{ backend: string; cf_id: number }> };
+    expect(afterMutJson.opinions.some((o) => o.cf_id === 9301 && o.backend === "codex")).toBe(true);
+
+    // 5. Home `/` HTML embeds XSS-safe #pgroast-bootstrap JSON & unified title
+    const homeRes = await req("/");
+    expect(homeRes.status).toBe(200);
+    expect(homeRes.headers.get("cache-control")).toBe("public, max-age=30, stale-while-revalidate=300");
+    expect(homeRes.headers.get("etag")).toBeTruthy();
+    const homeHtml = await homeRes.text();
+    expect(homeHtml).toContain("<title>PgRoast — Postgres CommitFest Collaboration &amp; Hacking Observatory</title>");
+    const bootMatch = homeHtml.match(/<script id="pgroast-bootstrap" type="application\/json">([\s\S]*?)<\/script>/);
+    expect(bootMatch).not.toBeNull();
+    const rawBootScript = bootMatch![1]!;
+    // Must never contain raw <, >, or & inside embedded JSON data block
+    expect(rawBootScript).not.toContain("<");
+    expect(rawBootScript).not.toContain(">");
+    expect(rawBootScript).not.toContain("&");
+    const parsedBoot = JSON.parse(rawBootScript) as {
+      health: { ok: boolean; counts: { entries: number; opinions: number } };
+      progress: { overall: { totalPatches: number } } | null;
+      briefs: unknown[];
+      briefDetail: { slug: string; entries: unknown[] } | null;
+      liveEntryCounts: { total: number; verdicts: Record<string, number> };
+      coordinationCount: number;
+    };
+    expect(parsedBoot.health.ok).toBe(true);
+    expect(parsedBoot.liveEntryCounts.total).toBeGreaterThanOrEqual(1);
+    expect(parsedBoot.briefDetail?.entries).toEqual([]); // compact brief omits duplicate entries blob!
+
+    // 6. lists.ts FK race guard: stale/missing person_id in lookup succeeds with person_id = NULL (no 23503 crash)
+    const staleLookup = {
+      byEmail: new Map<string, number>([["ghost@example.org", 999_999_999]]),
+      byNormName: new Map<string, number>([["ghost user", 999_999_999]]),
+    };
+    const fkSafe = await upsertMailingListMessages(
+      db,
+      "pgsql-hackers",
+      [
+        {
+          listName: "pgsql-hackers",
+          messageId: "fk-race-test-999@example.org",
+          threadKey: "fk race test",
+          subject: "FK race test message",
+          senderName: "Ghost User",
+          senderEmail: "ghost@example.org",
+          sentAt: "2026-12-05T12:00:00Z",
+          hasAttachment: false,
+          bodyExcerpt: "Verifying concurrent sync-hackers rebuild safety.",
+        },
+      ],
+      staleLookup,
+    );
+    expect(fkSafe.inserted).toBe(1);
+    expect(fkSafe.linkedPeople).toBe(0);
+
+    // 7. SafeSqlPool concurrent stress test: 60 parallel sql.unsafe() calls succeed with 0 protocol errors
+    const stressResults = await Promise.all(
+      Array.from({ length: 60 }, (_, idx) =>
+        db.sql.unsafe(`SELECT $1::int AS n, COUNT(*)::int AS cnt FROM ${db.t("public_entries")}`, [idx]),
+      ),
+    );
+    expect(stressResults.length).toBe(60);
+    expect(Number((stressResults[59] as Array<{ n: number }>)[0]?.n)).toBe(59);
+
+    // 8. Zero thick colored one-sided accent borders in styles.css
+    const cssSource = readFileSync(join(import.meta.dir, "..", "src", "ui", "styles.css"), "utf8");
+    const thickColoredOneSide = cssSource
+      .split("\n")
+      .filter((line) =>
+        /border-(?:left|right|top|bottom)\s*:\s*(?:[2-9]|\d{2,})(?:\.\d+)?px\s+solid\s+(?:#|rgb|hsl|var\(--(?:accent|ok|warn|danger|info|brand|purple))/i.test(
+          line,
+        ),
+      );
+    expect(thickColoredOneSide).toEqual([]);
   });
 });

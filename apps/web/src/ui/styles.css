@@ -4408,10 +4408,444 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
   font-size: 12px;
   color: var(--muted);
+}
+
+/* ---- Redesigned Mission Hero, Activity Pulse & Multi-CF Progress Board ---- */
+.mission-hero {
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+  padding: 20px 22px 16px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--muted);
+}
+.hero-kicker strong {
+  color: var(--text);
+}
+.hero-kicker-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #5e6ad2);
+  flex-shrink: 0;
+}
+.hero-kicker-dot.is-live {
+  background: #10b981;
+}
+.hero-headline {
+  margin: 0;
+  font-size: clamp(22px, 3vw, 30px);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: var(--text);
+}
+.hero-sub {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--muted);
+  max-width: 74ch;
+}
+.hero-sub strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.join-box {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.join-box-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.join-mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.join-tab {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.join-tab.active {
+  background: var(--text);
+  color: var(--bg);
+}
+.join-txt-link {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.join-txt-link:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.join-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.join-cmd {
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+  flex: 1;
+  min-width: 200px;
+}
+.join-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+.hero-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pulse-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+  padding: 14px 18px;
+  margin-bottom: 14px;
+}
+.pulse-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-t, var(--accent));
+  margin-bottom: 6px;
+}
+.pulse-body {
+  margin: 0 0 6px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.pulse-foot {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.cf-board {
+  margin-bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.cf-board-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cf-board-title {
+  margin: 0 0 2px;
+  font-size: 18px;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+.cf-board-sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.cf-board-sub strong {
+  color: var(--text);
+}
+.cf-board-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.cf-overall-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cf-overall-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cf-overall-title {
+  font-size: 16px;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+.cf-overall-pct-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cf-overall-pct {
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  color: var(--ok, #10b981);
+}
+.cf-overall-sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+.cf-overall-sub strong {
+  color: var(--text);
+}
+.prog-bar.prog-bar-lg {
+  height: 13px;
+}
+.cf-prog-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.cf-prog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cf-prog-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 220px;
+  flex: 1;
+}
+.cf-prog-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cf-prog-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+.cf-prog-id,
+.cf-prog-dates {
+  font-size: 12px;
+}
+.cf-prog-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.cf-prog-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cf-tracks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.cf-track-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.cf-track-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cf-track-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.cf-track-frac {
+  font-size: 12px;
+}
+.cf-track-pct-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.cf-track-pct {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.cf-track-pct.is-roast {
+  color: var(--ok, #10b981);
+}
+.cf-track-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.prog-bar {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  display: flex;
+}
+.prog-seg {
+  height: 100%;
+  display: block;
+  min-width: 0;
+}
+.prog-seg.seg-committed { background: #4cb782; }
+.prog-seg.seg-closed-other { background: #64748b; }
+.prog-seg.seg-rfc { background: #5e6ad2; }
+.prog-seg.seg-community { background: #10b981; }
+.prog-seg.seg-baseline { background: #38bdf8; }
+.prog-seg.seg-active { background: #ef4444; }
+.prog-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.prog-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.prog-legend strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.cf-prehuman-row {
+  font-size: 12px;
+  color: var(--muted);
+  padding-top: 2px;
+}
+.cf-prehuman-row strong {
+  color: var(--text);
+}
+.cf-milestone-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cf-milestone-text strong {
+  color: var(--text);
+}
+.cf-milestone-bar {
+  width: 96px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.cf-milestone-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent, #5e6ad2);
+}
+.cf-closed-fold {
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+.cf-closed-fold > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.cf-closed-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.cf-closed-body {
+  padding: 0 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.brief-section-head {
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+}
+@media (max-width: 780px) {
+  .mission-hero {
+    padding: 16px;
+  }
+  .cf-tracks {
+    grid-template-columns: 1fr;
+  }
 }
 .home-charts-details {
   margin-bottom: 14px;

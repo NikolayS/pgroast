@@ -29,6 +29,84 @@ export interface PublicEntryRecord {
   failing_summary: string;
   recommended_score: number;
   updated_at: string;
+  commitfest_ids?: number[];
+}
+
+export interface CommitfestInfoRecord {
+  id: number;
+  name: string;
+  state: string;
+  start_date: string;
+  end_date: string;
+  synced_at: string;
+}
+
+export interface CommitfestProgressItem {
+  id: number;
+  name: string;
+  state: string;
+  phase: "processing" | "intake" | "drafts" | "closed";
+  phaseLabel: string;
+  phaseHint: string;
+  startDate: string;
+  endDate: string;
+  syncedAt: string;
+  total: number;
+  official: {
+    processed: number;
+    open: number;
+    committed: number;
+    moved: number;
+    returnedOrRejected: number;
+    withdrawn: number;
+    readyForCommitter: number;
+    needsReview: number;
+    waitingOnAuthor: number;
+    pctProcessed: number;
+  };
+  roasting: {
+    roasted: number;
+    communityRoasted: number;
+    multiModelRoasted: number;
+    baselineOnly: number;
+    darkRoasted: number;
+    mediumRoasted: number;
+    lightRoasted: number;
+    inProgress: number;
+    unroasted: number;
+    pctRoasted: number;
+    beforeHumanTotal: number;
+    beforeHumanRoasted: number;
+    nextMilestone: { target: number; remaining: number; label: string } | null;
+    nextUnroastedCfId: number | null;
+    nextUnroastedTitle: string;
+  };
+}
+
+export interface CommitfestProgressPayload {
+  generatedAt: string;
+  activity: {
+    opinionsToday: number;
+    opinionsLast24h: number;
+    opinionsLast7d: number;
+    opinionsTotal: number;
+    contributorsToday: number;
+    contributorsLast24h: number;
+    contributorsTotal: number;
+    activeLeasesCount: number;
+    levelsTotal: { dark: number; medium: number; light: number };
+    levels24h: { dark: number; medium: number; light: number };
+  };
+  overall: {
+    activeCfCount: number;
+    totalPatches: number;
+    roastedPatches: number;
+    unroastedPatches: number;
+    beforeHumanTotal: number;
+    beforeHumanRoasted: number;
+    pctRoasted: number;
+  };
+  commitfests: CommitfestProgressItem[];
 }
 
 export interface PublicOpinionRecord {
@@ -47,10 +125,73 @@ export interface PublicOpinionRecord {
   verdict: string;
   confidence: string;
   summary: string;
+  summary_preview?: string;
   created_at: string;
   entry_title?: string;
   entry_status?: string;
   entry_authors?: string;
+}
+
+export interface CompactOpinionRecord {
+  id: number;
+  cf_id: number;
+  contributor_name: string;
+  contributor_handle: string;
+  contributor_provider: string;
+  contributor_avatar?: string;
+  backend: string;
+  roast_level: string;
+  roast_flavour: string;
+  focus_prompt?: string;
+  models_json: string;
+  verdict: string;
+  confidence: string;
+  summary_preview: string;
+  created_at: string;
+  entry_title: string;
+  entry_status: string;
+  entry_authors?: string;
+}
+
+export interface LiveEntryVerdictCounts {
+  total: number;
+  open: number;
+  closed: number;
+  verdicts: Record<string, number>;
+}
+
+export function summarizeOpinionPreview(md: string, maxLen = 180): string {
+  const lines = (md || "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#") && !l.startsWith("**Verification:**"));
+  const first = (lines[0] || "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^[-*]\s+/, "");
+  return first.length > maxLen ? `${first.slice(0, maxLen - 1).trimEnd()}…` : first;
+}
+
+export function compactModelsJson(raw: string): string {
+  if (!raw || raw === "{}") return "{}";
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    if (typeof obj.spec === "string" && obj.spec.trim()) {
+      out.spec = obj.spec.trim();
+    } else {
+      const fallback = obj.critic || obj.synth || obj.roaster;
+      if (typeof fallback === "string" && fallback.trim()) out.roaster = fallback.trim();
+    }
+    if (typeof obj.evidence === "string" && obj.evidence.trim()) {
+      out.evidence = obj.evidence.trim();
+    }
+    return JSON.stringify(out);
+  } catch {
+    return "{}";
+  }
 }
 
 export interface PublishedBriefRecord {
@@ -102,7 +243,7 @@ async function ensureLocalDb(databaseUrl: string): Promise<void> {
   adminUrl.pathname = "/postgres";
   let admin: SQL | null = null;
   try {
-    admin = new SQL(adminUrl.toString());
+    admin = new SQL({ url: adminUrl.toString(), prepare: false });
     const rows = await admin.unsafe("SELECT 1 FROM pg_database WHERE datname = $1", [dbName]);
     if (rows.length === 0) {
       await admin.unsafe(`CREATE DATABASE "${dbName}"`);
@@ -116,19 +257,119 @@ async function ensureLocalDb(databaseUrl: string): Promise<void> {
   }
 }
 
-export class WebDatabase {
-  public readonly sql: SQL;
-  public readonly schema: string;
+export interface SqlExecutor {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  unsafe(query: string, params?: unknown[]): Promise<any[]>;
+  close(): Promise<void>;
+}
 
-  private constructor(sql: SQL, schema: string) {
+/**
+ * Serialized per-connection SQL pool for Bun.SQL.
+ * Maintains N independent single-connection SQL clients (`max: 1, prepare: false`) and chains
+ * each slot's promise tail so no two `sql.unsafe()` queries ever pipeline on the same TCP socket.
+ * Prevents Bun.SQL protocol desyncs ("bind message has N result formats" / "unnamed prepared
+ * statement does not exist") under concurrent request bursts while preserving multi-connection parallelism.
+ */
+export class SafeSqlPool implements SqlExecutor {
+  private readonly slots: Array<{
+    sql: SQL;
+    pending: number;
+    tail: Promise<unknown>;
+  }>;
+
+  constructor(databaseUrl: string, poolSize = 6) {
+    this.slots = Array.from({ length: Math.max(1, poolSize) }, () => ({
+      sql: new SQL({ url: databaseUrl, max: 1, prepare: false }),
+      pending: 0,
+      tail: Promise.resolve(),
+    }));
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  unsafe(query: string, params?: unknown[]): Promise<any[]> {
+    let best = this.slots[0]!;
+    for (let i = 1; i < this.slots.length; i++) {
+      const s = this.slots[i]!;
+      if (s.pending < best.pending) best = s;
+    }
+    best.pending++;
+    const exec = () => (params !== undefined ? best.sql.unsafe(query, params) : best.sql.unsafe(query));
+    const run = best.tail.then(exec, exec);
+    best.tail = run.then(
+      () => {
+        best.pending = Math.max(0, best.pending - 1);
+      },
+      () => {
+        best.pending = Math.max(0, best.pending - 1);
+      },
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return run as Promise<any[]>;
+  }
+
+  async close(): Promise<void> {
+    await Promise.all(
+      this.slots.map(async (s) => {
+        try {
+          await s.tail;
+        } catch {
+          // ignore
+        }
+        try {
+          await s.sql.close();
+        } catch {
+          // ignore
+        }
+      }),
+    );
+  }
+}
+
+export class WebDatabase {
+  public readonly sql: SqlExecutor;
+  public readonly schema: string;
+  private writeListeners = new Set<() => void>();
+  private pageViewListeners = new Set<() => void>();
+
+  private constructor(sql: SqlExecutor, schema: string) {
     this.sql = sql;
     this.schema = schema;
   }
 
-  static async create(opts: { databaseUrl: string; schema?: string }): Promise<WebDatabase> {
+  onWrite(fn: () => void): () => void {
+    this.writeListeners.add(fn);
+    return () => this.writeListeners.delete(fn);
+  }
+
+  onPageView(fn: () => void): () => void {
+    this.pageViewListeners.add(fn);
+    return () => this.pageViewListeners.delete(fn);
+  }
+
+  notifyWrite(): void {
+    for (const fn of this.writeListeners) {
+      try {
+        fn();
+      } catch {
+        // never break DB writes on cache listener error
+      }
+    }
+  }
+
+  notifyPageView(): void {
+    for (const fn of this.pageViewListeners) {
+      try {
+        fn();
+      } catch {
+        // never break page-view recording
+      }
+    }
+  }
+
+  static async create(opts: { databaseUrl: string; schema?: string; poolSize?: number }): Promise<WebDatabase> {
     const schema = validateIdent(opts.schema || "public");
     await ensureLocalDb(opts.databaseUrl);
-    const sql = new SQL(opts.databaseUrl);
+    const sql = new SafeSqlPool(opts.databaseUrl, opts.poolSize ?? 6);
     const db = new WebDatabase(sql, schema);
     await db.initSchema();
     return db;
@@ -358,6 +599,24 @@ export class WebDatabase {
         PRIMARY KEY (cf_id, backend)
       )`,
       `CREATE INDEX IF NOT EXISTS idx_${this.schema}_contribute_leases_exp ON ${this.t("contribute_leases")}(expires_at)`,
+      // ---- Multi-CommitFest Progress Tracking (Intake vs Processing Months) ----
+      `CREATE TABLE IF NOT EXISTS ${this.t("commitfests")} (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT '',
+        start_date TEXT NOT NULL DEFAULT '',
+        end_date TEXT NOT NULL DEFAULT '',
+        synced_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS ${this.t("commitfest_entries")} (
+        commitfest_id INTEGER NOT NULL REFERENCES ${this.t("commitfests")}(id) ON DELETE CASCADE,
+        cf_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT '',
+        has_human_reviewers BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (commitfest_id, cf_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_${this.schema}_cf_entries_patch ON ${this.t("commitfest_entries")}(cf_id)`,
       // ---- Full PostgreSQL Mailing Lists Archive & Continuous Sync ----
       `CREATE TABLE IF NOT EXISTS ${this.t("mailing_lists")} (
         name TEXT PRIMARY KEY,
@@ -616,6 +875,7 @@ export class WebDatabase {
         now,
       ],
     );
+    this.notifyWrite();
   }
 
   async publishOpinion(input: {
@@ -659,7 +919,26 @@ export class WebDatabase {
         new Date().toISOString(),
       ],
     )) as PublicOpinionRecord[];
+    this.notifyWrite();
     return rows[0]!;
+  }
+
+  async getOpinionById(id: number): Promise<PublicOpinionRecord | null> {
+    const rows = (await this.sql.unsafe(
+      `SELECT o.*, COALESCE(e.title, '') AS entry_title, COALESCE(e.status, '') AS entry_status, COALESCE(e.authors, '') AS entry_authors
+       FROM ${this.t("public_opinions")} o
+       LEFT JOIN ${this.t("public_entries")} e ON e.cf_id = o.cf_id
+       WHERE o.id = $1`,
+      [id],
+    )) as PublicOpinionRecord[];
+    return rows[0] ?? null;
+  }
+
+  async countOpinions(cfId?: number): Promise<number> {
+    const rows = (cfId != null
+      ? await this.sql.unsafe(`SELECT COUNT(*)::int AS cnt FROM ${this.t("public_opinions")} WHERE cf_id = $1`, [cfId])
+      : await this.sql.unsafe(`SELECT COUNT(*)::int AS cnt FROM ${this.t("public_opinions")}`)) as Array<{ cnt: number }>;
+    return Number(rows[0]?.cnt || 0);
   }
 
   async listOpinions(cfId?: number, limit = 500): Promise<PublicOpinionRecord[]> {
@@ -685,6 +964,84 @@ export class WebDatabase {
     )) as PublicOpinionRecord[];
   }
 
+  async listOpinionsCompact(opts?: {
+    cfId?: number;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ opinions: CompactOpinionRecord[]; total: number }> {
+    const cap = Math.min(Math.max(Number(opts?.limit) || 100, 1), 1000);
+    const off = Math.max(0, Math.trunc(Number(opts?.offset) || 0));
+    const whereSql = opts?.cfId != null ? `WHERE o.cf_id = $1` : "";
+    const params: number[] = opts?.cfId != null ? [opts.cfId, cap, off] : [cap, off];
+    const limitParam = opts?.cfId != null ? "$2" : "$1";
+    const offsetParam = opts?.cfId != null ? "$3" : "$2";
+
+    const [rows, total] = await Promise.all([
+      this.sql.unsafe(
+        `SELECT
+           o.id, o.cf_id, o.contributor_name, o.contributor_handle, o.contributor_provider,
+           o.contributor_avatar, o.backend, o.roast_level, o.roast_flavour, o.focus_prompt,
+           o.models_json, o.verdict, o.confidence, LEFT(o.summary, 600) AS summary_head, o.created_at,
+           COALESCE(e.title, '') AS entry_title,
+           COALESCE(e.status, '') AS entry_status,
+           COALESCE(e.authors, '') AS entry_authors
+         FROM ${this.t("public_opinions")} o
+         LEFT JOIN ${this.t("public_entries")} e ON e.cf_id = o.cf_id
+         ${whereSql}
+         ORDER BY o.created_at DESC
+         LIMIT ${limitParam} OFFSET ${offsetParam}`,
+        params,
+      ) as Promise<
+        Array<{
+          id: number;
+          cf_id: number;
+          contributor_name: string;
+          contributor_handle: string;
+          contributor_provider: string;
+          contributor_avatar: string;
+          backend: string;
+          roast_level: string;
+          roast_flavour: string;
+          focus_prompt: string;
+          models_json: string;
+          verdict: string;
+          confidence: string;
+          summary_head: string;
+          created_at: string;
+          entry_title: string;
+          entry_status: string;
+          entry_authors: string;
+        }>
+      >,
+      this.countOpinions(opts?.cfId),
+    ]);
+
+    const opinions: CompactOpinionRecord[] = rows.map((r) => {
+      const item: CompactOpinionRecord = {
+        id: Number(r.id),
+        cf_id: Number(r.cf_id),
+        contributor_name: r.contributor_name,
+        contributor_handle: r.contributor_handle,
+        contributor_provider: r.contributor_provider,
+        backend: r.backend,
+        roast_level: r.roast_level,
+        roast_flavour: r.roast_flavour,
+        models_json: compactModelsJson(r.models_json),
+        verdict: r.verdict,
+        confidence: r.confidence,
+        summary_preview: summarizeOpinionPreview(r.summary_head || "", 180),
+        created_at: r.created_at,
+        entry_title: r.entry_title || "",
+        entry_status: r.entry_status || "",
+      };
+      if (r.contributor_avatar) item.contributor_avatar = r.contributor_avatar;
+      if (r.focus_prompt) item.focus_prompt = r.focus_prompt.slice(0, 240);
+      if (r.entry_authors) item.entry_authors = r.entry_authors;
+      return item;
+    });
+    return { opinions, total };
+  }
+
   async getEntry(cfId: number): Promise<PublicEntryRecord | null> {
     const rows = (await this.sql.unsafe(
       `SELECT * FROM ${this.t("public_entries")} WHERE cf_id = $1`,
@@ -693,7 +1050,44 @@ export class WebDatabase {
     return rows[0] ?? null;
   }
 
-  async listEntries(opts?: { search?: string; verdict?: string; limit?: number }): Promise<PublicEntryRecord[]> {
+  async getLiveEntryVerdictCounts(): Promise<LiveEntryVerdictCounts> {
+    const rows = (await this.sql.unsafe(
+      `SELECT
+         COALESCE(NULLIF(bo.verdict, ''), NULLIF(e.verdict, ''), 'UNROASTED') AS effective_verdict,
+         LOWER(TRIM(COALESCE(e.status, ''))) IN ('committed', 'returned with feedback', 'rejected', 'withdrawn', 'moved to next cf') AS is_closed,
+         COUNT(*)::int AS cnt
+       FROM ${this.t("public_entries")} e
+       LEFT JOIN LATERAL (
+         SELECT o.verdict
+         FROM ${this.t("public_opinions")} o
+         WHERE o.cf_id = e.cf_id AND o.verdict != ''
+         ORDER BY
+           CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
+           o.created_at DESC
+         LIMIT 1
+       ) bo ON TRUE
+       GROUP BY 1, 2`,
+    )) as Array<{ effective_verdict: string; is_closed: boolean; cnt: number }>;
+    const verdicts: Record<string, number> = {};
+    let total = 0;
+    let open = 0;
+    let closed = 0;
+    for (const r of rows) {
+      const c = Number(r.cnt || 0);
+      total += c;
+      if (r.is_closed) closed += c;
+      else open += c;
+      verdicts[r.effective_verdict] = (verdicts[r.effective_verdict] || 0) + c;
+    }
+    return { total, open, closed, verdicts };
+  }
+
+  async getCoordinationCount(): Promise<number> {
+    const rows = (await this.sql.unsafe(`SELECT COUNT(*)::int AS cnt FROM ${this.t("shared_coordination")}`)) as Array<{ cnt: number }>;
+    return Number(rows[0]?.cnt || 0);
+  }
+
+  async listEntries(opts?: { search?: string; verdict?: string; commitfest?: number; limit?: number; compact?: boolean }): Promise<PublicEntryRecord[]> {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (opts?.search?.trim()) {
@@ -705,14 +1099,24 @@ export class WebDatabase {
       params.push(opts.verdict);
       where.push(`COALESCE(NULLIF(bo.verdict, ''), NULLIF(e.verdict, ''), 'UNROASTED') = $${params.length}`);
     }
-    params.push(Math.min(opts?.limit ?? 300, 1000));
+    if (opts?.commitfest && Number.isInteger(opts.commitfest) && opts.commitfest > 0) {
+      params.push(opts.commitfest);
+      where.push(`EXISTS (SELECT 1 FROM ${this.t("commitfest_entries")} cfe WHERE cfe.cf_id = e.cf_id AND cfe.commitfest_id = $${params.length})`);
+    }
+    params.push(Math.min(opts?.limit ?? 300, 2500));
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    return (await this.sql.unsafe(
-      `SELECT
-         e.cf_id, e.title, e.status, e.topic, e.authors, e.reviewers, e.committer, e.thread_url,
+    const selectCols = opts?.compact
+      ? `e.cf_id, e.title, e.status, e.topic, e.authors, e.reviewers, e.committer,
+         COALESCE(NULLIF(bo.verdict, ''), NULLIF(e.verdict, ''), 'UNROASTED') AS verdict,
+         e.kind, e.seen_in_production,
+         COALESCE(cf_agg.cf_ids_csv, '') AS cf_ids_csv`
+      : `e.cf_id, e.title, e.status, e.topic, e.authors, e.reviewers, e.committer, e.thread_url,
          COALESCE(NULLIF(bo.verdict, ''), NULLIF(e.verdict, ''), 'UNROASTED') AS verdict,
          COALESCE(NULLIF(bo.confidence, ''), e.confidence) AS confidence,
-         e.kind, e.seen_in_production, e.workaround, e.failing_summary, e.recommended_score, e.updated_at
+         e.kind, e.seen_in_production, e.workaround, e.failing_summary, e.recommended_score, e.updated_at,
+         COALESCE(cf_agg.cf_ids_csv, '') AS cf_ids_csv`;
+    const rows = (await this.sql.unsafe(
+      `SELECT ${selectCols}
        FROM ${this.t("public_entries")} e
        LEFT JOIN LATERAL (
          SELECT o.verdict, o.confidence
@@ -723,11 +1127,25 @@ export class WebDatabase {
            o.created_at DESC
          LIMIT 1
        ) bo ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT STRING_AGG(CAST(cfe.commitfest_id AS TEXT), ',' ORDER BY cfe.commitfest_id DESC) AS cf_ids_csv
+         FROM ${this.t("commitfest_entries")} cfe
+         WHERE cfe.cf_id = e.cf_id
+       ) cf_agg ON TRUE
        ${whereSql}
        ORDER BY e.recommended_score DESC, e.cf_id DESC
        LIMIT $${params.length}`,
       params,
-    )) as PublicEntryRecord[];
+    )) as Array<PublicEntryRecord & { cf_ids_csv?: string }>;
+    return rows.map(({ cf_ids_csv, ...r }) => ({
+      ...r,
+      commitfest_ids: cf_ids_csv
+        ? cf_ids_csv
+            .split(",")
+            .map((s) => Number(s))
+            .filter((n) => Number.isInteger(n) && n > 0)
+        : [],
+    }));
   }
 
   async savePublishedBrief(input: {
@@ -777,6 +1195,7 @@ export class WebDatabase {
         now,
       ],
     )) as PublishedBriefRecord[];
+    this.notifyWrite();
     return rows[0]!;
   }
 
@@ -839,6 +1258,7 @@ export class WebDatabase {
         now,
       ],
     )) as SharedCoordinationRecord[];
+    this.notifyWrite();
     return rows[0]!;
   }
 
@@ -853,6 +1273,7 @@ export class WebDatabase {
           new Date().toISOString(),
         ],
       );
+      this.notifyPageView();
     } catch {
       // Never break page serving on analytics write issues
     }
@@ -989,7 +1410,6 @@ export class WebDatabase {
     }>;
   }> {
     const nowIso = new Date().toISOString();
-    await this.sql.unsafe(`DELETE FROM ${this.t("contribute_leases")} WHERE expires_at < $1`, [nowIso]);
 
     const openWhere = `LOWER(COALESCE(e.status,'')) NOT IN ('committed','rejected','returned with feedback','withdrawn','moved to different cf')`;
     const [totalsRows, leaseRows, backendRows, contribRows, recentRows] = await Promise.all([
@@ -1146,7 +1566,9 @@ export class WebDatabase {
     const exclude = new Set((opts.excludeCfIds || []).filter((n) => Number.isInteger(n) && n > 0));
     const topics = (opts.topics || []).map((t) => t.trim().toLowerCase()).filter(Boolean);
 
-    await this.sql.unsafe(`DELETE FROM ${this.t("contribute_leases")} WHERE expires_at < $1`, [nowIso]);
+    if (!opts.dryRun) {
+      await this.sql.unsafe(`DELETE FROM ${this.t("contribute_leases")} WHERE expires_at < $1`, [nowIso]);
+    }
 
     const openWhere = `LOWER(COALESCE(e.status,'')) NOT IN ('committed','rejected','returned with feedback','withdrawn','moved to different cf')`;
     const rows = (await this.sql.unsafe(
@@ -1297,6 +1719,7 @@ export class WebDatabase {
            expires_at = EXCLUDED.expires_at`,
         [chosen.cf_id, backend, opts.contributorHandle || "", suggestedFlavour, level, nowIso, leaseExpiresAt],
       );
+      this.notifyWrite();
     }
 
     const {
@@ -1315,6 +1738,465 @@ export class WebDatabase {
       suggestedLevel: level,
       reason,
       leaseExpiresAt,
+    };
+  }
+
+  /**
+   * Persist CommitFest metadata and per-CommitFest patch membership (status in that CF,
+   * whether human reviewers/committer are assigned) so the frontpage can track multiple
+   * CommitFests and separate official processing progress from AI roasting coverage.
+   */
+  async syncCommitfestSnapshot(
+    cf: { id: number; name: string; state: string; startDate?: string; endDate?: string },
+    entries: Array<{ cf_id: number; status: string; hasHumanReviewers: boolean }>,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    await this.sql.unsafe(
+      `INSERT INTO ${this.t("commitfests")} (id, name, state, start_date, end_date, synced_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         state = EXCLUDED.state,
+         start_date = CASE WHEN EXCLUDED.start_date != '' THEN EXCLUDED.start_date ELSE ${this.t("commitfests")}.start_date END,
+         end_date = CASE WHEN EXCLUDED.end_date != '' THEN EXCLUDED.end_date ELSE ${this.t("commitfests")}.end_date END,
+         synced_at = EXCLUDED.synced_at`,
+      [cf.id, cf.name || `CF #${cf.id}`, cf.state || "", cf.startDate || "", cf.endDate || "", now],
+    );
+
+    const seenIds = new Set<number>();
+    for (const row of entries) {
+      if (!Number.isInteger(row.cf_id) || row.cf_id <= 0) continue;
+      seenIds.add(row.cf_id);
+      await this.sql.unsafe(
+        `INSERT INTO ${this.t("commitfest_entries")} (commitfest_id, cf_id, status, has_human_reviewers, updated_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (commitfest_id, cf_id) DO UPDATE SET
+           status = EXCLUDED.status,
+           has_human_reviewers = EXCLUDED.has_human_reviewers,
+           updated_at = EXCLUDED.updated_at`,
+        [cf.id, row.cf_id, row.status || "Needs review", Boolean(row.hasHumanReviewers), now],
+      );
+    }
+
+    if (seenIds.size > 0) {
+      const keep = Array.from(seenIds).filter((n) => Number.isInteger(n) && n > 0);
+      if (keep.length > 0) {
+        await this.sql.unsafe(
+          `DELETE FROM ${this.t("commitfest_entries")}
+           WHERE commitfest_id = $1 AND cf_id NOT IN (${keep.join(",")})`,
+          [cf.id],
+        );
+      }
+    }
+    this.notifyWrite();
+  }
+
+  async getCommitfestProgress(): Promise<CommitfestProgressPayload> {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayStartIso = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+    const last24hIso = new Date(now.getTime() - 24 * 3600_000).toISOString();
+    const last7dIso = new Date(now.getTime() - 7 * 24 * 3600_000).toISOString();
+
+    const [actRows, leaseCntRows, cfMetaRows] = await Promise.all([
+      this.sql.unsafe(
+        `SELECT
+           COUNT(*)::int AS opinions_total,
+           COUNT(*) FILTER (WHERE created_at >= $1)::int AS opinions_today,
+           COUNT(*) FILTER (WHERE created_at >= $2)::int AS opinions_24h,
+           COUNT(*) FILTER (WHERE created_at >= $3)::int AS opinions_7d,
+           COUNT(DISTINCT NULLIF(contributor_handle, ''))::int AS contrib_total,
+           COUNT(DISTINCT NULLIF(contributor_handle, '')) FILTER (WHERE created_at >= $1)::int AS contrib_today,
+           COUNT(DISTINCT NULLIF(contributor_handle, '')) FILTER (WHERE created_at >= $2)::int AS contrib_24h,
+           COUNT(*) FILTER (WHERE LOWER(COALESCE(roast_level, '')) = 'dark')::int AS dark_total,
+           COUNT(*) FILTER (WHERE LOWER(COALESCE(roast_level, '')) = 'medium')::int AS medium_total,
+           COUNT(*) FILTER (WHERE LOWER(COALESCE(roast_level, '')) NOT IN ('dark', 'medium'))::int AS light_total,
+           COUNT(*) FILTER (WHERE created_at >= $2 AND LOWER(COALESCE(roast_level, '')) = 'dark')::int AS dark_24h,
+           COUNT(*) FILTER (WHERE created_at >= $2 AND LOWER(COALESCE(roast_level, '')) = 'medium')::int AS medium_24h,
+           COUNT(*) FILTER (WHERE created_at >= $2 AND LOWER(COALESCE(roast_level, '')) NOT IN ('dark', 'medium'))::int AS light_24h
+         FROM ${this.t("public_opinions")}`,
+        [todayStartIso, last24hIso, last7dIso],
+      ) as Promise<Array<Record<string, number>>>,
+      this.sql.unsafe(
+        `SELECT COUNT(*)::int AS cnt FROM ${this.t("contribute_leases")} WHERE expires_at >= $1`,
+        [nowIso],
+      ) as Promise<Array<{ cnt: number }>>,
+      this.sql.unsafe(
+        `SELECT id, name, state, start_date, end_date, synced_at
+         FROM ${this.t("commitfests")}
+         ORDER BY id DESC`,
+      ) as Promise<CommitfestInfoRecord[]>,
+    ]);
+
+    const act = actRows[0] ?? {};
+    const activeLeasesCount = Number(leaseCntRows[0]?.cnt || 0);
+
+    const pct1 = (part: number, total: number): number => {
+      if (!total || total <= 0) return 0;
+      return Math.round((part / total) * 1000) / 10;
+    };
+
+    const computeMilestone = (roasted: number, total: number, cfName: string): { target: number; remaining: number; label: string } | null => {
+      if (total <= 0) return null;
+      if (roasted >= total) return { target: total, remaining: 0, label: `100% of ${cfName} roasted` };
+      const steps = [0.25, 0.5, 0.75, 1];
+      for (const frac of steps) {
+        const target = Math.max(1, Math.ceil(total * frac));
+        if (roasted < target) {
+          const pctLabel = `${Math.round(frac * 100)}%`;
+          return {
+            target,
+            remaining: target - roasted,
+            label: `${pctLabel} of ${cfName} (${target} patches)`,
+          };
+        }
+      }
+      return { target: total, remaining: total - roasted, label: `100% of ${cfName}` };
+    };
+
+    const classifyPhase = (cf: CommitfestInfoRecord): {
+      phase: CommitfestProgressItem["phase"];
+      phaseLabel: string;
+      phaseHint: string;
+      sortRank: number;
+    } => {
+      const st = (cf.state || "").toLowerCase();
+      const nm = (cf.name || "").toLowerCase();
+      if (nm.includes("draft")) {
+        return {
+          phase: "drafts",
+          phaseLabel: "Drafts",
+          phaseHint: "Early proposals & WIP patches — roast early to catch design issues",
+          sortRank: 2,
+        };
+      }
+      if (st.includes("in progress")) {
+        return {
+          phase: "processing",
+          phaseLabel: "Processing month",
+          phaseHint: "No new patches added — humans deciding final statuses (committed, moved, returned)",
+          sortRank: 0,
+        };
+      }
+      if (st.includes("open")) {
+        return {
+          phase: "intake",
+          phaseLabel: "Intake month",
+          phaseHint: "New patches arriving now — roast before humans touch them",
+          sortRank: 1,
+        };
+      }
+      return {
+        phase: "closed",
+        phaseLabel: "Closed",
+        phaseHint: "Completed CommitFest cycle",
+        sortRank: 3,
+      };
+    };
+
+    let cfItems: CommitfestProgressItem[] = [];
+
+    if (cfMetaRows.length > 0) {
+      const [aggRows, nextUnroastedRows] = await Promise.all([
+        this.sql.unsafe(
+          `WITH op_stats AS (
+             SELECT
+               cf_id,
+               COUNT(*)::int AS op_cnt,
+               MAX(CASE LOWER(COALESCE(roast_level, '')) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END)::int AS max_lvl
+             FROM ${this.t("public_opinions")}
+             GROUP BY cf_id
+           ),
+           active_leases AS (
+             SELECT DISTINCT cf_id
+             FROM ${this.t("contribute_leases")}
+             WHERE expires_at >= $1
+           )
+           SELECT
+             cfe.commitfest_id,
+             COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) = 'committed')::int AS committed,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) IN ('moved to different cf', 'moved to next cf'))::int AS moved,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) IN ('returned with feedback', 'rejected'))::int AS returned_rejected,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) = 'withdrawn')::int AS withdrawn,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) LIKE '%ready for committer%')::int AS ready_committer,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) LIKE '%waiting on author%')::int AS waiting_author,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) = 'needs review')::int AS needs_review,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) IN ('committed', 'moved to different cf', 'moved to next cf', 'returned with feedback', 'rejected', 'withdrawn'))::int AS processed,
+             COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) >= 1 OR COALESCE(e.verdict, '') NOT IN ('', 'UNROASTED'))::int AS roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) >= 1)::int AS community_roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) >= 2)::int AS multi_model_roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) = 0 AND COALESCE(e.verdict, '') NOT IN ('', 'UNROASTED'))::int AS baseline_only,
+             COUNT(*) FILTER (WHERE COALESCE(os.max_lvl, 0) = 3)::int AS dark_roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.max_lvl, 0) = 2)::int AS medium_roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.max_lvl, 0) = 1)::int AS light_roasted,
+             COUNT(*) FILTER (WHERE al.cf_id IS NOT NULL AND COALESCE(os.op_cnt, 0) = 0)::int AS in_progress,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) = 'needs review' AND NOT cfe.has_human_reviewers)::int AS before_human_total,
+             COUNT(*) FILTER (WHERE LOWER(cfe.status) = 'needs review' AND NOT cfe.has_human_reviewers AND (COALESCE(os.op_cnt, 0) >= 1 OR COALESCE(e.verdict, '') NOT IN ('', 'UNROASTED')))::int AS before_human_roasted
+           FROM ${this.t("commitfest_entries")} cfe
+           LEFT JOIN ${this.t("public_entries")} e ON e.cf_id = cfe.cf_id
+           LEFT JOIN op_stats os ON os.cf_id = cfe.cf_id
+           LEFT JOIN active_leases al ON al.cf_id = cfe.cf_id
+           GROUP BY cfe.commitfest_id`,
+          [nowIso],
+        ) as Promise<Array<Record<string, number>>>,
+        this.sql.unsafe(
+          `WITH op_stats AS (
+             SELECT cf_id, COUNT(*)::int AS op_cnt FROM ${this.t("public_opinions")} GROUP BY cf_id
+           )
+           SELECT DISTINCT ON (cfe.commitfest_id)
+             cfe.commitfest_id,
+             cfe.cf_id,
+             COALESCE(e.title, 'CF ' || cfe.cf_id) AS title
+           FROM ${this.t("commitfest_entries")} cfe
+           LEFT JOIN ${this.t("public_entries")} e ON e.cf_id = cfe.cf_id
+           LEFT JOIN op_stats os ON os.cf_id = cfe.cf_id
+           WHERE LOWER(cfe.status) NOT IN ('committed', 'moved to different cf', 'moved to next cf', 'returned with feedback', 'rejected', 'withdrawn')
+             AND COALESCE(os.op_cnt, 0) = 0
+             AND COALESCE(e.verdict, '') IN ('', 'UNROASTED')
+           ORDER BY
+             cfe.commitfest_id,
+             CASE WHEN LOWER(cfe.status) = 'needs review' AND NOT cfe.has_human_reviewers THEN 0
+                  WHEN LOWER(cfe.status) LIKE '%ready for committer%' THEN 1
+                  ELSE 2 END,
+             cfe.cf_id DESC`,
+        ) as Promise<Array<{ commitfest_id: number; cf_id: number; title: string }>>,
+      ]);
+
+      const aggById = new Map<number, Record<string, number>>();
+      for (const r of aggRows) aggById.set(Number(r.commitfest_id), r);
+      const nextById = new Map<number, { cf_id: number; title: string }>();
+      for (const r of nextUnroastedRows) nextById.set(Number(r.commitfest_id), { cf_id: Number(r.cf_id), title: String(r.title || "") });
+
+      cfItems = cfMetaRows
+        .map((meta) => {
+          const a = aggById.get(meta.id) ?? {};
+          const total = Number(a.total || 0);
+          const processed = Number(a.processed || 0);
+          const open = Math.max(0, total - processed);
+          const roasted = Number(a.roasted || 0);
+          const unroasted = Math.max(0, total - roasted);
+          const phaseInfo = classifyPhase(meta);
+          const nextU = nextById.get(meta.id);
+          return {
+            _sortRank: phaseInfo.sortRank,
+            item: {
+              id: meta.id,
+              name: meta.name,
+              state: meta.state,
+              phase: phaseInfo.phase,
+              phaseLabel: phaseInfo.phaseLabel,
+              phaseHint: phaseInfo.phaseHint,
+              startDate: meta.start_date,
+              endDate: meta.end_date,
+              syncedAt: meta.synced_at,
+              total,
+              official: {
+                processed,
+                open,
+                committed: Number(a.committed || 0),
+                moved: Number(a.moved || 0),
+                returnedOrRejected: Number(a.returned_rejected || 0),
+                withdrawn: Number(a.withdrawn || 0),
+                readyForCommitter: Number(a.ready_committer || 0),
+                needsReview: Number(a.needs_review || 0),
+                waitingOnAuthor: Number(a.waiting_author || 0),
+                pctProcessed: pct1(processed, total),
+              },
+              roasting: {
+                roasted,
+                communityRoasted: Number(a.community_roasted || 0),
+                multiModelRoasted: Number(a.multi_model_roasted || 0),
+                baselineOnly: Number(a.baseline_only || 0),
+                darkRoasted: Number(a.dark_roasted || 0),
+                mediumRoasted: Number(a.medium_roasted || 0),
+                lightRoasted: Number(a.light_roasted || 0),
+                inProgress: Number(a.in_progress || 0),
+                unroasted,
+                pctRoasted: pct1(roasted, total),
+                beforeHumanTotal: Number(a.before_human_total || 0),
+                beforeHumanRoasted: Number(a.before_human_roasted || 0),
+                nextMilestone: computeMilestone(roasted, total, meta.name),
+                nextUnroastedCfId: nextU?.cf_id ?? null,
+                nextUnroastedTitle: nextU?.title ?? "",
+              },
+            } satisfies CommitfestProgressItem,
+          };
+        })
+        .filter((x) => x.item.total > 0)
+        .sort((a, b) => a._sortRank - b._sortRank || b.item.id - a.item.id)
+        .map((x) => x.item);
+    }
+
+    // Fallback when commitfests table has not been synced yet: synthesize from public_entries
+    if (cfItems.length === 0) {
+      const [fbRows, fbNextRows] = await Promise.all([
+        this.sql.unsafe(
+          `WITH op_stats AS (
+             SELECT
+               cf_id,
+               COUNT(*)::int AS op_cnt,
+               MAX(CASE LOWER(COALESCE(roast_level, '')) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END)::int AS max_lvl
+             FROM ${this.t("public_opinions")}
+             GROUP BY cf_id
+           )
+           SELECT
+             COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE LOWER(e.status) = 'committed')::int AS committed,
+             COUNT(*) FILTER (WHERE LOWER(e.status) IN ('moved to different cf', 'moved to next cf'))::int AS moved,
+             COUNT(*) FILTER (WHERE LOWER(e.status) IN ('returned with feedback', 'rejected'))::int AS returned_rejected,
+             COUNT(*) FILTER (WHERE LOWER(e.status) = 'withdrawn')::int AS withdrawn,
+             COUNT(*) FILTER (WHERE LOWER(e.status) LIKE '%ready for committer%')::int AS ready_committer,
+             COUNT(*) FILTER (WHERE LOWER(e.status) LIKE '%waiting on author%')::int AS waiting_author,
+             COUNT(*) FILTER (WHERE LOWER(e.status) = 'needs review')::int AS needs_review,
+             COUNT(*) FILTER (WHERE LOWER(e.status) IN ('committed', 'moved to different cf', 'moved to next cf', 'returned with feedback', 'rejected', 'withdrawn'))::int AS processed,
+             COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) >= 1 OR COALESCE(e.verdict, '') NOT IN ('', 'UNROASTED'))::int AS roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) >= 1)::int AS community_roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) >= 2)::int AS multi_model_roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) = 0 AND COALESCE(e.verdict, '') NOT IN ('', 'UNROASTED'))::int AS baseline_only,
+             COUNT(*) FILTER (WHERE COALESCE(os.max_lvl, 0) = 3)::int AS dark_roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.max_lvl, 0) = 2)::int AS medium_roasted,
+             COUNT(*) FILTER (WHERE COALESCE(os.max_lvl, 0) = 1)::int AS light_roasted,
+             COUNT(*) FILTER (WHERE LOWER(e.status) = 'needs review' AND TRIM(COALESCE(e.reviewers, '')) = '' AND TRIM(COALESCE(e.committer, '')) = '')::int AS before_human_total,
+             COUNT(*) FILTER (WHERE LOWER(e.status) = 'needs review' AND TRIM(COALESCE(e.reviewers, '')) = '' AND TRIM(COALESCE(e.committer, '')) = '' AND (COALESCE(os.op_cnt, 0) >= 1 OR COALESCE(e.verdict, '') NOT IN ('', 'UNROASTED')))::int AS before_human_roasted
+           FROM ${this.t("public_entries")} e
+           LEFT JOIN op_stats os ON os.cf_id = e.cf_id`,
+        ) as Promise<Array<Record<string, number>>>,
+        this.sql.unsafe(
+          `WITH op_stats AS (SELECT cf_id, COUNT(*)::int AS op_cnt FROM ${this.t("public_opinions")} GROUP BY cf_id)
+           SELECT e.cf_id, e.title
+           FROM ${this.t("public_entries")} e
+           LEFT JOIN op_stats os ON os.cf_id = e.cf_id
+           WHERE LOWER(e.status) NOT IN ('committed', 'moved to different cf', 'moved to next cf', 'returned with feedback', 'rejected', 'withdrawn')
+             AND COALESCE(os.op_cnt, 0) = 0
+             AND COALESCE(e.verdict, '') IN ('', 'UNROASTED')
+           ORDER BY e.cf_id DESC
+           LIMIT 1`,
+        ) as Promise<Array<{ cf_id: number; title: string }>>,
+      ]);
+      const a = fbRows[0] ?? {};
+      const total = Number(a.total || 0);
+      if (total > 0) {
+        const processed = Number(a.processed || 0);
+        const roasted = Number(a.roasted || 0);
+        const nextU = fbNextRows[0];
+        cfItems = [
+          {
+            id: 0,
+            name: "Active CommitFest",
+            state: "In Progress",
+            phase: "processing",
+            phaseLabel: "Active queue",
+            phaseHint: "Run web:sync-cf to break down per CommitFest (intake vs processing months)",
+            startDate: "",
+            endDate: "",
+            syncedAt: nowIso,
+            total,
+            official: {
+              processed,
+              open: Math.max(0, total - processed),
+              committed: Number(a.committed || 0),
+              moved: Number(a.moved || 0),
+              returnedOrRejected: Number(a.returned_rejected || 0),
+              withdrawn: Number(a.withdrawn || 0),
+              readyForCommitter: Number(a.ready_committer || 0),
+              needsReview: Number(a.needs_review || 0),
+              waitingOnAuthor: Number(a.waiting_author || 0),
+              pctProcessed: pct1(processed, total),
+            },
+            roasting: {
+              roasted,
+              communityRoasted: Number(a.community_roasted || 0),
+              multiModelRoasted: Number(a.multi_model_roasted || 0),
+              baselineOnly: Number(a.baseline_only || 0),
+              darkRoasted: Number(a.dark_roasted || 0),
+              mediumRoasted: Number(a.medium_roasted || 0),
+              lightRoasted: Number(a.light_roasted || 0),
+              inProgress: activeLeasesCount,
+              unroasted: Math.max(0, total - roasted),
+              pctRoasted: pct1(roasted, total),
+              beforeHumanTotal: Number(a.before_human_total || 0),
+              beforeHumanRoasted: Number(a.before_human_roasted || 0),
+              nextMilestone: computeMilestone(roasted, total, "Active CommitFest"),
+              nextUnroastedCfId: nextU?.cf_id ?? null,
+              nextUnroastedTitle: nextU?.title ?? "",
+            },
+          },
+        ];
+      }
+    }
+
+    const activeCfs = cfItems.filter((c) => c.phase === "processing" || c.phase === "intake");
+    const overallScope = activeCfs.length > 0 ? activeCfs : cfItems.filter((c) => c.phase !== "closed");
+    const activeIds = overallScope.map((c) => c.id).filter((id) => id > 0);
+    let totalPatches = overallScope.reduce((s, c) => s + c.total, 0);
+    let roastedPatches = overallScope.reduce((s, c) => s + c.roasting.roasted, 0);
+    let beforeHumanTotal = overallScope.reduce((s, c) => s + c.roasting.beforeHumanTotal, 0);
+    let beforeHumanRoasted = overallScope.reduce((s, c) => s + c.roasting.beforeHumanRoasted, 0);
+
+    if (activeIds.length > 1) {
+      const distRows = (await this.sql.unsafe(
+        `WITH active_patches AS (
+           SELECT
+             cfe.cf_id,
+             BOOL_OR(LOWER(cfe.status) = 'needs review' AND NOT cfe.has_human_reviewers) AS is_before_human
+           FROM ${this.t("commitfest_entries")} cfe
+           WHERE cfe.commitfest_id IN (${activeIds.join(",")})
+           GROUP BY cfe.cf_id
+         ),
+         op_stats AS (
+           SELECT cf_id, COUNT(*)::int AS op_cnt FROM ${this.t("public_opinions")} GROUP BY cf_id
+         )
+         SELECT
+           COUNT(*)::int AS total_patches,
+           COUNT(*) FILTER (WHERE COALESCE(os.op_cnt, 0) >= 1 OR COALESCE(e.verdict, '') NOT IN ('', 'UNROASTED'))::int AS roasted_patches,
+           COUNT(*) FILTER (WHERE ap.is_before_human)::int AS before_human_total,
+           COUNT(*) FILTER (WHERE ap.is_before_human AND (COALESCE(os.op_cnt, 0) >= 1 OR COALESCE(e.verdict, '') NOT IN ('', 'UNROASTED')))::int AS before_human_roasted
+         FROM active_patches ap
+         LEFT JOIN ${this.t("public_entries")} e ON e.cf_id = ap.cf_id
+         LEFT JOIN op_stats os ON os.cf_id = ap.cf_id`,
+      )) as Array<Record<string, number>>;
+      const d = distRows[0];
+      if (d) {
+        totalPatches = Number(d.total_patches || 0);
+        roastedPatches = Number(d.roasted_patches || 0);
+        beforeHumanTotal = Number(d.before_human_total || 0);
+        beforeHumanRoasted = Number(d.before_human_roasted || 0);
+      }
+    }
+
+    return {
+      generatedAt: nowIso,
+      activity: {
+        opinionsToday: Number(act.opinions_today || 0),
+        opinionsLast24h: Number(act.opinions_24h || 0),
+        opinionsLast7d: Number(act.opinions_7d || 0),
+        opinionsTotal: Number(act.opinions_total || 0),
+        contributorsToday: Number(act.contrib_today || 0),
+        contributorsLast24h: Number(act.contrib_24h || 0),
+        contributorsTotal: Number(act.contrib_total || 0),
+        activeLeasesCount,
+        levelsTotal: {
+          dark: Number(act.dark_total || 0),
+          medium: Number(act.medium_total || 0),
+          light: Number(act.light_total || 0),
+        },
+        levels24h: {
+          dark: Number(act.dark_24h || 0),
+          medium: Number(act.medium_24h || 0),
+          light: Number(act.light_24h || 0),
+        },
+      },
+      overall: {
+        activeCfCount: overallScope.length,
+        totalPatches,
+        roastedPatches,
+        unroastedPatches: Math.max(0, totalPatches - roastedPatches),
+        beforeHumanTotal,
+        beforeHumanRoasted,
+        pctRoasted: pct1(roastedPatches, totalPatches),
+      },
+      commitfests: cfItems,
     };
   }
 }

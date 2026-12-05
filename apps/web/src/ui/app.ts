@@ -1,5 +1,11 @@
 import { renderAboutTab } from "./about-view.ts";
 import { BACKOFFICE_MANUAL_COMMANDS, buildBackofficeInstallPrompt as buildBoInstallPrompt } from "./backoffice-prompt.ts";
+import type { CommitfestProgressPayload } from "../db.ts";
+import {
+  renderActivityPulseCard,
+  renderCommitfestProgressBoard,
+  renderHomeMissionHero,
+} from "./home-progress-view.ts";
 import {
   renderBriefSkeleton,
   renderConnectSkeleton,
@@ -248,11 +254,29 @@ interface OpinionItem {
   models_json: string;
   verdict: string;
   confidence: string;
-  summary: string;
+  summary?: string;
+  summary_preview?: string;
   created_at: string;
   entry_title?: string;
   entry_status?: string;
   entry_authors?: string;
+}
+
+interface LiveEntryVerdictCounts {
+  total: number;
+  open: number;
+  closed: number;
+  verdicts: Record<string, number>;
+}
+
+interface HomeBootstrapData {
+  generatedAt: string;
+  health: HealthInfo;
+  progress: CommitfestProgressPayload | null;
+  briefs: BriefSummary[];
+  briefDetail: BriefDetail | null;
+  liveEntryCounts: LiveEntryVerdictCounts;
+  coordinationCount: number;
 }
 
 interface EntryItem {
@@ -270,6 +294,7 @@ interface EntryItem {
   seen_in_production?: boolean;
   workaround?: string;
   failing_summary?: string;
+  commitfest_ids?: number[];
 }
 
 interface CoordItem {
@@ -383,6 +408,16 @@ const state = {
   bootLoading: true,
   health: null as HealthInfo | null,
   views: null as PageViewsInfo | null,
+  progress: null as CommitfestProgressPayload | null,
+  liveEntryCounts: null as LiveEntryVerdictCounts | null,
+  coordinationCount: 0,
+  entriesLoaded: false,
+  entriesLoading: false,
+  opinionsLoaded: false,
+  opinionsLoading: false,
+  coordinationLoaded: false,
+  coordinationLoading: false,
+  heroJoinMode: "agent" as "agent" | "cli",
   briefs: [] as BriefSummary[],
   selectedBriefSlug: "latest",
   briefDetail: null as BriefDetail | null,
@@ -400,6 +435,7 @@ const state = {
   entrySearch: "",
   entryVerdict: "all",
   entryStatus: "all",
+  entryCommitfestId: 0,
   entryLimit: 60,
   coordination: [] as CoordItem[],
   mintedToken: "",
@@ -898,6 +934,131 @@ async function loadListsMessages(updateDomOnly = false): Promise<void> {
   }
 }
 
+const HOME_PAGE_TITLE = "PgRoast — Postgres CommitFest Collaboration & Hacking Observatory";
+
+function renderFooterDbInfo(): void {
+  const health = state.health;
+  const f = document.getElementById("footer-db-info");
+  if (!f || !health) return;
+  const ver = health.version ? `v${health.version}` : "";
+  const verLink = ver
+    ? `<a class="footer-ver mono" href="https://github.com/NikolayS/pgroast/releases/tag/${encodeURIComponent(ver)}" target="_blank" rel="noopener">${esc(ver)}</a> · `
+    : "";
+  const viewTotal = safeInt(state.views?.total ?? health.views?.total ?? 0);
+  const viewsPart = ` · <a class="footer-ver" href="/stats#site-traffic" id="footer-views-link">${viewTotal} view${viewTotal === 1 ? "" : "s"}</a>`;
+  f.innerHTML = `${verLink}${esc(health.database.version || "PostgreSQL")} · ${safeInt(health.counts.entries)} entries · ${safeInt(health.counts.opinions)} roasts${viewsPart}`;
+  document.getElementById("footer-views-link")?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    navigateToTab("stats", true, "#site-traffic");
+  });
+}
+
+function readEmbeddedBootstrap(): HomeBootstrapData | null {
+  try {
+    const el = document.getElementById("pgroast-bootstrap");
+    const raw = el?.textContent?.trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as HomeBootstrapData;
+    if (!parsed || typeof parsed !== "object" || !parsed.health) return null;
+    // Ignore stale bootstrap older than 10 minutes
+    if (parsed.generatedAt) {
+      const ageMs = Date.now() - Date.parse(parsed.generatedAt);
+      if (Number.isFinite(ageMs) && ageMs > 10 * 60_000) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function applyHomeBootstrap(boot: HomeBootstrapData): void {
+  state.health = boot.health;
+  state.progress = boot.progress;
+  state.briefs = boot.briefs || [];
+  state.briefDetail = boot.briefDetail;
+  if (boot.briefDetail?.slug) {
+    state.selectedBriefSlug = boot.briefDetail.slug;
+  } else if (state.briefs[0]) {
+    state.selectedBriefSlug = state.briefs[0].slug;
+  }
+  state.liveEntryCounts = boot.liveEntryCounts || null;
+  state.coordinationCount = Number(boot.coordinationCount || 0);
+  renderFooterDbInfo();
+  syncTopBackofficeLink();
+}
+
+async function loadEntries(force = false): Promise<void> {
+  if (state.entriesLoading || (state.entriesLoaded && !force)) return;
+  state.entriesLoading = true;
+  if (state.tab === "entries" && !state.activePatchId && !state.activeHackerSlug) render();
+  try {
+    const res = await api<{ entries: EntryItem[] }>("/api/v1/entries?limit=2500");
+    state.entries = res.entries;
+    state.entriesLoaded = true;
+    state.entriesLoading = false;
+    if ((state.tab === "entries" || state.tab === "brief") && !state.activePatchId && !state.activeHackerSlug) {
+      render();
+    }
+  } catch {
+    state.entriesLoading = false;
+    if (state.tab === "entries" && !state.activePatchId && !state.activeHackerSlug) render();
+  }
+}
+
+async function loadOpinions(force = false): Promise<void> {
+  if (state.opinionsLoading || (state.opinionsLoaded && !force)) return;
+  state.opinionsLoading = true;
+  if (state.tab === "opinions" && !state.activePatchId && !state.activeHackerSlug) render();
+  try {
+    const res = await api<{ opinions: OpinionItem[] }>("/api/v1/opinions?limit=1000");
+    state.opinions = res.opinions;
+    state.opinionsLoaded = true;
+    state.opinionsLoading = false;
+    if (state.tab === "opinions" && !state.activePatchId && !state.activeHackerSlug) render();
+  } catch {
+    state.opinionsLoading = false;
+    if (state.tab === "opinions" && !state.activePatchId && !state.activeHackerSlug) render();
+  }
+}
+
+async function loadCoordination(force = false): Promise<void> {
+  if (state.coordinationLoading || (state.coordinationLoaded && !force)) return;
+  state.coordinationLoading = true;
+  try {
+    const res = await api<{ items: CoordItem[] }>("/api/v1/coordination");
+    state.coordination = res.items;
+    state.coordinationCount = res.items.length;
+    state.coordinationLoaded = true;
+    state.coordinationLoading = false;
+    if ((state.tab === "coordination" || state.tab === "opinions") && !state.activePatchId && !state.activeHackerSlug) {
+      render();
+    }
+  } catch {
+    state.coordinationLoading = false;
+  }
+}
+
+function ensureTabData(tab: TabId): void {
+  if (tab === "entries") {
+    void loadEntries();
+  } else if (tab === "opinions") {
+    void loadOpinions();
+    void loadCoordination();
+  } else if (tab === "coordination") {
+    void loadCoordination();
+  } else if (tab === "hackers") {
+    if (!state.hackersOverview && !state.hackersLoading) void loadHackersOverview();
+    if (state.hackersDirectory.length === 0) void loadHackersDirectory();
+  } else if (tab === "lists") {
+    if (!state.listsOverview && !state.listsLoading) void loadListsOverview();
+    if (state.listsMessages.length === 0) void loadListsMessages();
+  } else if (tab === "contribute") {
+    void loadDocsCoverage();
+  } else if (tab === "stats") {
+    void loadStatsOverview();
+  }
+}
+
 function navigateToTab(tab: TabId, pushHistory = true, hash = ""): void {
   state.activePatchId = null;
   state.patchData = null;
@@ -928,7 +1089,7 @@ function navigateToTab(tab: TabId, pushHistory = true, hash = ""): void {
                       ? "Setup Backoffice & Publish Token — PgRoast"
                       : tab === "coordination"
                         ? "Team Coordination — PgRoast"
-                        : "PgRoast — Let's roast Postgres patches!";
+                        : HOME_PAGE_TITLE;
   if (pushHistory) {
     try {
       const tabToPath: Record<TabId, string> = {
@@ -951,17 +1112,7 @@ function navigateToTab(tab: TabId, pushHistory = true, hash = ""): void {
     }
   }
   render();
-  if (tab === "hackers") {
-    if (!state.hackersOverview && !state.hackersLoading) void loadHackersOverview();
-    if (state.hackersDirectory.length === 0) void loadHackersDirectory();
-  } else if (tab === "lists") {
-    if (!state.listsOverview && !state.listsLoading) void loadListsOverview();
-    if (state.listsMessages.length === 0) void loadListsMessages();
-  } else if (tab === "contribute") {
-    void loadDocsCoverage();
-  } else if (tab === "stats") {
-    void loadStatsOverview();
-  }
+  ensureTabData(tab);
   if (hash) {
     const id = hash.replace(/^#/, "");
     setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
@@ -975,7 +1126,7 @@ async function loadBriefDetail(slug: string): Promise<void> {
     state.briefDetail = null;
     return;
   }
-  state.briefDetail = await api<BriefDetail>(`/api/v1/briefs/${encodeURIComponent(slug)}`);
+  state.briefDetail = await api<BriefDetail>(`/api/v1/briefs/${encodeURIComponent(slug)}?compact=1`);
 }
 
 async function loadAll(): Promise<void> {
@@ -983,101 +1134,68 @@ async function loadAll(): Promise<void> {
     const route = parseRouteFromLocation();
     state.tab = route.tab;
 
-    // Immediately paint static pages (/about, /docs) or route-matched grayscale skeleton rectangles
-    if (!route.patchId && !route.hackerSlug) {
-      if (route.tab === "about" || route.tab === "docs") {
-        document.body.classList.remove("is-booting");
+    // 1. Synchronous 1-RTT boot from embedded #pgroast-bootstrap JSON (zero API waterfall on `/`)
+    const embedded = readEmbeddedBootstrap();
+    if (embedded) {
+      applyHomeBootstrap(embedded);
+      state.bootLoading = false;
+      document.body.classList.remove("is-booting");
+      if (route.patchId) {
+        void openPatchPage(route.patchId, false, route.mrTab);
+        return;
+      }
+      if (route.hackerSlug) {
+        void openHackerProfile(route.hackerSlug, false);
+        return;
       }
       render();
-    }
-
-    // On direct /patch/:id or /hacker/:slug visits, start fetching details immediately in parallel so first paint is instant!
-    const patchPromise = route.patchId ? openPatchPage(route.patchId, false, route.mrTab) : null;
-    const hackerPromise = route.hackerSlug ? openHackerProfile(route.hackerSlug, false) : null;
-    if (!route.patchId && !route.hackerSlug && route.tab === "hackers") {
-      void loadHackersOverview();
-      void loadHackersDirectory();
-    } else if (!route.patchId && !route.hackerSlug && route.tab === "lists") {
-      void loadListsOverview();
-      void loadListsMessages();
-    } else if (!route.patchId && !route.hackerSlug && route.tab === "contribute") {
-      void loadDocsCoverage();
-    } else if (!route.patchId && !route.hackerSlug && route.tab === "stats") {
-      void loadStatsOverview();
-    }
-
-    const [health, views, bRes, oRes, cRes, eRes] = await Promise.all([
-      api<HealthInfo>("/api/v1/health"),
-      api<PageViewsInfo>("/api/v1/views").catch(() => null),
-      api<{ briefs: BriefSummary[] }>("/api/v1/briefs"),
-      api<{ opinions: OpinionItem[] }>("/api/v1/opinions?limit=1000"),
-      api<{ items: CoordItem[] }>("/api/v1/coordination"),
-      api<{ entries: EntryItem[] }>("/api/v1/entries?limit=2000").catch(() => ({ entries: [] as EntryItem[] })),
-    ]);
-    state.health = health;
-    state.views = views;
-    state.briefs = bRes.briefs;
-    state.opinions = oRes.opinions;
-    state.coordination = cRes.items;
-
-    if (bRes.briefs[0]) {
-      if (state.selectedBriefSlug === "latest") state.selectedBriefSlug = bRes.briefs[0].slug;
-      await loadBriefDetail(state.selectedBriefSlug);
-    }
-    if (eRes.entries.length > 0) {
-      state.entries = eRes.entries;
-    } else if (state.briefDetail?.entries?.length) {
-      state.entries = state.briefDetail.entries;
-    }
-
-    // Overlay live community opinion verdicts (Dark > Medium > Light) onto entries so Entries stays in sync with live opinions!
-    if (state.opinions.length > 0 && state.entries.length > 0) {
-      const lvRank: Record<string, number> = { dark: 3, medium: 2, light: 1 };
-      const bestByCf = new Map<number, OpinionItem>();
-      for (const op of state.opinions) {
-        const prev = bestByCf.get(op.cf_id);
-        const rCur = lvRank[(op.roast_level || "light").toLowerCase()] || 0;
-        const rPrev = prev ? lvRank[(prev.roast_level || "light").toLowerCase()] || 0 : -1;
-        if (!prev || rCur > rPrev || (rCur === rPrev && op.created_at > prev.created_at)) {
-          bestByCf.set(op.cf_id, op);
-        }
-      }
-      state.entries = state.entries.map((e) => {
-        const best = bestByCf.get(e.cf_id);
-        return best && best.verdict ? { ...e, verdict: best.verdict } : e;
-      });
-    }
-
-    const f = document.getElementById("footer-db-info");
-    if (f) {
-      const ver = health.version ? `v${health.version}` : "";
-      const verLink = ver
-        ? `<a class="footer-ver mono" href="https://github.com/NikolayS/pgroast/releases/tag/${encodeURIComponent(ver)}" target="_blank" rel="noopener">${esc(ver)}</a> · `
-        : "";
-      const viewTotal = safeInt(views?.total ?? health.views?.total ?? 0);
-      const viewsPart = ` · <a class="footer-ver" href="/stats#site-traffic" id="footer-views-link">${viewTotal} view${viewTotal === 1 ? "" : "s"}</a>`;
-      f.innerHTML = `${verLink}${esc(health.database.version || "PostgreSQL")} · ${safeInt(health.counts.entries)} entries · ${safeInt(health.counts.opinions)} roasts${viewsPart}`;
-      document.getElementById("footer-views-link")?.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        navigateToTab("stats", true, "#site-traffic");
-      });
-    }
-    syncTopBackofficeLink();
-
-    state.bootLoading = false;
-    document.body.classList.remove("is-booting");
-    if (patchPromise) {
-      await patchPromise;
-      render();
-    } else if (hackerPromise) {
-      await hackerPromise;
-      render();
-    } else {
-      render();
+      ensureTabData(route.tab);
       if (route.hash) {
         const id = route.hash.replace(/^#/, "");
         setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
       }
+      return;
+    }
+
+    // 2. Direct /patch/:id or /hacker/:slug visit: fetch ONLY the target detail page immediately
+    //    (never block on /api/v1/opinions or /api/v1/entries!); hydrate lightweight /api/v1/home in background.
+    if (route.patchId) {
+      state.bootLoading = false;
+      document.body.classList.remove("is-booting");
+      const patchPromise = openPatchPage(route.patchId, false, route.mrTab);
+      void api<HomeBootstrapData>("/api/v1/home")
+        .then((boot) => applyHomeBootstrap(boot))
+        .catch(() => {});
+      await patchPromise;
+      return;
+    }
+    if (route.hackerSlug) {
+      state.bootLoading = false;
+      document.body.classList.remove("is-booting");
+      const hackerPromise = openHackerProfile(route.hackerSlug, false);
+      void api<HomeBootstrapData>("/api/v1/home")
+        .then((boot) => applyHomeBootstrap(boot))
+        .catch(() => {});
+      await hackerPromise;
+      return;
+    }
+
+    // 3. Direct non-home tab visit (e.g. /entries, /roasts, /docs, /about, /stats, /hackers, /lists, /contribute)
+    if (route.tab === "about" || route.tab === "docs") {
+      document.body.classList.remove("is-booting");
+    }
+    render();
+    ensureTabData(route.tab);
+
+    // Single lightweight home bootstrap call (fallback when #pgroast-bootstrap is absent)
+    const boot = await api<HomeBootstrapData>("/api/v1/home");
+    applyHomeBootstrap(boot);
+    state.bootLoading = false;
+    document.body.classList.remove("is-booting");
+    render();
+    if (route.hash) {
+      const id = route.hash.replace(/^#/, "");
+      setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
     }
   } catch (err) {
     state.bootLoading = false;
@@ -1139,7 +1257,7 @@ function openSpaceSwitcher(): void {
         Docs &amp; All Features →
       </button>
       <button type="button" class="btn btn-ghost" id="space-goto-team-btn" style="flex:1;">
-        Team (${state.coordination.length}) →
+        Team (${state.coordinationLoaded ? state.coordination.length : state.coordinationCount}) →
       </button>
     </div>
   `;
@@ -2117,7 +2235,7 @@ function renderPatchPage(): string {
                 ${renderEvidenceStrip(evidenceBadges)}
                 ${modelsText ? `<div class="dim mono" style="font-size:11.5px;">Models: ${esc(modelsText)} · Confidence: ${esc(o.confidence || "medium")}</div>` : `<div class="dim" style="font-size:11.5px;">Confidence: ${esc(o.confidence || "medium")}</div>`}
                 ${o.focus_prompt?.trim() ? `<div class="sheet-callout" style="margin:6px 0 8px;"><strong>Steering focus:</strong> <em style="color:var(--muted);">“${esc(o.focus_prompt.trim())}”</em></div>` : ""}
-                <div class="opinion-body">${renderOpinionMarkdown(o.focus_prompt?.trim() ? (o.summary || "").replace(/^\*\*Steering focus:\*\*[^\n]*\n+/m, "") : (o.summary || ""))}</div>
+                <div class="opinion-body">${renderOpinionMarkdown(o.focus_prompt?.trim() ? (o.summary ?? o.summary_preview ?? "").replace(/^\*\*Steering focus:\*\*[^\n]*\n+/m, "") : (o.summary ?? o.summary_preview ?? ""))}</div>
               </article>
             `;
               })
@@ -2312,12 +2430,13 @@ function renderStatsTab(): string {
   });
 }
 
-function jumpToEntries(opts: { verdict?: string; status?: string; search?: string; focusSearch?: boolean }): void {
+function jumpToEntries(opts: { verdict?: string; status?: string; search?: string; commitfestId?: number; focusSearch?: boolean }): void {
   state.activePatchId = null;
   state.tab = "entries";
   if (opts.verdict !== undefined) state.entryVerdict = opts.verdict;
   if (opts.status !== undefined) state.entryStatus = opts.status;
   if (opts.search !== undefined) state.entrySearch = opts.search;
+  state.entryCommitfestId = opts.commitfestId !== undefined ? opts.commitfestId : 0;
   state.entryLimit = 60;
   navigateToTab("entries");
   if (opts.focusSearch) {
@@ -2412,51 +2531,23 @@ function renderBriefListHtml(brief: BriefDetail): string {
   `;
 }
 
-function renderIntroCard(): string {
-  if (state.introCollapsed) {
-    return `
-      <div class="intro-collapsed">
-        <div class="intro-collapsed-text">
-          <span class="intro-bean" aria-hidden="true">☕</span>
-          <span>Idea &amp; design scrutiny first at every roast level. <button type="button" class="about-link-inline" data-open-about="">What is a roast?</button></span>
-        </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="intro-toggle-btn">Show intro ▾</button>
-      </div>
-    `;
-  }
-
-  return `
-    <section class="home-welcome" aria-label="About PgRoast">
-      <div class="home-welcome-top">
-        <div style="flex:1;min-width:240px;">
-          <div class="muted" style="font-size:13px;line-height:1.5;">
-            We scrutinize CommitFest patches early with AI to catch design blockers and build bugs before committers spend hours reviewing. Humans check every finding before anything goes to <code class="mono">pgsql-hackers</code>.
-          </div>
-        </div>
-        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;">
-          <button type="button" class="btn btn-primary btn-sm" id="intro-quickstart-btn">Roast 1 patch (5 min) →</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-open-about="">What is a roast?</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="intro-toggle-btn" title="Collapse intro">Hide ▴</button>
-        </div>
-      </div>
-      <div class="home-depth-strip">
-        <strong style="color:var(--text);">Every level starts with the idea:</strong>
-        <span><span class="pill p-warn" style="font-size:10.5px;padding:1px 7px;">Light</span> idea, thread &amp; 2,547 precedents</span>
-        <span><span class="pill p-info" style="font-size:10.5px;padding:1px 7px;">Medium</span> + code, compile &amp; tests</span>
-        <span><span class="pill p-danger" style="font-size:10.5px;padding:1px 7px;">Dark</span> + live patched Postgres SQL</span>
-      </div>
-    </section>
-  `;
-}
-
 function renderBriefTab(): string {
-  if (state.bootLoading && !state.briefDetail) {
+  if (state.bootLoading && !state.briefDetail && !state.progress) {
     return renderBriefSkeleton();
   }
+  const heroAndProgressHtml = `
+    ${renderHomeMissionHero({
+      origin: window.location.origin,
+      progress: state.progress,
+      joinMode: state.heroJoinMode,
+    })}
+    ${renderActivityPulseCard(state.progress)}
+    ${renderCommitfestProgressBoard(state.progress)}
+  `;
   const brief = state.briefDetail;
   if (!brief) {
     return `
-      ${renderIntroCard()}
+      ${heroAndProgressHtml}
       <div class="card">
         <div class="card-head">
           <h2>Interactive CommitFest Brief</h2>
@@ -2470,10 +2561,11 @@ function renderBriefTab(): string {
   }
 
   const stats = brief.stats || {};
-  // Always compute live KPI & donut counts from state.entries (which merges live Dark > Medium > Light verdicts)
-  // so Brief KPIs match Entries filters and Stats Queue 100% with zero snapshot drift!
+  // Always compute live KPI & donut counts from state.entries (if loaded) or server-computed
+  // state.liveEntryCounts (embedded in #pgroast-bootstrap) so Brief KPIs match Entries & Stats 100%!
   const closedStatuses = new Set(["committed", "returned with feedback", "rejected", "withdrawn", "moved to next cf"]);
   const useLiveEntries = state.entries.length > 0;
+  const useBootstrapCounts = !useLiveEntries && Boolean(state.liveEntryCounts && state.liveEntryCounts.total > 0);
   const liveVerdictCounts: Record<string, number> = {};
   let liveOpen = 0;
   let liveClosed = 0;
@@ -2486,10 +2578,27 @@ function renderBriefTab(): string {
     }
   }
   const verdicts = stats.verdicts ?? [];
-  const vCount = (k: string) => (useLiveEntries ? liveVerdictCounts[k] || 0 : verdicts.find((x) => x.verdict === k)?.all ?? 0);
-  const total = useLiveEntries ? state.entries.length : stats.totals?.total ?? brief.entries.length;
-  const openCount = useLiveEntries ? liveOpen : stats.totals?.open ?? 0;
-  const closedCount = useLiveEntries ? liveClosed : stats.totals?.closed ?? 0;
+  const vCount = (k: string) =>
+    useLiveEntries
+      ? liveVerdictCounts[k] || 0
+      : useBootstrapCounts
+        ? state.liveEntryCounts?.verdicts[k] || 0
+        : verdicts.find((x) => x.verdict === k)?.all ?? 0;
+  const total = useLiveEntries
+    ? state.entries.length
+    : useBootstrapCounts
+      ? state.liveEntryCounts!.total
+      : stats.totals?.total ?? brief.entries.length;
+  const openCount = useLiveEntries
+    ? liveOpen
+    : useBootstrapCounts
+      ? state.liveEntryCounts!.open
+      : stats.totals?.open ?? 0;
+  const closedCount = useLiveEntries
+    ? liveClosed
+    : useBootstrapCounts
+      ? state.liveEntryCounts!.closed
+      : stats.totals?.closed ?? 0;
   const unroastedCount = vCount("UNROASTED");
   const roastedCount = Math.max(0, total - unroastedCount);
 
@@ -2506,11 +2615,13 @@ function renderBriefTab(): string {
   const matrixRows = stats.statusMatrix ?? [];
 
   return `
-    <div class="page-head">
+    ${heroAndProgressHtml}
+
+    <div class="page-head brief-section-head">
       <div class="page-head-main">
-        <h1 class="page-title">Let's roast Postgres patches!</h1>
+        <h2 class="page-title" style="font-size:18px;">CommitFest Brief &amp; Shortlist</h2>
         <div class="page-sub">
-          Humans and their AIs reviewing patches together · ${esc(brief.commitfest_label)} (${esc(brief.created_at.slice(0, 10))})
+          ${esc(brief.commitfest_label)} · published ${esc(brief.created_at.slice(0, 10))}
         </div>
       </div>
       <div class="row" style="gap:6px;">
@@ -2533,8 +2644,6 @@ function renderBriefTab(): string {
         </div>
       </div>
     </div>
-
-    ${renderIntroCard()}
 
     <div class="kpis">
       <button type="button" class="kpi" data-jump-verdict="all">
@@ -2681,11 +2790,13 @@ function getFilteredEntries(): EntryItem[] {
   const q = state.entrySearch.trim().toLowerCase();
   const v = state.entryVerdict;
   const st = state.entryStatus.toLowerCase();
+  const cfFilter = state.entryCommitfestId;
   return state.entries.filter((e) => {
     const okQ = !q || `${e.cf_id} ${e.title} ${e.authors} ${e.reviewers || ""} ${e.committer || ""} ${e.topic || ""}`.toLowerCase().includes(q);
     const okV = v === "all" || (e.verdict || "UNROASTED") === v;
     const okS = st === "all" || (e.status || "").toLowerCase().includes(st);
-    return okQ && okV && okS;
+    const okCf = !cfFilter || (Array.isArray(e.commitfest_ids) && e.commitfest_ids.includes(cfFilter));
+    return okQ && okV && okS && okCf;
   });
 }
 
@@ -2742,7 +2853,7 @@ function updateEntriesListOnly(): void {
 }
 
 function renderEntriesTab(): string {
-  if (state.bootLoading && state.entries.length === 0) {
+  if ((state.bootLoading || state.entriesLoading) && !state.entriesLoaded && state.entries.length === 0) {
     return renderListPageSkeleton("Loading CommitFest entries");
   }
   const filtered = getFilteredEntries();
@@ -2802,6 +2913,25 @@ function renderEntriesTab(): string {
             : ""
         }
       </div>
+      ${
+        state.progress && state.progress.commitfests.some((c) => c.id > 0)
+          ? `
+        <div class="chips" role="tablist" aria-label="CommitFest filter" style="margin-bottom:2px;">
+          <button type="button" class="chip ${state.entryCommitfestId === 0 ? "active" : ""}" data-entry-cf="0">All CFs</button>
+          ${state.progress.commitfests
+            .filter((c) => c.id > 0)
+            .map(
+              (c) => `
+            <button type="button" class="chip ${state.entryCommitfestId === c.id ? "active" : ""}" data-entry-cf="${c.id}">
+              ${esc(c.name)} <span class="dim mono" style="font-size:10.5px;">#${c.id}</span>
+            </button>
+          `,
+            )
+            .join("")}
+        </div>
+      `
+          : ""
+      }
     </div>
 
     <div class="cli-bar" style="margin-bottom:10px;">
@@ -2845,7 +2975,7 @@ function getFilteredOpinions(): OpinionItem[] {
     if (m !== "all" && spec !== m) return false;
     if (q) {
       const title = resolveOpinionTitle(o);
-      const hay = `${o.cf_id} ${title} ${o.entry_authors || ""} ${o.contributor_name} ${o.contributor_handle} ${o.backend} ${spec} ${o.roast_flavour || ""} ${o.focus_prompt || ""} ${o.summary || ""}`.toLowerCase();
+      const hay = `${o.cf_id} ${title} ${o.entry_authors || ""} ${o.contributor_name} ${o.contributor_handle} ${o.backend} ${spec} ${o.roast_flavour || ""} ${o.focus_prompt || ""} ${o.summary_preview || o.summary || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2889,7 +3019,7 @@ function renderOpinionsRowsHtml(filtered: OpinionItem[]): string {
   const rowsHtml = slice
     .map((o) => {
       const title = resolveOpinionTitle(o);
-      const preview = summarizeOpinionPreview(o.summary || "");
+      const preview = o.summary_preview || summarizeOpinionPreview(o.summary || "");
       const lv = (o.roast_level || "light").toLowerCase();
       const lvPillCls = lv === "dark" ? "p-warn" : lv === "medium" ? "p-info" : "";
       return `
@@ -2979,7 +3109,7 @@ function updateOpinionsListOnly(): void {
 }
 
 function renderOpinionsTab(): string {
-  if (state.bootLoading && state.opinions.length === 0) {
+  if ((state.bootLoading || state.opinionsLoading) && !state.opinionsLoaded && state.opinions.length === 0) {
     return renderListPageSkeleton("Loading community roasts");
   }
   const filtered = getFilteredOpinions();
@@ -3002,7 +3132,7 @@ function renderOpinionsTab(): string {
         <h1 class="page-title">Community Roasts <span class="dim mono" id="opinions-count-badge" style="font-size:15px;font-weight:500;">${filtered.length} of ${state.opinions.length}</span></h1>
         <div class="page-sub">Search, filter by roast depth, verdict, or model, and sort — tap any row to open full verification logs · <button type="button" class="about-link-inline" data-open-about="#roast-levels">What do Light / Medium / Dark mean?</button></div>
       </div>
-      <button type="button" class="btn btn-secondary btn-sm" id="opinions-goto-team-btn">Team claims (${state.coordination.length}) →</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="opinions-goto-team-btn">Team claims (${state.coordinationLoaded ? state.coordination.length : state.coordinationCount}) →</button>
     </div>
     ${
       state.opinions.length === 0
@@ -3357,7 +3487,7 @@ function openMoreSheet(): void {
     { tab: "lists", title: "Mailing Lists Archive", sub: "All 49 PostgreSQL lists · live sync & search" },
     { tab: "contribute", title: "Auto-Contribute Quota", sub: "Donate leftover weekly AI quota to roast patches" },
     { tab: "docs", title: "Docs, CLI & API Explorer", sub: "Stripe-style OpenAPI docs + CLI playground" },
-    { tab: "coordination", title: "Team Coordination", sub: "Opt-in reviewer claims", badge: String(state.coordination.length) },
+    { tab: "coordination", title: "Team Coordination", sub: "Opt-in reviewer claims", badge: String(state.coordinationLoaded ? state.coordination.length : state.coordinationCount) },
     { tab: "connect", title: "Setup Personal Backoffice", sub: "Run local builds, diffs & publish roasts" },
   ];
 
@@ -4171,7 +4301,49 @@ function render(): void {
     bindPatchRowClicks(root);
   }
 
-  // Brief tab events
+  // Brief / Home tab events
+  document.querySelectorAll<HTMLButtonElement>("[data-hero-join-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.heroJoinMode === "cli" ? "cli" : "agent";
+      if (state.heroJoinMode !== mode) {
+        state.heroJoinMode = mode;
+        render();
+      }
+    });
+  });
+  document.getElementById("hero-join-copy-btn")?.addEventListener("click", (ev) => {
+    const cmd = document.getElementById("hero-join-cmd")?.textContent?.trim() || "";
+    const label = state.heroJoinMode === "cli" ? "Copy command" : "Copy for your agent";
+    if (cmd) copyTextWithFeedback(ev.currentTarget as HTMLElement, cmd, label);
+  });
+  document.querySelectorAll<HTMLElement>("[data-home-nav]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = (btn.dataset.homeNav as TabId) || "contribute";
+      navigateToTab(target);
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-home-jump-unroasted]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      jumpToEntries({ verdict: "UNROASTED", status: "all", search: "", commitfestId: 0 });
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-cf-jump-cf]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cfId = Number(btn.dataset.cfJumpCf || 0) || 0;
+      const verdict = btn.dataset.cfJumpVerdict || "all";
+      const status = btn.dataset.cfJumpStatus || "all";
+      jumpToEntries({ commitfestId: cfId, verdict, status, search: "" });
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-cf-copy-roast]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      const patchId = btn.dataset.cfCopyRoast || "";
+      if (!patchId) return;
+      const cmd = `npx pgroast ${patchId} --level medium --publish`;
+      copyTextWithFeedback(ev.currentTarget as HTMLElement, cmd, `Roast CF ${patchId}`);
+    });
+  });
+
   document.getElementById("goto-connect-btn")?.addEventListener("click", () => {
     navigateToTab("connect");
   });
@@ -4301,6 +4473,13 @@ function render(): void {
     document.querySelectorAll<HTMLButtonElement>("[data-entry-status]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.entryStatus = btn.dataset.entryStatus || "all";
+        state.entryLimit = 60;
+        render();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-entry-cf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.entryCommitfestId = Number(btn.dataset.entryCf || 0) || 0;
         state.entryLimit = 60;
         render();
       });
@@ -4607,19 +4786,9 @@ window.addEventListener("popstate", () => {
               ? "Docs & Feature Catalog — PgRoast"
               : route.tab === "about"
                 ? "About PgRoast — What Roasting Postgres Patches Means"
-                : "PgRoast — Let's roast Postgres patches!";
+                : HOME_PAGE_TITLE;
     render();
-    if (route.tab === "hackers") {
-      if (!state.hackersOverview && !state.hackersLoading) void loadHackersOverview();
-      if (state.hackersDirectory.length === 0) void loadHackersDirectory();
-    } else if (route.tab === "lists") {
-      if (!state.listsOverview && !state.listsLoading) void loadListsOverview();
-      if (state.listsMessages.length === 0) void loadListsMessages();
-    } else if (route.tab === "contribute") {
-      void loadDocsCoverage();
-    } else if (route.tab === "stats") {
-      void loadStatsOverview();
-    }
+    ensureTabData(route.tab);
   }
 });
 

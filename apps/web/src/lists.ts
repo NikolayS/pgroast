@@ -280,46 +280,76 @@ export async function upsertMailingListMessages(
   const CHUNK = 150;
   for (let i = 0; i < unique.length; i += CHUNK) {
     const slice = unique.slice(i, i + CHUNK);
-    const params: unknown[] = [];
-    const tuples: string[] = [];
-    for (const m of slice) {
-      let personId: number | null = null;
-      if (m.senderEmail && lkp.byEmail.has(m.senderEmail.toLowerCase())) {
-        personId = lkp.byEmail.get(m.senderEmail.toLowerCase())!;
-      } else {
-        const norm = normalizePersonName(m.senderName);
-        if (norm && lkp.byNormName.has(norm)) {
-          personId = lkp.byNormName.get(norm)!;
+    const runBatch = async (allowPersonIds: boolean): Promise<number> => {
+      const params: unknown[] = [];
+      const tuples: string[] = [];
+      let batchLinked = 0;
+      for (const m of slice) {
+        let personId: number | null = null;
+        if (allowPersonIds) {
+          if (m.senderEmail && lkp.byEmail.has(m.senderEmail.toLowerCase())) {
+            personId = lkp.byEmail.get(m.senderEmail.toLowerCase())!;
+          } else {
+            const norm = normalizePersonName(m.senderName);
+            if (norm && lkp.byNormName.has(norm)) {
+              personId = lkp.byNormName.get(norm)!;
+            }
+          }
         }
+        const b = params.length;
+        // Validate person_id against people inside the INSERT so concurrent sync-hackers rebuilds
+        // cannot trigger mailing_list_messages_person_id_fkey violations.
+        const personExpr =
+          personId !== null
+            ? `(SELECT id FROM ${db.t("people")} WHERE id = $${b + 6}::integer)`
+            : `CAST($${b + 6} AS INTEGER)`;
+        tuples.push(
+          `($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},${personExpr},$${b + 7},$${b + 8},$${b + 9})`,
+        );
+        params.push(
+          listName,
+          m.messageId.slice(0, 300),
+          m.threadKey,
+          m.subject.slice(0, 500),
+          m.senderName.slice(0, 200),
+          personId,
+          m.sentAt,
+          m.hasAttachment,
+          m.bodyExcerpt.slice(0, 500),
+        );
       }
-      if (personId !== null) linkedPeople++;
-      const b = params.length;
-      tuples.push(`($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},$${b + 6},$${b + 7},$${b + 8},$${b + 9})`);
-      params.push(
-        listName,
-        m.messageId.slice(0, 300),
-        m.threadKey,
-        m.subject.slice(0, 500),
-        m.senderName.slice(0, 200),
-        personId,
-        m.sentAt,
-        m.hasAttachment,
-        m.bodyExcerpt.slice(0, 500),
-      );
+      if (tuples.length === 0) return 0;
+      const rows = (await db.sql.unsafe(
+        `INSERT INTO ${db.t("mailing_list_messages")} (
+          list_name, message_id, thread_key, subject, sender_name, person_id, sent_at, has_attachment, body_excerpt
+        ) VALUES ${tuples.join(",")}
+        ON CONFLICT (list_name, message_id) DO UPDATE SET
+          subject = CASE WHEN EXCLUDED.subject != '' THEN EXCLUDED.subject ELSE ${db.t("mailing_list_messages")}.subject END,
+          sender_name = CASE WHEN EXCLUDED.sender_name != '' THEN EXCLUDED.sender_name ELSE ${db.t("mailing_list_messages")}.sender_name END,
+          person_id = COALESCE(EXCLUDED.person_id, ${db.t("mailing_list_messages")}.person_id),
+          has_attachment = (${db.t("mailing_list_messages")}.has_attachment OR EXCLUDED.has_attachment),
+          body_excerpt = CASE WHEN EXCLUDED.body_excerpt != '' THEN EXCLUDED.body_excerpt ELSE ${db.t("mailing_list_messages")}.body_excerpt END
+        RETURNING (person_id IS NOT NULL) AS linked`,
+        params,
+      )) as Array<{ linked: boolean }>;
+      for (const r of rows) {
+        if (r.linked) batchLinked++;
+      }
+      return batchLinked;
+    };
+
+    try {
+      linkedPeople += await runBatch(true);
+    } catch (err) {
+      const code = String((err as { code?: string; errno?: string })?.code || (err as { errno?: string })?.errno || "");
+      const msg = err instanceof Error ? err.message : String(err);
+      if (code === "23503" || msg.includes("mailing_list_messages_person_id_fkey")) {
+        // Concurrent sync-hackers committed a people rebuild mid-statement: retry cleanly with person_id = NULL
+        linkedPeople += await runBatch(false);
+      } else {
+        throw err;
+      }
     }
-    if (tuples.length === 0) continue;
-    await db.sql.unsafe(
-      `INSERT INTO ${db.t("mailing_list_messages")} (
-        list_name, message_id, thread_key, subject, sender_name, person_id, sent_at, has_attachment, body_excerpt
-      ) VALUES ${tuples.join(",")}
-      ON CONFLICT (list_name, message_id) DO UPDATE SET
-        subject = CASE WHEN EXCLUDED.subject != '' THEN EXCLUDED.subject ELSE ${db.t("mailing_list_messages")}.subject END,
-        sender_name = CASE WHEN EXCLUDED.sender_name != '' THEN EXCLUDED.sender_name ELSE ${db.t("mailing_list_messages")}.sender_name END,
-        person_id = COALESCE(EXCLUDED.person_id, ${db.t("mailing_list_messages")}.person_id),
-        has_attachment = (${db.t("mailing_list_messages")}.has_attachment OR EXCLUDED.has_attachment),
-        body_excerpt = CASE WHEN EXCLUDED.body_excerpt != '' THEN EXCLUDED.body_excerpt ELSE ${db.t("mailing_list_messages")}.body_excerpt END`,
-      params,
-    );
     inserted += slice.length;
   }
 
@@ -347,6 +377,7 @@ export async function upsertMailingListMessages(
     [listName, classifyListCategory(listName), Number(agg.cnt || 0), agg.first_at || "", agg.last_at || "", watermark, nowIso],
   );
 
+  db.notifyWrite();
   return { inserted, linkedPeople };
 }
 

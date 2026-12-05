@@ -72,7 +72,9 @@ const db = await WebDatabase.create({ databaseUrl: cfg.databaseUrl });
 let lastKnownSha = "";
 const seedLastKnownSha = async () => {
   try {
-    const rows = await db.sql<{ sha: string }[]>`SELECT sha FROM pg_commits ORDER BY committed_at DESC LIMIT 1`;
+    const rows = (await db.sql.unsafe(
+      `SELECT sha FROM ${db.t("pg_commits")} ORDER BY committed_at DESC LIMIT 1`,
+    )) as Array<{ sha: string }>;
     if (rows[0]?.sha) lastKnownSha = rows[0].sha;
   } catch {
     // ignore if table is empty

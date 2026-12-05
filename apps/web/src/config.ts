@@ -14,9 +14,12 @@ export interface WebConfig {
   googleClientId: string;
   googleClientSecret: string;
   adminSecret: string;
+  cliRegisterInviteSecret: string;
   maxPublishBytes: number;
   rateLimitPerMinute: number;
   allowDevTokenMint: boolean;
+  allowOpenCliRegister: boolean;
+  accessLog: boolean;
   briefMaintainers: string[];
   allowedHosts: string[];
 }
@@ -59,9 +62,12 @@ export function loadWebConfig(): WebConfig {
     googleClientId: process.env.GOOGLE_CLIENT_ID || "",
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
     adminSecret: process.env.PGROAST_WEB_ADMIN_SECRET || "",
+    cliRegisterInviteSecret: process.env.PGROAST_WEB_INVITE_SECRET || "",
     maxPublishBytes: Math.max(65536, Number(process.env.PGROAST_WEB_MAX_PUBLISH_BYTES || 4 * 1024 * 1024)),
     rateLimitPerMinute: Math.max(5, Number(process.env.PGROAST_WEB_RATE_LIMIT_PER_MIN || 60)),
     allowDevTokenMint: process.env.PGROAST_WEB_DEV_AUTH === "1" && isLoopbackOrigin,
+    allowOpenCliRegister: process.env.PGROAST_WEB_ALLOW_CLI_REGISTER === "1" && isLoopbackOrigin,
+    accessLog: process.env.PGROAST_WEB_ACCESS_LOG !== "0" && process.env.NODE_ENV !== "test",
     briefMaintainers: parseCsvList(process.env.PGROAST_WEB_BRIEF_MAINTAINERS).map((entry) =>
       entry.includes(":") ? entry : `github:${entry}`,
     ),

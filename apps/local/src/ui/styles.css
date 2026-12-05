@@ -1663,7 +1663,8 @@ tbody tr.clickable:hover {
   font-size: 11px;
   color: var(--term-text);
   overflow-x: auto;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .ob-stepper {

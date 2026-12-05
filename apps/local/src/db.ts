@@ -118,7 +118,7 @@ async function ensureLocalDatabaseExists(databaseUrl: string): Promise<void> {
   adminUrl.pathname = "/postgres";
   let admin: SQL | null = null;
   try {
-    admin = new SQL(adminUrl.toString());
+    admin = new SQL({ url: adminUrl.toString(), max: 1, prepare: false });
     const rows = await admin.unsafe("SELECT 1 FROM pg_database WHERE datname = $1", [dbName]);
     if (rows.length === 0) {
       await admin.unsafe(`CREATE DATABASE "${dbName}"`);
@@ -136,6 +136,57 @@ async function ensureLocalDatabaseExists(databaseUrl: string): Promise<void> {
   }
 }
 
+/**
+ * Serialized per-connection Postgres pool wrapping Bun.SQL.
+ *
+ * Bun 1.3.5 pipelines concurrent `sql.unsafe()` calls on the same socket, which triggers
+ * Postgres protocol errors under parallel load:
+ *  - with `prepare: true`:  "bind message has N result formats but query has M columns"
+ *  - with `prepare: false`: "unnamed prepared statement does not exist"
+ *
+ * By keeping N single-connection `SQL({ max: 1, prepare: false })` slots and chaining
+ * each slot's promise tail, NO two queries ever pipeline on the same TCP socket while
+ * preserving full N-way query concurrency.
+ */
+export class SafeSqlPool {
+  private readonly slots: Array<{ sql: SQL; tail: Promise<unknown>; pending: number }>;
+
+  constructor(url: string, poolSize = 4) {
+    const count = Math.max(1, poolSize);
+    this.slots = Array.from({ length: count }, () => ({
+      sql: new SQL({ url, max: 1, prepare: false }),
+      tail: Promise.resolve(),
+      pending: 0,
+    }));
+  }
+
+  unsafe<T = Record<string, unknown>>(query: string, params?: unknown[]): Promise<T[]> {
+    let best = this.slots[0]!;
+    for (let i = 1; i < this.slots.length; i++) {
+      if (this.slots[i]!.pending < best.pending) best = this.slots[i]!;
+    }
+    best.pending++;
+    const run = best.tail.then(() =>
+      params !== undefined
+        ? (best.sql.unsafe(query, params) as Promise<T[]>)
+        : (best.sql.unsafe(query) as Promise<T[]>),
+    );
+    best.tail = run.then(
+      () => {
+        best.pending = Math.max(0, best.pending - 1);
+      },
+      () => {
+        best.pending = Math.max(0, best.pending - 1);
+      },
+    );
+    return run;
+  }
+
+  async close(): Promise<void> {
+    await Promise.all(this.slots.map((s) => s.sql.close()));
+  }
+}
+
 export interface AppDatabaseOptions {
   databaseUrl?: string;
   schema?: string;
@@ -143,13 +194,13 @@ export interface AppDatabaseOptions {
 }
 
 export class AppDatabase {
-  public readonly sql: SQL;
+  public readonly sql: SafeSqlPool;
   public readonly databaseUrl: string;
   public readonly schema: string;
   public readonly secretKeyPath: string;
   private pgVersionCache = "";
 
-  private constructor(sql: SQL, databaseUrl: string, schema: string, secretKeyPath: string) {
+  private constructor(sql: SafeSqlPool, databaseUrl: string, schema: string, secretKeyPath: string) {
     this.sql = sql;
     this.databaseUrl = databaseUrl;
     this.schema = schema;
@@ -163,10 +214,48 @@ export class AppDatabase {
     mkdirSync(DATA_DIR, { recursive: true });
 
     await ensureLocalDatabaseExists(databaseUrl);
-    const sql = new SQL(databaseUrl);
+    const sql = new SafeSqlPool(databaseUrl, 4);
     const instance = new AppDatabase(sql, databaseUrl, schema, secretKeyPath);
     await instance.initSchema();
+    await instance.reapOrphanedJobs();
     return instance;
+  }
+
+  /**
+   * Mark any jobs left in `running` or `queued` whose OS process no longer exists
+   * (e.g. from a previous server restart or crash) as `failed` so the Jobs badge stays accurate.
+   */
+  async reapOrphanedJobs(): Promise<number> {
+    const rows = (await this.sql.unsafe(
+      `SELECT id, pid, status FROM ${this.t("jobs")} WHERE status IN ('running', 'queued')`,
+    )) as Array<{ id: string; pid: number | null; status: string }>;
+    let reaped = 0;
+    const now = nowIso();
+    for (const row of rows) {
+      let alive = false;
+      if (typeof row.pid === "number" && row.pid > 0) {
+        try {
+          process.kill(row.pid, 0);
+          alive = true;
+        } catch (err) {
+          const code = (err as { code?: string } | null)?.code;
+          // EPERM means the process still exists (owned by another user); ESRCH means dead
+          alive = code === "EPERM";
+        }
+      }
+      if (!alive) {
+        await this.sql.unsafe(
+          `UPDATE ${this.t("jobs")}
+           SET status = 'failed',
+               finished_at = COALESCE(finished_at, $1),
+               error = CASE WHEN error = '' THEN 'Process exited before server restart' ELSE error END
+           WHERE id = $2 AND status IN ('running', 'queued')`,
+          [now, row.id],
+        );
+        reaped++;
+      }
+    }
+    return reaped;
   }
 
   public t(table: string): string {

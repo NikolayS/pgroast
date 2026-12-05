@@ -1216,6 +1216,18 @@ export async function createAppHandler(opts?: {
 
         return errorJson(`Not found: ${method} ${path}`, 404);
       } catch (err) {
+        const errObj = err as { name?: unknown; code?: unknown; errno?: unknown } | null;
+        const isServerErr =
+          err instanceof TypeError ||
+          err instanceof RangeError ||
+          (errObj != null &&
+            typeof errObj === "object" &&
+            (errObj.name === "PostgresError" ||
+              (typeof errObj.code === "string" && errObj.code.startsWith("ERR_POSTGRES"))));
+        if (isServerErr) {
+          console.error(`[pgroast-app] ${method} ${path} failed:`, err instanceof Error ? err.message : String(err));
+          return errorJson(err, 500);
+        }
         return errorJson(err, 400);
       }
   }

@@ -83,13 +83,17 @@ function getClientIp(req: Request): string {
   return "local";
 }
 
+function verifyTimingSafeSecret(provided: string, expectedSecret: string): boolean {
+  if (!expectedSecret || !provided) return false;
+  const a = createHash("sha256").update(provided, "utf8").digest();
+  const b = createHash("sha256").update(expectedSecret, "utf8").digest();
+  return timingSafeEqual(a, b);
+}
+
 function verifyBearerSecret(req: Request, expectedSecret: string): boolean {
   if (!expectedSecret) return false;
   const auth = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
-  if (!auth) return false;
-  const a = createHash("sha256").update(auth, "utf8").digest();
-  const b = createHash("sha256").update(expectedSecret, "utf8").digest();
-  return timingSafeEqual(a, b);
+  return verifyTimingSafeSecret(auth, expectedSecret);
 }
 
 function createSlidingRateLimiter(limitPerMinute: number) {
@@ -291,6 +295,176 @@ function computePatchConsensus(
   };
 }
 
+function safeInlineJson(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+const PUBLIC_API_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=300";
+const PUBLIC_ASSET_CACHE_CONTROL = "public, max-age=300, stale-while-revalidate=3600";
+const PUBLIC_CACHE_TTL_MS = 30_000;
+
+interface CachedResponseEntry {
+  body: Uint8Array<ArrayBuffer>;
+  gzip: Uint8Array<ArrayBuffer>;
+  etag: string;
+  contentType: string;
+  cacheControl: string;
+  securityKind: "app" | "json" | "static";
+  extraHeaders?: Record<string, string>;
+  expiresAt: number;
+  byteSize: number;
+}
+
+class BoundedResponseCache {
+  private entries = new Map<string, CachedResponseEntry>();
+  private totalBytes = 0;
+  private readonly maxEntries: number;
+  private readonly maxBytes: number;
+
+  constructor(maxEntries = 250, maxBytes = 32 * 1024 * 1024) {
+    this.maxEntries = maxEntries;
+    this.maxBytes = maxBytes;
+  }
+
+  get(key: string): CachedResponseEntry | null {
+    const e = this.entries.get(key);
+    if (!e) return null;
+    if (e.expiresAt <= Date.now()) {
+      this.entries.delete(key);
+      this.totalBytes = Math.max(0, this.totalBytes - e.byteSize);
+      return null;
+    }
+    return e;
+  }
+
+  set(key: string, entry: CachedResponseEntry): void {
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.entries.delete(key);
+      this.totalBytes = Math.max(0, this.totalBytes - existing.byteSize);
+    }
+    if (entry.byteSize > this.maxBytes) return;
+    const now = Date.now();
+    for (const [k, v] of this.entries) {
+      if (v.expiresAt <= now) {
+        this.entries.delete(k);
+        this.totalBytes = Math.max(0, this.totalBytes - v.byteSize);
+      }
+    }
+    while (this.entries.size >= this.maxEntries || this.totalBytes + entry.byteSize > this.maxBytes) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      if (oldest) this.totalBytes = Math.max(0, this.totalBytes - oldest.byteSize);
+    }
+    this.entries.set(key, entry);
+    this.totalBytes += entry.byteSize;
+  }
+
+  deleteMatching(predicate: (key: string) => boolean): void {
+    for (const [k, v] of this.entries) {
+      if (predicate(k)) {
+        this.entries.delete(k);
+        this.totalBytes = Math.max(0, this.totalBytes - v.byteSize);
+      }
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
+
+function makeCachedEntry(
+  raw: string | Uint8Array,
+  opts: {
+    contentType: string;
+    cacheControl: string;
+    ttlMs?: number;
+    securityKind: "app" | "json" | "static";
+    extraHeaders?: Record<string, string>;
+    precomputedHash?: string;
+    compressible?: boolean;
+  },
+): CachedResponseEntry {
+  const body: Uint8Array<ArrayBuffer> =
+    typeof raw === "string" ? new Uint8Array(Buffer.from(raw, "utf8")) : new Uint8Array(raw);
+  const compressible = opts.compressible !== false;
+  const gzip: Uint8Array<ArrayBuffer> = compressible ? new Uint8Array(Bun.gzipSync(body)) : body;
+  const hash = opts.precomputedHash || createHash("sha256").update(body).digest("hex").slice(0, 16);
+  const etag = `"${hash}"`;
+  return {
+    body,
+    gzip,
+    etag,
+    contentType: opts.contentType,
+    cacheControl: opts.cacheControl,
+    securityKind: opts.securityKind,
+    extraHeaders: opts.extraHeaders,
+    expiresAt: Date.now() + (opts.ttlMs ?? PUBLIC_CACHE_TTL_MS),
+    byteSize: body.byteLength + (compressible ? gzip.byteLength : 0),
+  };
+}
+
+function mergeVaryHeader(existing?: string): string {
+  const parts = new Set<string>(["Accept-Encoding"]);
+  if (existing) {
+    for (const p of existing.split(",")) {
+      const trimmed = p.trim();
+      if (trimmed) parts.add(trimmed);
+    }
+  }
+  return Array.from(parts).join(", ");
+}
+
+function buildCachedResponse(
+  req: Request,
+  entry: CachedResponseEntry,
+  overrides?: { cacheControl?: string; compressible?: boolean },
+): Response {
+  const cacheControl = overrides?.cacheControl ?? entry.cacheControl;
+  const compressible = overrides?.compressible !== false && entry.gzip !== entry.body;
+  const baseSec =
+    entry.securityKind === "app"
+      ? securityHeaders("app")
+      : entry.securityKind === "json"
+        ? securityHeaders("json")
+        : { "X-Content-Type-Options": "nosniff" };
+
+  const headers: Record<string, string> = {
+    ...baseSec,
+    ...(entry.extraHeaders || {}),
+    "Cache-Control": cacheControl,
+    ETag: entry.etag,
+  };
+  if (compressible) {
+    headers.Vary = mergeVaryHeader(headers.Vary);
+  }
+
+  const inm = req.headers.get("if-none-match") || "";
+  if (inm) {
+    const tags = inm.split(",").map((s) => s.trim().replace(/^W\//, ""));
+    if (tags.includes("*") || tags.includes(entry.etag)) {
+      return new Response(null, { status: 304, headers });
+    }
+  }
+
+  headers["Content-Type"] = entry.contentType;
+  const wantsGzip = compressible && /\bgzip\b/i.test(req.headers.get("accept-encoding") || "");
+  if (wantsGzip) {
+    headers["Content-Encoding"] = "gzip";
+    return new Response(entry.gzip, { status: 200, headers });
+  }
+  return new Response(entry.body, { status: 200, headers });
+}
+
 function json(data: unknown, status = 200, req?: Request): Response {
   const payload = JSON.stringify(data);
   const acceptEnc = req?.headers.get("accept-encoding") || "";
@@ -363,7 +537,7 @@ async function buildUiJs(): Promise<string> {
     entrypoints: [entry],
     target: "browser",
     format: "esm",
-    minify: false,
+    minify: true,
   });
   if (!res.success || !res.outputs[0]) {
     throw new Error(res.logs.map((l) => l.message).join("\n"));
@@ -375,10 +549,18 @@ export async function createWebHandler(opts?: {
   db?: WebDatabase;
   config?: Partial<WebConfig>;
   oauthFetch?: typeof fetch;
+  cacheTtlMs?: number;
 }) {
   const cfg: WebConfig = { ...loadWebConfig(), ...(opts?.config || {}) };
   const db = opts?.db ?? (await WebDatabase.create({ databaseUrl: cfg.databaseUrl }));
   const oauthFetch = opts?.oauthFetch ?? fetch;
+  const cacheTtlMs = opts?.cacheTtlMs ?? PUBLIC_CACHE_TTL_MS;
+  const responseCache = new BoundedResponseCache(250, 32 * 1024 * 1024);
+  db.onWrite(() => responseCache.clear());
+  db.onPageView(() => {
+    responseCache.deleteMatching((k) => k.includes("|/api/v1/views") || k.includes("|/api/v1/health"));
+  });
+
   const rateLimit = createSlidingRateLimiter(cfg.rateLimitPerMinute);
   const mrRateLimit = createSlidingRateLimiter(Math.max(15, Math.min(cfg.rateLimitPerMinute, 30)));
   const cliRegRateLimit = createSlidingRateLimiter(6);
@@ -386,22 +568,24 @@ export async function createWebHandler(opts?: {
     string,
     { provider: "github" | "google"; expiresAt: number; cliPort?: number; cliState?: string }
   >();
-  let bundleJs = await buildUiJs();
 
   const htmlPath = join(WEB_ROOT, "src", "ui", "index.html");
   const cssPath = join(WEB_ROOT, "src", "ui", "styles.css");
-  const appTsPath = join(WEB_ROOT, "src", "ui", "app.ts");
-  const hackersViewPath = join(WEB_ROOT, "src", "ui", "hackers-view.ts");
-  const docsViewPath = join(WEB_ROOT, "src", "ui", "docs-view.ts");
-  const apiDocsViewPath = join(WEB_ROOT, "src", "ui", "api-docs-view.ts");
-  const contributeViewPath = join(WEB_ROOT, "src", "ui", "contribute-view.ts");
-  const listsViewPath = join(WEB_ROOT, "src", "ui", "lists-view.ts");
-  const statsViewPath = join(WEB_ROOT, "src", "ui", "stats-view.ts");
-  const aboutViewPath = join(WEB_ROOT, "src", "ui", "about-view.ts");
-  const backofficePromptPath = join(WEB_ROOT, "src", "ui", "backoffice-prompt.ts");
-  const skeletonsPath = join(WEB_ROOT, "src", "ui", "skeletons.ts");
-  const vizChartsPath = join(WEB_ROOT, "src", "ui", "viz-charts.ts");
-  const vizEnginePath = join(WEB_ROOT, "src", "ui", "viz-engine.ts");
+  const watchedUiPaths = [
+    join(WEB_ROOT, "src", "ui", "app.ts"),
+    join(WEB_ROOT, "src", "ui", "home-progress-view.ts"),
+    join(WEB_ROOT, "src", "ui", "hackers-view.ts"),
+    join(WEB_ROOT, "src", "ui", "docs-view.ts"),
+    join(WEB_ROOT, "src", "ui", "api-docs-view.ts"),
+    join(WEB_ROOT, "src", "ui", "contribute-view.ts"),
+    join(WEB_ROOT, "src", "ui", "lists-view.ts"),
+    join(WEB_ROOT, "src", "ui", "stats-view.ts"),
+    join(WEB_ROOT, "src", "ui", "about-view.ts"),
+    join(WEB_ROOT, "src", "ui", "backoffice-prompt.ts"),
+    join(WEB_ROOT, "src", "ui", "skeletons.ts"),
+    join(WEB_ROOT, "src", "ui", "viz-charts.ts"),
+    join(WEB_ROOT, "src", "ui", "viz-engine.ts"),
+  ];
   const faviconPath = join(WEB_ROOT, "src", "ui", "favicon.svg");
   const touchIconPath = join(WEB_ROOT, "src", "ui", "apple-touch-icon.png");
   const icon192Path = join(WEB_ROOT, "src", "ui", "icon-192.png");
@@ -409,62 +593,217 @@ export async function createWebHandler(opts?: {
   const swPath = join(WEB_ROOT, "src", "ui", "sw.js");
   const manifestPath = join(WEB_ROOT, "src", "ui", "manifest.webmanifest");
 
-  let appMtime =
-    (existsSync(appTsPath) ? statSync(appTsPath).mtimeMs : 0) +
-    (existsSync(hackersViewPath) ? statSync(hackersViewPath).mtimeMs : 0) +
-    (existsSync(docsViewPath) ? statSync(docsViewPath).mtimeMs : 0) +
-    (existsSync(apiDocsViewPath) ? statSync(apiDocsViewPath).mtimeMs : 0) +
-    (existsSync(contributeViewPath) ? statSync(contributeViewPath).mtimeMs : 0) +
-    (existsSync(listsViewPath) ? statSync(listsViewPath).mtimeMs : 0) +
-    (existsSync(statsViewPath) ? statSync(statsViewPath).mtimeMs : 0) +
-    (existsSync(aboutViewPath) ? statSync(aboutViewPath).mtimeMs : 0) +
-    (existsSync(backofficePromptPath) ? statSync(backofficePromptPath).mtimeMs : 0) +
-    (existsSync(skeletonsPath) ? statSync(skeletonsPath).mtimeMs : 0) +
-    (existsSync(vizChartsPath) ? statSync(vizChartsPath).mtimeMs : 0) +
-    (existsSync(vizEnginePath) ? statSync(vizEnginePath).mtimeMs : 0);
-  let cssMtime = existsSync(cssPath) ? statSync(cssPath).mtimeMs : 0;
-  let favMtime = existsSync(faviconPath) ? statSync(faviconPath).mtimeMs : 0;
-  let cssHash = createHash("sha256").update(readFileSync(cssPath, "utf8")).digest("hex").slice(0, 8);
-  let jsHash = createHash("sha256").update(bundleJs).digest("hex").slice(0, 8);
-  let favHash = createHash("sha256").update(readFileSync(faviconPath, "utf8")).digest("hex").slice(0, 8);
-  let touchHash = existsSync(touchIconPath)
-    ? createHash("sha256").update(readFileSync(touchIconPath)).digest("hex").slice(0, 8)
-    : favHash;
+  const computeAppMtime = () =>
+    watchedUiPaths.reduce((acc, p) => acc + (existsSync(p) ? statSync(p).mtimeMs : 0), 0);
 
-  // Seamless zero-downtime UI asset reload whenever UI files change on disk
+  let htmlTemplate = readFileSync(htmlPath, "utf8");
+  let htmlMtime = existsSync(htmlPath) ? statSync(htmlPath).mtimeMs : 0;
+  let bundleJs = await buildUiJs();
+  let appMtime = computeAppMtime();
+  let cssText = readFileSync(cssPath, "utf8");
+  let cssMtime = existsSync(cssPath) ? statSync(cssPath).mtimeMs : 0;
+  let favText = readFileSync(faviconPath, "utf8");
+  let favMtime = existsSync(faviconPath) ? statSync(faviconPath).mtimeMs : 0;
+
+  let cssHash = createHash("sha256").update(cssText).digest("hex").slice(0, 8);
+  let jsHash = createHash("sha256").update(bundleJs).digest("hex").slice(0, 8);
+  let favHash = createHash("sha256").update(favText).digest("hex").slice(0, 8);
+  const touchBuf = existsSync(touchIconPath) ? readFileSync(touchIconPath) : null;
+  const icon192Buf = existsSync(icon192Path) ? readFileSync(icon192Path) : null;
+  const icon512Buf = existsSync(icon512Path) ? readFileSync(icon512Path) : null;
+  const swText = existsSync(swPath) ? readFileSync(swPath, "utf8") : null;
+  const manifestText = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : null;
+  const touchHash = touchBuf ? createHash("sha256").update(touchBuf).digest("hex").slice(0, 8) : favHash;
+
+  const makeStaticEntry = (
+    raw: string | Uint8Array,
+    contentType: string,
+    cacheControl: string,
+    securityKind: "app" | "static",
+    precomputedHash?: string,
+    compressible = true,
+    extraHeaders?: Record<string, string>,
+  ): CachedResponseEntry =>
+    makeCachedEntry(raw, {
+      contentType,
+      cacheControl,
+      ttlMs: 365 * 86_400_000,
+      securityKind,
+      precomputedHash,
+      compressible,
+      extraHeaders,
+    });
+
+  let jsAsset = makeStaticEntry(bundleJs, "application/javascript; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "app", jsHash);
+  let cssAsset = makeStaticEntry(cssText, "text/css; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "app", cssHash);
+  let favAsset = makeStaticEntry(favText, "image/svg+xml; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "static", favHash);
+  const themeInitScript = `(function(){try{var v={dark:"#0b0c0e",light:"#ffffff",paper:"#f7f3ea",espresso:"#14100d",nord:"#2e3440",tokyo:"#1a1b26",postgres:"#f6f9fc",contrast:"#000000"};var m=localStorage.getItem("pgroast-web-theme")||"system";var d=localStorage.getItem("pgroast-web-theme-day");var n=localStorage.getItem("pgroast-web-theme-night");if(!v[d])d="paper";if(!v[n])n="espresso";var dark=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;var r=m==="system"?(dark?n:d):(v[m]?m:(dark?n:d));document.documentElement.setAttribute("data-theme",r);var meta=document.getElementById("meta-theme-color");if(meta&&v[r])meta.setAttribute("content",v[r]);}catch(e){}})();`;
+  const themeInitAsset = makeStaticEntry(themeInitScript, "application/javascript; charset=utf-8", "public, max-age=3600", "app");
+  const touchIconAsset = touchBuf
+    ? makeStaticEntry(touchBuf, "image/png", PUBLIC_ASSET_CACHE_CONTROL, "static", touchHash, false)
+    : null;
+  const icon192Asset = icon192Buf
+    ? makeStaticEntry(icon192Buf, "image/png", "public, max-age=86400", "static", undefined, false)
+    : null;
+  const icon512Asset = icon512Buf
+    ? makeStaticEntry(icon512Buf, "image/png", "public, max-age=86400", "static", undefined, false)
+    : null;
+  const swAsset = swText
+    ? makeStaticEntry(swText, "application/javascript; charset=utf-8", "no-cache", "static", undefined, true, {
+        "Service-Worker-Allowed": "/",
+      })
+    : null;
+  const manifestAsset = manifestText
+    ? makeStaticEntry(manifestText, "application/manifest+json; charset=utf-8", "public, max-age=86400", "static")
+    : null;
+
+  const isProd = process.env.NODE_ENV === "production";
+  let lastAssetCheckAt = Date.now();
+
+  // Seamless zero-downtime UI asset reload in dev (throttled; zero disk stat syscalls on warm requests or in production)
   async function refreshUiAssetsIfChanged(): Promise<void> {
+    if (isProd) return;
+    const now = Date.now();
+    if (now - lastAssetCheckAt < 2000) return;
+    lastAssetCheckAt = now;
     try {
-      const curAppMtime =
-        (existsSync(appTsPath) ? statSync(appTsPath).mtimeMs : 0) +
-        (existsSync(hackersViewPath) ? statSync(hackersViewPath).mtimeMs : 0) +
-        (existsSync(docsViewPath) ? statSync(docsViewPath).mtimeMs : 0) +
-        (existsSync(apiDocsViewPath) ? statSync(apiDocsViewPath).mtimeMs : 0) +
-        (existsSync(contributeViewPath) ? statSync(contributeViewPath).mtimeMs : 0) +
-        (existsSync(listsViewPath) ? statSync(listsViewPath).mtimeMs : 0) +
-        (existsSync(statsViewPath) ? statSync(statsViewPath).mtimeMs : 0) +
-        (existsSync(aboutViewPath) ? statSync(aboutViewPath).mtimeMs : 0) +
-        (existsSync(backofficePromptPath) ? statSync(backofficePromptPath).mtimeMs : 0) +
-        (existsSync(skeletonsPath) ? statSync(skeletonsPath).mtimeMs : 0) +
-        (existsSync(vizChartsPath) ? statSync(vizChartsPath).mtimeMs : 0) +
-        (existsSync(vizEnginePath) ? statSync(vizEnginePath).mtimeMs : 0);
+      let changed = false;
+      const curAppMtime = computeAppMtime();
       if (curAppMtime !== appMtime) {
         bundleJs = await buildUiJs();
         jsHash = createHash("sha256").update(bundleJs).digest("hex").slice(0, 8);
+        jsAsset = makeStaticEntry(bundleJs, "application/javascript; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "app", jsHash);
         appMtime = curAppMtime;
+        changed = true;
       }
       const curCssMtime = existsSync(cssPath) ? statSync(cssPath).mtimeMs : 0;
       if (curCssMtime !== cssMtime) {
-        cssHash = createHash("sha256").update(readFileSync(cssPath, "utf8")).digest("hex").slice(0, 8);
+        cssText = readFileSync(cssPath, "utf8");
+        cssHash = createHash("sha256").update(cssText).digest("hex").slice(0, 8);
+        cssAsset = makeStaticEntry(cssText, "text/css; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "app", cssHash);
         cssMtime = curCssMtime;
+        changed = true;
       }
       const curFavMtime = existsSync(faviconPath) ? statSync(faviconPath).mtimeMs : 0;
       if (curFavMtime !== favMtime) {
-        favHash = createHash("sha256").update(readFileSync(faviconPath, "utf8")).digest("hex").slice(0, 8);
+        favText = readFileSync(faviconPath, "utf8");
+        favHash = createHash("sha256").update(favText).digest("hex").slice(0, 8);
+        favAsset = makeStaticEntry(favText, "image/svg+xml; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "static", favHash);
         favMtime = curFavMtime;
+        changed = true;
       }
+      const curHtmlMtime = existsSync(htmlPath) ? statSync(htmlPath).mtimeMs : 0;
+      if (curHtmlMtime !== htmlMtime) {
+        htmlTemplate = readFileSync(htmlPath, "utf8");
+        htmlMtime = curHtmlMtime;
+        changed = true;
+      }
+      if (changed) responseCache.clear();
     } catch {
       // keep previous valid bundle on transient mid-save read
     }
+  }
+
+  async function cachedJsonGet(
+    req: Request,
+    cacheKey: string,
+    producer: () => Promise<unknown | null>,
+    opts?: { cacheControl?: string; ttlMs?: number; extraHeaders?: Record<string, string> },
+  ): Promise<Response | null> {
+    const canCache = !req.headers.get("authorization");
+    if (canCache) {
+      const hit = responseCache.get(cacheKey);
+      if (hit) return buildCachedResponse(req, hit);
+    }
+    const data = await producer();
+    if (data === null) return null;
+    const entry = makeCachedEntry(JSON.stringify(data), {
+      contentType: "application/json; charset=utf-8",
+      cacheControl: canCache ? (opts?.cacheControl ?? PUBLIC_API_CACHE_CONTROL) : "no-store",
+      ttlMs: opts?.ttlMs ?? cacheTtlMs,
+      securityKind: "json",
+      extraHeaders: opts?.extraHeaders,
+    });
+    if (canCache) responseCache.set(cacheKey, entry);
+    return buildCachedResponse(req, entry);
+  }
+
+  async function cachedTextGet(
+    req: Request,
+    cacheKey: string,
+    contentType: string,
+    securityKind: "app" | "json" | "static",
+    producer: () => Promise<string | null>,
+    opts?: { cacheControl?: string; ttlMs?: number; extraHeaders?: Record<string, string> },
+  ): Promise<Response | null> {
+    const canCache = !req.headers.get("authorization");
+    if (canCache) {
+      const hit = responseCache.get(cacheKey);
+      if (hit) return buildCachedResponse(req, hit);
+    }
+    const body = await producer();
+    if (body === null) return null;
+    const entry = makeCachedEntry(body, {
+      contentType,
+      cacheControl: canCache ? (opts?.cacheControl ?? PUBLIC_API_CACHE_CONTROL) : "no-store",
+      ttlMs: opts?.ttlMs ?? cacheTtlMs,
+      securityKind,
+      extraHeaders: opts?.extraHeaders,
+    });
+    if (canCache) responseCache.set(cacheKey, entry);
+    return buildCachedResponse(req, entry);
+  }
+
+  async function buildHomeBootstrap() {
+    const [pgInfo, counts, views, progress, briefs, latestBrief, liveEntryCounts, coordinationCount] = await Promise.all([
+      db.getServerInfo(),
+      db.getCounts(),
+      db.getPageViewTotals(),
+      db.getCommitfestProgress().catch(() => null),
+      db.listBriefs(),
+      db.getBrief("latest"),
+      db.getLiveEntryVerdictCounts(),
+      db.getCoordinationCount(),
+    ]);
+    const pgMajor = pgInfo.version.match(/PostgreSQL\s+(\d+)/i)?.[0] || "PostgreSQL";
+    const health = {
+      ok: true,
+      app: "pgroast-web",
+      version: ROOT_PKG_VERSION,
+      database: { version: pgMajor, database: pgInfo.database },
+      counts,
+      views,
+      oauth: {
+        githubConfigured: Boolean(cfg.githubClientId && cfg.githubClientSecret),
+        googleConfigured: Boolean(cfg.googleClientId && cfg.googleClientSecret),
+        devTokenMintEnabled: cfg.allowDevTokenMint,
+      },
+      localWorkbenchUrl: cfg.localWorkbenchUrl,
+    };
+    const briefDetail = latestBrief
+      ? {
+          id: latestBrief.id,
+          slug: latestBrief.slug,
+          title: latestBrief.title,
+          commitfest_label: latestBrief.commitfest_label,
+          published_by_handle: latestBrief.published_by_handle,
+          published_by_name: latestBrief.published_by_name,
+          created_at: latestBrief.created_at,
+          stats: JSON.parse(latestBrief.stats_json || "{}"),
+          shortlist: JSON.parse(latestBrief.shortlist_json || "[]"),
+          closing: JSON.parse(latestBrief.closing_json || "[]"),
+          entries: [],
+        }
+      : null;
+    return {
+      generatedAt: new Date().toISOString(),
+      health,
+      progress,
+      briefs,
+      briefDetail,
+      liveEntryCounts,
+      coordinationCount,
+    };
   }
 
   function parseCliCallbackParams(u: URL): { cliPort?: number; cliState?: string } {
@@ -562,272 +901,333 @@ export async function createWebHandler(opts?: {
     const method = req.method;
 
     try {
-      // ---- Static UI ----
+      // ---- Static UI (pre-built & pre-compressed in RAM) ----
       if (method === "GET" && (path === "/favicon.svg" || path === "/favicon.ico")) {
-        const cache = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : "no-cache";
-        return new Response(readFileSync(faviconPath, "utf8"), {
-          headers: {
-            "Content-Type": "image/svg+xml; charset=utf-8",
-            "Cache-Control": cache,
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
+        await refreshUiAssetsIfChanged();
+        const cache = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : PUBLIC_ASSET_CACHE_CONTROL;
+        return buildCachedResponse(req, favAsset, { cacheControl: cache });
       }
-      if (method === "GET" && path === "/apple-touch-icon.png" && existsSync(touchIconPath)) {
-        const cache = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : "no-cache";
-        return new Response(readFileSync(touchIconPath), {
-          headers: {
-            "Content-Type": "image/png",
-            "Cache-Control": cache,
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
+      if (method === "GET" && path === "/apple-touch-icon.png" && touchIconAsset) {
+        const cache = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : PUBLIC_ASSET_CACHE_CONTROL;
+        return buildCachedResponse(req, touchIconAsset, { cacheControl: cache, compressible: false });
       }
       if (method === "GET" && (path === "/icon-192.png" || path === "/icon-512.png")) {
-        const filePath = path === "/icon-192.png" ? icon192Path : icon512Path;
-        if (existsSync(filePath)) {
-          return new Response(readFileSync(filePath), {
-            headers: {
-              "Content-Type": "image/png",
-              "Cache-Control": "public, max-age=86400",
-              "X-Content-Type-Options": "nosniff",
-            },
-          });
-        }
+        const asset = path === "/icon-192.png" ? icon192Asset : icon512Asset;
+        if (asset) return buildCachedResponse(req, asset, { compressible: false });
       }
-      if (method === "GET" && path === "/sw.js" && existsSync(swPath)) {
-        return new Response(readFileSync(swPath, "utf8"), {
-          headers: {
-            "Content-Type": "application/javascript; charset=utf-8",
-            "Cache-Control": "no-cache",
-            "Service-Worker-Allowed": "/",
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
+      if (method === "GET" && path === "/sw.js" && swAsset) {
+        return buildCachedResponse(req, swAsset);
       }
-      if (method === "GET" && path === "/manifest.webmanifest" && existsSync(manifestPath)) {
-        return new Response(readFileSync(manifestPath, "utf8"), {
-          headers: {
-            "Content-Type": "application/manifest+json; charset=utf-8",
-            "Cache-Control": "public, max-age=86400",
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
+      if (method === "GET" && path === "/manifest.webmanifest" && manifestAsset) {
+        return buildCachedResponse(req, manifestAsset);
       }
       if (method === "GET" && path === "/openapi.json") {
         const origin = resolveRequestOrigin(req, cfg);
-        const spec = {
-          openapi: "3.1.0",
-          info: {
-            title: "PgRoast Public Companion API",
-            version: ROOT_PKG_VERSION,
-            description: "Read-only CommitFest intelligence, multi-model roasts, Postgres Hacking Observatory, Mailing Lists Archive, and Weekly Quota Auto-Contribute queue.",
+        const cached = await cachedTextGet(
+          req,
+          `${origin}|/openapi.json`,
+          "application/json; charset=utf-8",
+          "json",
+          async () => {
+            const spec = {
+              openapi: "3.1.0",
+              info: {
+                title: "PgRoast Public Companion API",
+                version: ROOT_PKG_VERSION,
+                description: "Read-only CommitFest intelligence, multi-model roasts, Postgres Hacking Observatory, Mailing Lists Archive, and Weekly Quota Auto-Contribute queue.",
+              },
+              servers: [{ url: origin }],
+              paths: {
+                "/api/v1/health": { get: { summary: "Service health, version, and DB counts" } },
+                "/api/v1/home": { get: { summary: "Single-RTT home bootstrap payload (health, CommitFest progress, latest brief summary, live verdict counts)" } },
+                "/api/v1/entries": { get: { summary: "List indexed CommitFest entries", parameters: [{ name: "limit", in: "query", schema: { type: "integer" } }] } },
+                "/api/v1/entries/{cf_id}": { get: { summary: "Get patch consensus, roasts, and claims", parameters: [{ name: "cf_id", in: "path", required: true, schema: { type: "integer" } }] } },
+                "/api/v1/opinions": { get: { summary: "List recent attributed community roasts (compact by default; pass full=1 for complete markdown)" } },
+                "/api/v1/opinions/{id}": { get: { summary: "Get full single community roast by ID", parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }] } },
+                "/api/v1/stats/overview": { get: { summary: "Live CommitFest intelligence, build/SQL verification pipeline, subsystem readiness, and unified author telemetry" } },
+                "/api/v1/hackers/overview": { get: { summary: "PostgreSQL Hacking Observatory overview & charts", parameters: [{ name: "window", in: "query", schema: { type: "string" } }] } },
+                "/api/v1/hackers": { get: { summary: "Search unified PostgreSQL contributors", parameters: [{ name: "search", in: "query", schema: { type: "string" } }] } },
+                "/api/v1/hackers/{slug}": { get: { summary: "Unified multi-email contributor profile", parameters: [{ name: "slug", in: "path", required: true, schema: { type: "string" } }] } },
+                "/api/v1/lists/overview": { get: { summary: "49 PostgreSQL mailing lists overview & sparklines" } },
+                "/api/v1/lists/messages": { get: { summary: "Search archived PostgreSQL mailing list messages", parameters: [{ name: "list", in: "query", schema: { type: "string" } }, { name: "search", in: "query", schema: { type: "string" } }] } },
+                "/api/v1/contribute/status": { get: { summary: "Live CommitFest roast coverage & active soft leases" } },
+                "/api/v1/contribute/next": { get: { summary: "Claim or dry-run preview next uncovered CommitFest patch", parameters: [{ name: "backend", in: "query", schema: { type: "string" } }, { name: "strategy", in: "query", schema: { type: "string" } }, { name: "dry_run", in: "query", schema: { type: "integer" } }] } },
+              },
+            };
+            return JSON.stringify(spec, null, 2);
           },
-          servers: [{ url: origin }],
-          paths: {
-            "/api/v1/health": { get: { summary: "Service health, version, and DB counts" } },
-            "/api/v1/entries": { get: { summary: "List indexed CommitFest entries", parameters: [{ name: "limit", in: "query", schema: { type: "integer" } }] } },
-            "/api/v1/entries/{cf_id}": { get: { summary: "Get patch consensus, roasts, and claims", parameters: [{ name: "cf_id", in: "path", required: true, schema: { type: "integer" } }] } },
-            "/api/v1/opinions": { get: { summary: "List recent attributed community roasts" } },
-            "/api/v1/stats/overview": { get: { summary: "Live CommitFest intelligence, build/SQL verification pipeline, subsystem readiness, and unified author telemetry" } },
-            "/api/v1/hackers/overview": { get: { summary: "PostgreSQL Hacking Observatory overview & charts", parameters: [{ name: "window", in: "query", schema: { type: "string" } }] } },
-            "/api/v1/hackers": { get: { summary: "Search unified PostgreSQL contributors", parameters: [{ name: "search", in: "query", schema: { type: "string" } }] } },
-            "/api/v1/hackers/{slug}": { get: { summary: "Unified multi-email contributor profile", parameters: [{ name: "slug", in: "path", required: true, schema: { type: "string" } }] } },
-            "/api/v1/lists/overview": { get: { summary: "49 PostgreSQL mailing lists overview & sparklines" } },
-            "/api/v1/lists/messages": { get: { summary: "Search archived PostgreSQL mailing list messages", parameters: [{ name: "list", in: "query", schema: { type: "string" } }, { name: "search", in: "query", schema: { type: "string" } }] } },
-            "/api/v1/contribute/status": { get: { summary: "Live CommitFest roast coverage & active soft leases" } },
-            "/api/v1/contribute/next": { get: { summary: "Claim or dry-run preview next uncovered CommitFest patch", parameters: [{ name: "backend", in: "query", schema: { type: "string" } }, { name: "strategy", in: "query", schema: { type: "string" } }, { name: "dry_run", in: "query", schema: { type: "integer" } }] } },
+          { cacheControl: "public, max-age=300, stale-while-revalidate=3600", extraHeaders: { Vary: "Host" } },
+        );
+        return cached!;
+      }
+
+      if (method === "GET" && path === "/join.txt") {
+        const origin = resolveRequestOrigin(req, cfg);
+        const cached = await cachedTextGet(
+          req,
+          `${origin}|/join.txt`,
+          "text/plain; charset=utf-8",
+          "static",
+          async () => {
+            const progress = await db.getCommitfestProgress().catch(() => null);
+            const cfLines = (progress?.commitfests || [])
+              .filter((c) => c.phase !== "closed")
+              .map(
+                (c) =>
+                  `- ${c.name} (CF #${c.id}, ${c.phaseLabel}): ${c.roasting.roasted}/${c.total} roasted (${c.roasting.pctRoasted}%), ${c.roasting.unroasted} unroasted` +
+                  (c.roasting.nextUnroastedCfId ? ` — next unroasted: CF ${c.roasting.nextUnroastedCfId}` : ""),
+              );
+            return [
+              "# PgRoast — Point Your AI Agent at Postgres CommitFest Patches",
+              "",
+              "Goal: roast every incoming Postgres CommitFest patch before a human reviewer touches it,",
+              "catching design blockers, precedent conflicts, compile/test breaks, and SQL edge cases early.",
+              "Every finding is reviewed by a human before anything goes to pgsql-hackers.",
+              "",
+              "Requirements: Node.js >= 18 (no Bun or repo clone required) + any local AI CLI",
+              "(Claude Code, Codex CLI, or Antigravity `agy`).",
+              "",
+              "## Step 1: Check your local setup (non-interactive safe)",
+              "",
+              "```bash",
+              "npx pgroast init --yes --zero-db",
+              "npx pgroast doctor",
+              "```",
+              "",
+              "## Step 2: Roast an unroasted CommitFest patch",
+              "",
+              "Pick a specific CommitFest patch ID (or let auto-contribute pick the next unroasted one):",
+              "",
+              "```bash",
+              "# Light roast (idea, mailing-list thread, 2,547 past Postgres rejections — ~2 min, no PG build needed)",
+              "npx pgroast <CF_PATCH_ID> --level light",
+              "",
+              "# Medium roast (adds code review, compile & regression tests)",
+              "npx pgroast <CF_PATCH_ID> --level medium",
+              "",
+              "# Dark roast (adds live patched Postgres SQL experiments)",
+              "npx pgroast <CF_PATCH_ID> --level dark",
+              "```",
+              "",
+              "## Step 3: Publish sanitized roasts to the hub (opt-in)",
+              "",
+              "```bash",
+              `npx pgroast login --hub ${origin}`,
+              "# If the hub requires a Cloudflare Access Service Token:",
+              `npx pgroast login --hub ${origin} --cf-client-id <CLIENT_ID> --cf-client-secret <CLIENT_SECRET> --token <pgroast_pub_...>`,
+              "",
+              "# Roast and publish one patch:",
+              `npx pgroast <CF_PATCH_ID> --level medium --publish --hub ${origin}`,
+              "",
+              "# Or donate spare weekly OAuth quota automatically before reset:",
+              `npx pgroast contribute --once --publish --hub ${origin}`,
+              "```",
+              "",
+              ...(cfLines.length > 0 ? ["## Live CommitFest Queue", "", ...cfLines, ""] : []),
+              "## Useful URLs",
+              "",
+              `- Progress API: ${origin}/api/v1/progress`,
+              `- Next unroasted patch preview: ${origin}/api/v1/contribute/next?backend=claude&dry_run=1`,
+              `- Full LLM overview: ${origin}/llms.txt`,
+              "- Source (Apache-2.0): https://github.com/NikolayS/pgroast",
+              "",
+            ].join("\n");
           },
-        };
-        return new Response(JSON.stringify(spec, null, 2), {
-          status: 200,
-          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=300", ...securityHeaders("json") },
-        });
+          { cacheControl: "public, max-age=120, stale-while-revalidate=600", extraHeaders: { Vary: "Host" } },
+        );
+        return cached!;
       }
 
       if (method === "GET" && path === "/robots.txt") {
         const origin = resolveRequestOrigin(req, cfg);
-        const body = [
-          "# PgRoast — Postgres CommitFest collaboration & adversarial pre-review",
-          `# LLM / AI crawler guide: ${origin}/llms.txt`,
-          `# Full LLM digest: ${origin}/llms-full.txt`,
-          "",
-          "User-agent: *",
-          "Allow: /",
-          "Disallow: /auth/",
-          "Disallow: /api/v1/tokens/",
-          "Disallow: /api/v1/admin/",
-          "Disallow: /api/v1/publish/",
-          "",
-          `Sitemap: ${origin}/sitemap.xml`,
-          "",
-        ].join("\n");
-        return new Response(body, {
-          headers: {
-            "Content-Type": "text/plain; charset=utf-8",
-            "Cache-Control": "public, max-age=3600",
-            Vary: "Host",
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
+        const cached = await cachedTextGet(
+          req,
+          `${origin}|/robots.txt`,
+          "text/plain; charset=utf-8",
+          "static",
+          async () =>
+            [
+              "# PgRoast — Postgres CommitFest collaboration & adversarial pre-review",
+              `# LLM / AI crawler guide: ${origin}/llms.txt`,
+              `# Full LLM digest: ${origin}/llms-full.txt`,
+              "",
+              "User-agent: *",
+              "Allow: /",
+              "Disallow: /auth/",
+              "Disallow: /api/v1/tokens/",
+              "Disallow: /api/v1/admin/",
+              "Disallow: /api/v1/publish/",
+              "",
+              `Sitemap: ${origin}/sitemap.xml`,
+              "",
+            ].join("\n"),
+          { cacheControl: "public, max-age=3600", extraHeaders: { Vary: "Host" } },
+        );
+        return cached!;
       }
       if (method === "GET" && path === "/sitemap.xml") {
         const origin = resolveRequestOrigin(req, cfg);
-        const [entries, briefs, topHackers] = await Promise.all([
-          db.listEntries({ limit: 1000 }),
-          db.listBriefs(),
-          getTopHackerSlugsForSitemap(db, 150).catch(() => []),
-        ]);
-        const latestDate = (briefs[0]?.created_at || new Date().toISOString()).slice(0, 10);
-        const staticUrls: Array<{ loc: string; lastmod: string; changefreq: string; priority: string }> = [
-          { loc: `${origin}/`, lastmod: latestDate, changefreq: "daily", priority: "1.0" },
-          { loc: `${origin}/hackers`, lastmod: latestDate, changefreq: "daily", priority: "0.9" },
-          { loc: `${origin}/lists`, lastmod: latestDate, changefreq: "hourly", priority: "0.9" },
-          { loc: `${origin}/stats`, lastmod: latestDate, changefreq: "daily", priority: "0.8" },
-          { loc: `${origin}/entries`, lastmod: latestDate, changefreq: "daily", priority: "0.8" },
-          { loc: `${origin}/roasts`, lastmod: latestDate, changefreq: "hourly", priority: "0.8" },
-          { loc: `${origin}/coordination`, lastmod: latestDate, changefreq: "daily", priority: "0.6" },
-          { loc: `${origin}/connect`, lastmod: latestDate, changefreq: "weekly", priority: "0.6" },
-          { loc: `${origin}/contribute`, lastmod: latestDate, changefreq: "daily", priority: "0.9" },
-          { loc: `${origin}/docs`, lastmod: latestDate, changefreq: "weekly", priority: "0.8" },
-          { loc: `${origin}/about`, lastmod: latestDate, changefreq: "weekly", priority: "0.8" },
-          { loc: `${origin}/llms.txt`, lastmod: latestDate, changefreq: "daily", priority: "0.6" },
-        ];
-        const entryUrls = entries.map((e) => ({
-          loc: `${origin}/patch/${e.cf_id}`,
-          lastmod: (e.updated_at || latestDate).slice(0, 10),
-          changefreq: "weekly",
-          priority: e.verdict && e.verdict !== "UNROASTED" ? "0.7" : "0.5",
-        }));
-        const hackerUrls = topHackers.map((h) => ({
-          loc: `${origin}/hacker/${encodeURIComponent(h.slug)}`,
-          lastmod: (h.last_seen_at || latestDate).slice(0, 10),
-          changefreq: "weekly",
-          priority: "0.6",
-        }));
-        const xml =
-          `<?xml version="1.0" encoding="UTF-8"?>\n` +
-          `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-          [...staticUrls, ...entryUrls, ...hackerUrls]
-            .map(
-              (u) =>
-                `  <url><loc>${escXml(u.loc)}</loc><lastmod>${escXml(u.lastmod)}</lastmod><changefreq>${u.changefreq}</changefreq><priority>${u.priority}</priority></url>`,
-            )
-            .join("\n") +
-          `\n</urlset>\n`;
-        return new Response(xml, {
-          headers: {
-            "Content-Type": "application/xml; charset=utf-8",
-            "Cache-Control": "public, max-age=1800",
-            Vary: "Host",
-            "X-Content-Type-Options": "nosniff",
+        const cached = await cachedTextGet(
+          req,
+          `${origin}|/sitemap.xml`,
+          "application/xml; charset=utf-8",
+          "static",
+          async () => {
+            const [entries, briefs, topHackers] = await Promise.all([
+              db.listEntries({ limit: 1000 }),
+              db.listBriefs(),
+              getTopHackerSlugsForSitemap(db, 150).catch(() => []),
+            ]);
+            const latestDate = (briefs[0]?.created_at || new Date().toISOString()).slice(0, 10);
+            const staticUrls: Array<{ loc: string; lastmod: string; changefreq: string; priority: string }> = [
+              { loc: `${origin}/`, lastmod: latestDate, changefreq: "daily", priority: "1.0" },
+              { loc: `${origin}/hackers`, lastmod: latestDate, changefreq: "daily", priority: "0.9" },
+              { loc: `${origin}/lists`, lastmod: latestDate, changefreq: "hourly", priority: "0.9" },
+              { loc: `${origin}/stats`, lastmod: latestDate, changefreq: "daily", priority: "0.8" },
+              { loc: `${origin}/entries`, lastmod: latestDate, changefreq: "daily", priority: "0.8" },
+              { loc: `${origin}/roasts`, lastmod: latestDate, changefreq: "hourly", priority: "0.8" },
+              { loc: `${origin}/coordination`, lastmod: latestDate, changefreq: "daily", priority: "0.6" },
+              { loc: `${origin}/connect`, lastmod: latestDate, changefreq: "weekly", priority: "0.6" },
+              { loc: `${origin}/contribute`, lastmod: latestDate, changefreq: "daily", priority: "0.9" },
+              { loc: `${origin}/docs`, lastmod: latestDate, changefreq: "weekly", priority: "0.8" },
+              { loc: `${origin}/about`, lastmod: latestDate, changefreq: "weekly", priority: "0.8" },
+              { loc: `${origin}/llms.txt`, lastmod: latestDate, changefreq: "daily", priority: "0.6" },
+            ];
+            const entryUrls = entries.map((e) => ({
+              loc: `${origin}/patch/${e.cf_id}`,
+              lastmod: (e.updated_at || latestDate).slice(0, 10),
+              changefreq: "weekly",
+              priority: e.verdict && e.verdict !== "UNROASTED" ? "0.7" : "0.5",
+            }));
+            const hackerUrls = topHackers.map((h) => ({
+              loc: `${origin}/hacker/${encodeURIComponent(h.slug)}`,
+              lastmod: (h.last_seen_at || latestDate).slice(0, 10),
+              changefreq: "weekly",
+              priority: "0.6",
+            }));
+            return (
+              `<?xml version="1.0" encoding="UTF-8"?>\n` +
+              `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+              [...staticUrls, ...entryUrls, ...hackerUrls]
+                .map(
+                  (u) =>
+                    `  <url><loc>${escXml(u.loc)}</loc><lastmod>${escXml(u.lastmod)}</lastmod><changefreq>${u.changefreq}</changefreq><priority>${u.priority}</priority></url>`,
+                )
+                .join("\n") +
+              `\n</urlset>\n`
+            );
           },
-        });
+          { cacheControl: "public, max-age=1800, stale-while-revalidate=3600", extraHeaders: { Vary: "Host" } },
+        );
+        return cached!;
       }
       if (method === "GET" && (path === "/llms.txt" || path === "/llms-full.txt")) {
         const isFull = path === "/llms-full.txt";
         const origin = resolveRequestOrigin(req, cfg);
-        const [briefs, latestBrief, entries, opinions] = await Promise.all([
-          db.listBriefs(),
-          db.getBrief("latest"),
-          db.listEntries({ limit: 1000 }),
-          db.listOpinions(undefined, 100),
-        ]);
-        const shortlist = latestBrief
-          ? (JSON.parse(latestBrief.shortlist_json || "[]") as Array<{ cf_id: number; title: string; verdict?: string; status?: string; authors?: string }>)
-          : [];
-        const closing = latestBrief
-          ? (JSON.parse(latestBrief.closing_json || "[]") as Array<{ cf_id: number; title: string; verdict?: string; status?: string }>)
-          : [];
-        const lines: string[] = [
-          "# PgRoast",
-          "",
-          "> Open-source Postgres CommitFest collaboration hub where human reviewers and AI assistants run adversarial design pre-reviews (\"roasts\") of Postgres patches, compare multi-model roasts, and hand off verified reviews to pgsql-hackers.",
-          "",
-          "## How PgRoast works",
-          "",
-          "- **Humans + AIs together:** Reviewers run a private local Backoffice (`apps/local`) with their own AI CLIs (Claude, Codex, Gemini/agy, or cross-family dual mode) to pre-review CommitFest entries or their own draft patches (`pgroast --self`), then explicitly publish sanitized roasts to this public hub.",
-          "- **Roast levels (Verification Depth):** `light` (idea, thread, and 2,547 historical precedents only; no code read, no compile), `medium` (reads C/H/SQL diffs + surrounding postgres.git context, runs `git apply`, incremental `meson compile -Dcassert=true`, and targeted `meson test`), `dark` (everything in `medium` plus boots a throwaway patched Postgres cluster over Unix socket, runs adversarial pure-SQL stress tests and `EXPLAIN (ANALYZE, BUFFERS)` checks via `psql`, inspects `postgres.log` for crashes/TRAP/PANIC, and runs a reflection pass).",
-          "- **Reviewer archetypes:** `default` (House Blend), `edge-case-hunter` (The Edge-Case Hunter), `spec-lawyer` (The Spec Lawyer), `systems-architect` (The Systems Architect), `perf-hawk` (The Perf Hawk), `storage-skeptic` (The Storage Skeptic), `index-specialist` (The Index Specialist), `production-dba` (The Production DBA). Fictional engineering focus personas — never human committers (AI makes mistakes all the time). Every report and roast records its roast level and archetype.",
-          "- **Human ownership:** AI roasts are never final committer verdicts and nothing is auto-posted. A human reviewer takes ownership of a patch, verifies the code and thread, and sends their own review to `pgsql-hackers`.",
-          "",
-          "## Live CommitFest Snapshot",
-          "",
-          `- Public hub: ${origin}/`,
-          `- Source code (Apache-2.0): https://github.com/NikolayS/pgroast`,
-          `- Indexed CommitFest entries: ${entries.length}`,
-          `- Published roasts: ${opinions.length}`,
-          `- Published CommitFest briefs: ${briefs.length}${latestBrief ? ` (latest: ${latestBrief.title}, ${latestBrief.commitfest_label})` : ""}`,
-          "",
-          "## Key Pages",
-          "",
-          `- [CommitFest Brief & Shortlist](${origin}/): Triage summary, verdict breakdown, shortlist, and closing/rethinking candidates.`,
-          `- [Postgres Hacking Observatory](${origin}/?tab=hackers): Interactive infographics, velocity charts, 7x24 UTC heatmap, bus factor, multi-email unified leaderboards, and personal contributor profiles (\`/hacker/<slug>\`).`,
-          `- [CommitFest Stats & Leaderboards](${origin}/?tab=stats): Verdict heatmap, subsystem health, and clickable top authors, reviewers, and committers.`,
-          `- [All CommitFest Entries](${origin}/?tab=entries): Searchable directory of ${entries.length} patches with status and verdict filters.`,
-          `- [Community Roasts](${origin}/roasts): Attributed multi-model, multi-flavour roasts.`,
-          `- [Personal Backoffice Setup](${origin}/?tab=connect): How to run your own local workbench and publish roasts.`,
-          `- [About PgRoast — What Roasting Means](${origin}/about): Why we roast Postgres patches, why idea and design scrutiny is the foundation of all roast levels (Light, Medium, Dark), and how the 7-angle + Critic pipeline works.`,
-          `- [Docs, All Features & Weekly Quota Auto-Contribute](${origin}/docs): Complete feature directory, CLI reference, live CommitFest coverage progress, and weekly OAuth quota donation setup.`,
-          `- [XML Sitemap](${origin}/sitemap.xml): Complete index of all patch collaboration pages.`,
-          `- [Full LLM Digest](${origin}/llms-full.txt): Expanded Markdown with live roasts and full shortlist.`,
-          "",
-        ];
-        if (opinions.length > 0) {
-          lines.push("## Recent Community Roasts", "");
-          for (const op of opinions.slice(0, isFull ? 100 : 15)) {
-            const entry = entries.find((e) => e.cf_id === op.cf_id);
-            const title = entry ? entry.title : `CF ${op.cf_id}`;
-            lines.push(
-              `- [CF ${op.cf_id}: ${title}](${origin}/patch/${op.cf_id}) — **${op.verdict}** by @${op.contributor_handle} (${op.backend}, level: ${op.roast_level || "medium"}, flavour: ${op.roast_flavour || "default"})`,
-            );
-            if (isFull && op.summary) {
-              lines.push(`  > ${op.summary.replace(/\s+/g, " ").trim()}`);
+        const cached = await cachedTextGet(
+          req,
+          `${origin}|${path}`,
+          "text/markdown; charset=utf-8",
+          "static",
+          async () => {
+            const [briefs, latestBrief, entries, opinions] = await Promise.all([
+              db.listBriefs(),
+              db.getBrief("latest"),
+              db.listEntries({ limit: 1000, compact: true }),
+              db.listOpinions(undefined, 100),
+            ]);
+            const shortlist = latestBrief
+              ? (JSON.parse(latestBrief.shortlist_json || "[]") as Array<{ cf_id: number; title: string; verdict?: string; status?: string; authors?: string }>)
+              : [];
+            const closing = latestBrief
+              ? (JSON.parse(latestBrief.closing_json || "[]") as Array<{ cf_id: number; title: string; verdict?: string; status?: string }>)
+              : [];
+            const lines: string[] = [
+              "# PgRoast",
+              "",
+              "> Open-source Postgres CommitFest collaboration hub where human reviewers and AI assistants run adversarial design pre-reviews (\"roasts\") of Postgres patches, compare multi-model roasts, and hand off verified reviews to pgsql-hackers.",
+              "",
+              "## How PgRoast works",
+              "",
+              "- **Humans + AIs together:** Reviewers run a private local Backoffice (`apps/local`) with their own AI CLIs (Claude, Codex, Gemini/agy, or cross-family dual mode) to pre-review CommitFest entries or their own draft patches (`pgroast --self`), then explicitly publish sanitized roasts to this public hub.",
+              "- **Roast levels (Verification Depth):** `light` (idea, thread, and 2,547 historical precedents only; no code read, no compile), `medium` (reads C/H/SQL diffs + surrounding postgres.git context, runs `git apply`, incremental `meson compile -Dcassert=true`, and targeted `meson test`), `dark` (everything in `medium` plus boots a throwaway patched Postgres cluster over Unix socket, runs adversarial pure-SQL stress tests and `EXPLAIN (ANALYZE, BUFFERS)` checks via `psql`, inspects `postgres.log` for crashes/TRAP/PANIC, and runs a reflection pass).",
+              "- **Reviewer archetypes:** `default` (House Blend), `edge-case-hunter` (The Edge-Case Hunter), `spec-lawyer` (The Spec Lawyer), `systems-architect` (The Systems Architect), `perf-hawk` (The Perf Hawk), `storage-skeptic` (The Storage Skeptic), `index-specialist` (The Index Specialist), `production-dba` (The Production DBA). Fictional engineering focus personas — never human committers (AI makes mistakes all the time). Every report and roast records its roast level and archetype.",
+              "- **Human ownership:** AI roasts are never final committer verdicts and nothing is auto-posted. A human reviewer takes ownership of a patch, verifies the code and thread, and sends their own review to `pgsql-hackers`.",
+              "",
+              "## Live CommitFest Snapshot",
+              "",
+              `- Public hub: ${origin}/`,
+              `- Source code (Apache-2.0): https://github.com/NikolayS/pgroast`,
+              `- Indexed CommitFest entries: ${entries.length}`,
+              `- Published roasts: ${opinions.length}`,
+              `- Published CommitFest briefs: ${briefs.length}${latestBrief ? ` (latest: ${latestBrief.title}, ${latestBrief.commitfest_label})` : ""}`,
+              "",
+              "## Key Pages",
+              "",
+              `- [CommitFest Brief & Shortlist](${origin}/): Triage summary, verdict breakdown, shortlist, and closing/rethinking candidates.`,
+              `- [Postgres Hacking Observatory](${origin}/?tab=hackers): Interactive infographics, velocity charts, 7x24 UTC heatmap, bus factor, multi-email unified leaderboards, and personal contributor profiles (\`/hacker/<slug>\`).`,
+              `- [CommitFest Stats & Leaderboards](${origin}/?tab=stats): Verdict heatmap, subsystem health, and clickable top authors, reviewers, and committers.`,
+              `- [All CommitFest Entries](${origin}/?tab=entries): Searchable directory of ${entries.length} patches with status and verdict filters.`,
+              `- [Community Roasts](${origin}/roasts): Attributed multi-model, multi-flavour roasts.`,
+              `- [Personal Backoffice Setup](${origin}/?tab=connect): How to run your own local workbench and publish roasts.`,
+              `- [About PgRoast — What Roasting Means](${origin}/about): Why we roast Postgres patches, why idea and design scrutiny is the foundation of all roast levels (Light, Medium, Dark), and how the 7-angle + Critic pipeline works.`,
+              `- [Docs, All Features & Weekly Quota Auto-Contribute](${origin}/docs): Complete feature directory, CLI reference, live CommitFest coverage progress, and weekly OAuth quota donation setup.`,
+              `- [XML Sitemap](${origin}/sitemap.xml): Complete index of all patch collaboration pages.`,
+              `- [Full LLM Digest](${origin}/llms-full.txt): Expanded Markdown with live roasts and full shortlist.`,
+              "",
+            ];
+            if (opinions.length > 0) {
+              lines.push("## Recent Community Roasts", "");
+              for (const op of opinions.slice(0, isFull ? 100 : 15)) {
+                const entry = entries.find((e) => e.cf_id === op.cf_id);
+                const title = entry ? entry.title : `CF ${op.cf_id}`;
+                lines.push(
+                  `- [CF ${op.cf_id}: ${title}](${origin}/patch/${op.cf_id}) — **${op.verdict}** by @${op.contributor_handle} (${op.backend}, level: ${op.roast_level || "medium"}, flavour: ${op.roast_flavour || "default"})`,
+                );
+                if (isFull && op.summary) {
+                  lines.push(`  > ${op.summary.replace(/\s+/g, " ").trim()}`);
+                }
+              }
+              lines.push("");
             }
-          }
-          lines.push("");
-        }
-        if (shortlist.length > 0) {
-          lines.push("## Top Shortlisted Patches", "");
-          for (const s of shortlist.slice(0, isFull ? 40 : 20)) {
+            if (shortlist.length > 0) {
+              lines.push("## Top Shortlisted Patches", "");
+              for (const s of shortlist.slice(0, isFull ? 40 : 20)) {
+                lines.push(
+                  `- [CF ${s.cf_id}: ${s.title}](${origin}/patch/${s.cf_id}) — ${s.verdict || "UNROASTED"} (${s.status || "Open"}${s.authors ? `, by ${s.authors}` : ""})`,
+                );
+              }
+              lines.push("");
+            }
+            if (isFull && closing.length > 0) {
+              lines.push("## Worth Closing or Rethinking", "");
+              for (const c of closing.slice(0, 50)) {
+                lines.push(`- [CF ${c.cf_id}: ${c.title}](${origin}/patch/${c.cf_id}) — ${c.verdict || "UNROASTED"} (${c.status || "Open"})`);
+              }
+              lines.push("");
+            }
             lines.push(
-              `- [CF ${s.cf_id}: ${s.title}](${origin}/patch/${s.cf_id}) — ${s.verdict || "UNROASTED"} (${s.status || "Open"}${s.authors ? `, by ${s.authors}` : ""})`,
+              "## Public Read-Only API & Downloads",
+              "",
+              `- Health & counts: \`GET ${origin}/api/v1/health\``,
+              `- Entries list: \`GET ${origin}/api/v1/entries?limit=300\``,
+              `- Patch consensus & roasts: \`GET ${origin}/api/v1/entries/<cf_id>\``,
+              `- Parsed pgsql-hackers thread: \`GET ${origin}/api/v1/entries/<cf_id>/thread\``,
+              `- Live CFBot unified diff: \`GET ${origin}/api/v1/entries/<cf_id>/diff\``,
+              `- Hacking Observatory overview: \`GET ${origin}/api/v1/hackers/overview?window=1y\``,
+              `- Contributor directory: \`GET ${origin}/api/v1/hackers?search=<q>&role=<role>&sort=activity\``,
+              `- Individual contributor profile: \`GET ${origin}/api/v1/hackers/<slug>\` (web page: \`${origin}/hacker/<slug>\`)`,
+              `- Community quota coverage status: \`GET ${origin}/api/v1/contribute/status\``,
+              `- Next soft-leased CommitFest patch: \`GET ${origin}/api/v1/contribute/next?backend=claude&dry_run=1\``,
+              `- Latest brief (Markdown): \`GET ${origin}/briefs/latest/download.md\``,
+              `- Latest brief (JSON): \`GET ${origin}/briefs/latest/download.json\``,
+              "",
             );
-          }
-          lines.push("");
-        }
-        if (isFull && closing.length > 0) {
-          lines.push("## Worth Closing or Rethinking", "");
-          for (const c of closing.slice(0, 50)) {
-            lines.push(`- [CF ${c.cf_id}: ${c.title}](${origin}/patch/${c.cf_id}) — ${c.verdict || "UNROASTED"} (${c.status || "Open"})`);
-          }
-          lines.push("");
-        }
-        lines.push(
-          "## Public Read-Only API & Downloads",
-          "",
-          `- Health & counts: \`GET ${origin}/api/v1/health\``,
-          `- Entries list: \`GET ${origin}/api/v1/entries?limit=300\``,
-          `- Patch consensus & roasts: \`GET ${origin}/api/v1/entries/<cf_id>\``,
-          `- Parsed pgsql-hackers thread: \`GET ${origin}/api/v1/entries/<cf_id>/thread\``,
-          `- Live CFBot unified diff: \`GET ${origin}/api/v1/entries/<cf_id>/diff\``,
-          `- Hacking Observatory overview: \`GET ${origin}/api/v1/hackers/overview?window=1y\``,
-          `- Contributor directory: \`GET ${origin}/api/v1/hackers?search=<q>&role=<role>&sort=activity\``,
-          `- Individual contributor profile: \`GET ${origin}/api/v1/hackers/<slug>\` (web page: \`${origin}/hacker/<slug>\`)`,
-          `- Community quota coverage status: \`GET ${origin}/api/v1/contribute/status\``,
-          `- Next soft-leased CommitFest patch: \`GET ${origin}/api/v1/contribute/next?backend=claude&dry_run=1\``,
-          `- Latest brief (Markdown): \`GET ${origin}/briefs/latest/download.md\``,
-          `- Latest brief (JSON): \`GET ${origin}/briefs/latest/download.json\``,
-          "",
-        );
-        return new Response(lines.join("\n"), {
-          headers: {
-            "Content-Type": "text/markdown; charset=utf-8",
-            "Cache-Control": "public, max-age=900",
-            Vary: "Host",
-            "X-Content-Type-Options": "nosniff",
+            return lines.join("\n");
           },
-        });
+          { cacheControl: "public, max-age=900, stale-while-revalidate=3600", extraHeaders: { Vary: "Host" } },
+        );
+        return cached!;
       }
       const patchPageMatch = path.match(/^\/patch\/(\d+)\/?$/);
       const hackerPageMatch = path.match(/^\/hacker\/([a-z0-9-]+)\/?$/i);
@@ -895,167 +1295,184 @@ export async function createWebHandler(opts?: {
         const origin = resolveRequestOrigin(req, cfg);
         const cfId = parsePositivePgInt(patchPageMatch?.[1] || url.searchParams.get("cf")) ?? 0;
         const hackerSlug = hackerPageMatch?.[1]?.toLowerCase() || "";
-        let title = "PgRoast — Postgres CommitFest Collaboration & Hacking Observatory";
-        let desc = "Explore Postgres hacking activity, contributor profiles, CommitFest patches, -hackers discussions, live diffs, and multi-model AI pre-reviews.";
-        let canonical = `${origin}/`;
-        let jsonLd: Record<string, unknown> = {
-          "@context": "https://schema.org",
-          "@type": "WebSite",
-          name: "PgRoast",
-          url: `${origin}/`,
-          description: desc,
-        };
-        if (matchedStaticPage) {
-          canonical = `${origin}${matchedStaticPage.canonicalPath}`;
-          title = matchedStaticPage.title;
-          desc = matchedStaticPage.desc;
-        } else if (hackerSlug) {
-          canonical = `${origin}/hacker/${encodeURIComponent(hackerSlug)}`;
-          const profile = await getHackerProfileBySlug(db, hackerSlug).catch(() => null);
-          if (profile) {
-            const p = profile.person;
-            title = `${p.name} (${p.role}) — Postgres Hacking Profile · PgRoast`;
-            desc = `${p.commitsAuthored} commits authored · ${p.reviewsGiven} reviews credited · ${p.bugsReported} bugs reported · ${p.commitsCommitted} commits landed`;
-            jsonLd = {
-              "@context": "https://schema.org",
-              "@type": "Person",
-              name: p.name,
-              jobTitle: `Postgres ${p.role}`,
-              url: canonical,
-              description: desc,
-            };
-          } else {
-            title = `${hackerSlug} — Postgres Hacker Profile · PgRoast`;
-          }
-        } else if (cfId > 0) {
-          canonical = `${origin}/patch/${cfId}`;
-          let entry = await db.getEntry(cfId);
-          if (!entry) {
-            const live = await fetchLiveCommitfestPatch(cfId);
-            if (live) {
-              await db.upsertPublicEntry(live);
-              entry = await db.getEntry(cfId);
-            }
-          }
-          if (entry) {
-            title = `CF ${entry.cf_id}: ${entry.title} — PgRoast`;
-            const parts = [
-              entry.verdict ? humanVerdictLabel(entry.verdict) : "Not roasted",
-              entry.status || "",
-              entry.authors ? `by ${entry.authors}` : "",
-            ].filter(Boolean);
-            desc = parts.join(" · ");
-            jsonLd = {
-              "@context": "https://schema.org",
-              "@type": "DiscussionForumPosting",
-              headline: `CF ${entry.cf_id}: ${entry.title}`,
-              url: canonical,
-              description: desc,
-              author: entry.authors ? { "@type": "Person", name: entry.authors } : undefined,
-              dateModified: entry.updated_at || undefined,
-              isPartOf: { "@type": "WebSite", name: "PgRoast", url: `${origin}/` },
-            };
-          } else {
-            title = `CF ${cfId} — PgRoast`;
-          }
-        }
-        const safeLd = JSON.stringify(jsonLd).replace(/</g, "\\u003c");
-        const ogTags = [
-          `<link rel="canonical" href="${escAttr(canonical)}" />`,
-          `<link rel="alternate" type="text/markdown" title="PgRoast LLMs Guide" href="${escAttr(origin)}/llms.txt" />`,
-          `<meta name="description" content="${escAttr(desc)}" />`,
-          `<meta property="og:type" content="${cfId > 0 ? "article" : "website"}" />`,
-          `<meta property="og:site_name" content="PgRoast" />`,
-          `<meta property="og:url" content="${escAttr(canonical)}" />`,
-          `<meta property="og:title" content="${escAttr(title)}" />`,
-          `<meta property="og:description" content="${escAttr(desc)}" />`,
-          `<meta name="twitter:card" content="summary" />`,
-          `<meta name="twitter:title" content="${escAttr(title)}" />`,
-          `<meta name="twitter:description" content="${escAttr(desc)}" />`,
-          `<script type="application/ld+json">${safeLd}</script>`,
-        ].join("\n  ");
-        const html = readFileSync(htmlPath, "utf8")
-          .replace(/<title>[^<]*<\/title>/, () => `<title>${escAttr(title)}</title>\n  ${ogTags}`)
-          .replace("/favicon.svg", () => `/favicon.svg?v=${favHash}`)
-          .replace("/apple-touch-icon.png", () => `/apple-touch-icon.png?v=${touchHash}`)
-          .replace("/styles.css", () => `/styles.css?v=${cssHash}`)
-          .replace("/app.js", () => `/app.js?v=${jsHash}`);
+        const isHomeRoute = !cfId && !hackerSlug && !matchedStaticPage;
+
         const ua = req.headers.get("user-agent") || "";
         if (!BOT_UA_RE.test(ua)) {
           void db.recordPageView({
-            path: hackerSlug ? `/hacker/${hackerSlug}` : cfId > 0 ? `/patch/${cfId}` : "/",
+            path: hackerSlug ? `/hacker/${hackerSlug}` : cfId > 0 ? `/patch/${cfId}` : matchedStaticPage ? matchedStaticPage.canonicalPath : "/",
             cfId: cfId > 0 ? cfId : null,
             refHost: extractReferrerHost(req, origin),
           });
         }
-        return new Response(html, {
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-            ...securityHeaders("app"),
+
+        const htmlCacheKey = `${origin}|html:${hackerSlug ? `/hacker/${hackerSlug}` : cfId > 0 ? `/patch/${cfId}` : matchedStaticPage ? matchedStaticPage.canonicalPath : "/"}`;
+        const cachedHtml = await cachedTextGet(
+          req,
+          htmlCacheKey,
+          "text/html; charset=utf-8",
+          "app",
+          async () => {
+            let title = "PgRoast — Postgres CommitFest Collaboration & Hacking Observatory";
+            let desc = "Explore Postgres hacking activity, contributor profiles, CommitFest patches, -hackers discussions, live diffs, and multi-model AI pre-reviews.";
+            let canonical = `${origin}/`;
+            let jsonLd: Record<string, unknown> = {
+              "@context": "https://schema.org",
+              "@type": "WebSite",
+              name: "PgRoast",
+              url: `${origin}/`,
+              description: desc,
+            };
+            if (matchedStaticPage) {
+              canonical = `${origin}${matchedStaticPage.canonicalPath}`;
+              title = matchedStaticPage.title;
+              desc = matchedStaticPage.desc;
+            } else if (hackerSlug) {
+              canonical = `${origin}/hacker/${encodeURIComponent(hackerSlug)}`;
+              const profile = await getHackerProfileBySlug(db, hackerSlug).catch(() => null);
+              if (profile) {
+                const p = profile.person;
+                title = `${p.name} (${p.role}) — Postgres Hacking Profile · PgRoast`;
+                desc = `${p.commitsAuthored} commits authored · ${p.reviewsGiven} reviews credited · ${p.bugsReported} bugs reported · ${p.commitsCommitted} commits landed`;
+                jsonLd = {
+                  "@context": "https://schema.org",
+                  "@type": "Person",
+                  name: p.name,
+                  jobTitle: `Postgres ${p.role}`,
+                  url: canonical,
+                  description: desc,
+                };
+              } else {
+                title = `${hackerSlug} — Postgres Hacker Profile · PgRoast`;
+              }
+            } else if (cfId > 0) {
+              canonical = `${origin}/patch/${cfId}`;
+              let entry = await db.getEntry(cfId);
+              if (!entry) {
+                const live = await fetchLiveCommitfestPatch(cfId);
+                if (live) {
+                  await db.upsertPublicEntry(live);
+                  entry = await db.getEntry(cfId);
+                }
+              }
+              if (entry) {
+                title = `CF ${entry.cf_id}: ${entry.title} — PgRoast`;
+                const parts = [
+                  entry.verdict ? humanVerdictLabel(entry.verdict) : "Not roasted",
+                  entry.status || "",
+                  entry.authors ? `by ${entry.authors}` : "",
+                ].filter(Boolean);
+                desc = parts.join(" · ");
+                jsonLd = {
+                  "@context": "https://schema.org",
+                  "@type": "DiscussionForumPosting",
+                  headline: `CF ${entry.cf_id}: ${entry.title}`,
+                  url: canonical,
+                  description: desc,
+                  author: entry.authors ? { "@type": "Person", name: entry.authors } : undefined,
+                  dateModified: entry.updated_at || undefined,
+                  isPartOf: { "@type": "WebSite", name: "PgRoast", url: `${origin}/` },
+                };
+              } else {
+                title = `CF ${cfId} — PgRoast`;
+              }
+            }
+            const safeLd = safeInlineJson(jsonLd);
+            const ogTags = [
+              `<link rel="canonical" href="${escAttr(canonical)}" />`,
+              `<link rel="alternate" type="text/markdown" title="PgRoast LLMs Guide" href="${escAttr(origin)}/llms.txt" />`,
+              `<meta name="description" content="${escAttr(desc)}" />`,
+              `<meta property="og:type" content="${cfId > 0 ? "article" : "website"}" />`,
+              `<meta property="og:site_name" content="PgRoast" />`,
+              `<meta property="og:url" content="${escAttr(canonical)}" />`,
+              `<meta property="og:title" content="${escAttr(title)}" />`,
+              `<meta property="og:description" content="${escAttr(desc)}" />`,
+              `<meta name="twitter:card" content="summary" />`,
+              `<meta name="twitter:title" content="${escAttr(title)}" />`,
+              `<meta name="twitter:description" content="${escAttr(desc)}" />`,
+              `<script type="application/ld+json">${safeLd}</script>`,
+            ].join("\n  ");
+
+            let bootstrapTag = "";
+            if (isHomeRoute) {
+              const boot = await buildHomeBootstrap().catch(() => null);
+              if (boot) {
+                bootstrapTag = `\n  <script id="pgroast-bootstrap" type="application/json">${safeInlineJson(boot)}</script>`;
+              }
+            }
+
+            return htmlTemplate
+              .replace(/<title>[^<]*<\/title>/, () => `<title>${escAttr(title)}</title>\n  ${ogTags}`)
+              .replace("/favicon.svg", () => `/favicon.svg?v=${favHash}`)
+              .replace("/apple-touch-icon.png", () => `/apple-touch-icon.png?v=${touchHash}`)
+              .replace("/styles.css", () => `/styles.css?v=${cssHash}`)
+              .replace(
+                /<script type="module" src="\/app\.js"><\/script>/,
+                () => `${bootstrapTag ? `${bootstrapTag.trimStart()}\n  ` : ""}<script type="module" src="/app.js?v=${jsHash}"></script>`,
+              );
           },
-        });
+          { cacheControl: PUBLIC_API_CACHE_CONTROL, extraHeaders: { Vary: "Host" } },
+        );
+        return cachedHtml!;
       }
       if (method === "GET" && path === "/theme-init.js") {
-        const initScript = `(function(){try{var v={dark:"#0b0c0e",light:"#ffffff",paper:"#f7f3ea",espresso:"#14100d",nord:"#2e3440",tokyo:"#1a1b26",postgres:"#f6f9fc",contrast:"#000000"};var m=localStorage.getItem("pgroast-web-theme")||"system";var d=localStorage.getItem("pgroast-web-theme-day");var n=localStorage.getItem("pgroast-web-theme-night");if(!v[d])d="paper";if(!v[n])n="espresso";var dark=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;var r=m==="system"?(dark?n:d):(v[m]?m:(dark?n:d));document.documentElement.setAttribute("data-theme",r);var meta=document.getElementById("meta-theme-color");if(meta&&v[r])meta.setAttribute("content",v[r]);}catch(e){}})();`;
-        return new Response(initScript, {
-          headers: {
-            "Content-Type": "application/javascript; charset=utf-8",
-            "Cache-Control": "public, max-age=3600",
-            ...securityHeaders("app"),
-          },
-        });
+        return buildCachedResponse(req, themeInitAsset);
       }
       if (method === "GET" && path === "/styles.css") {
-        const cache = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : "no-store";
-        return new Response(readFileSync(cssPath, "utf8"), {
-          headers: {
-            "Content-Type": "text/css; charset=utf-8",
-            "Cache-Control": cache,
-            ...securityHeaders("app"),
-          },
-        });
+        await refreshUiAssetsIfChanged();
+        const cache = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : PUBLIC_ASSET_CACHE_CONTROL;
+        return buildCachedResponse(req, cssAsset, { cacheControl: cache });
       }
       if (method === "GET" && path === "/app.js") {
         await refreshUiAssetsIfChanged();
-        const cache = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : "no-store";
-        return new Response(bundleJs, {
-          headers: {
-            "Content-Type": "application/javascript; charset=utf-8",
-            "Cache-Control": cache,
-            ...securityHeaders("app"),
-          },
-        });
+        const cache = url.searchParams.has("v") ? "public, max-age=31536000, immutable" : PUBLIC_ASSET_CACHE_CONTROL;
+        return buildCachedResponse(req, jsAsset, { cacheControl: cache });
+      }
+
+      // ---- Single-RTT Home Bootstrap API ----
+      if (method === "GET" && path === "/api/v1/home") {
+        const res = await cachedJsonGet(req, `api|/api/v1/home`, () => buildHomeBootstrap());
+        return res!;
       }
 
       // ---- Health & Privacy-Friendly View Counts ----
       if (method === "GET" && path === "/api/v1/views") {
-        return json(await db.getPageViewSummary(), 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/views`, () => db.getPageViewSummary());
+        return res!;
       }
 
       if (method === "GET" && path === "/api/v1/stats/overview") {
-        return json(await getStatsOverview(db), 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/stats/overview`, () => getStatsOverview(db));
+        return res!;
       }
 
       // ---- Hacking Observatory & Unified Personal Profiles ----
       if (method === "GET" && path === "/api/v1/hackers/overview") {
-        const overview = await getHackersOverview(db, url.searchParams.get("window"));
-        return json(overview, 200, req);
+        const win = url.searchParams.get("window") || "";
+        const res = await cachedJsonGet(req, `api|/api/v1/hackers/overview?window=${win}`, () =>
+          getHackersOverview(db, win || null),
+        );
+        return res!;
       }
 
       if (method === "GET" && path === "/api/v1/hackers/resolve") {
-        const slug = await resolvePersonSlugByName(db, url.searchParams.get("name") || "");
-        return json({ slug }, 200, req);
+        const name = url.searchParams.get("name") || "";
+        const res = await cachedJsonGet(req, `api|/api/v1/hackers/resolve?name=${name}`, async () => ({
+          slug: await resolvePersonSlugByName(db, name),
+        }));
+        return res!;
       }
 
       if (method === "GET" && path === "/api/v1/hackers") {
-        const hackers = await searchHackers(db, {
-          search: url.searchParams.get("search") || undefined,
-          role: url.searchParams.get("role") || undefined,
-          sort: url.searchParams.get("sort") || undefined,
-          limit: Number(url.searchParams.get("limit") || 60),
-        });
-        return json({ hackers }, 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/hackers${url.search}`, async () => ({
+          hackers: await searchHackers(db, {
+            search: url.searchParams.get("search") || undefined,
+            role: url.searchParams.get("role") || undefined,
+            sort: url.searchParams.get("sort") || undefined,
+            limit: Number(url.searchParams.get("limit") || 60),
+          }),
+        }));
+        return res!;
       }
 
       const hackerDetailMatch = path.match(/^\/api\/v1\/hackers\/([a-z0-9-]+)$/i);
@@ -1063,22 +1480,24 @@ export async function createWebHandler(opts?: {
         const slug = hackerDetailMatch[1]!.toLowerCase();
         const yearParam = url.searchParams.get("year");
         const year = yearParam && /^\d{4}$/.test(yearParam) ? Number(yearParam) : null;
-        const profile = await getHackerProfileBySlug(db, slug, year);
-        if (!profile) return errJson("Hacker profile not found", 404);
         const ua = req.headers.get("user-agent") || "";
         if (req.headers.get("x-pgroast-view") === "1" && !BOT_UA_RE.test(ua)) {
           void db.recordPageView({ path: `/hacker/${slug}`, cfId: null, refHost: "" });
         }
-        return json(profile, 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/hackers/${slug}?year=${year ?? ""}`, () =>
+          getHackerProfileBySlug(db, slug, year),
+        );
+        if (!res) return errJson("Hacker profile not found", 404);
+        return res;
       }
 
       // ---- Weekly Quota Auto-Contribute Work Queue & Coverage Progress ----
       if (method === "GET" && path === "/api/v1/contribute/status") {
-        const coverage = await db.getCommunityCoverage();
-        return json(coverage, 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/contribute/status`, () => db.getCommunityCoverage());
+        return res!;
       }
 
-      if (method === "GET" && path === "/api/v1/contribute/next") {
+      if ((method === "GET" || method === "POST") && path === "/api/v1/contribute/next") {
         const rl = enforceRateLimit(`contribute:${getClientIp(req)}`);
         if (rl) return rl;
         const rawBackend = (url.searchParams.get("backend") || "claude").toLowerCase().trim();
@@ -1096,18 +1515,58 @@ export async function createWebHandler(opts?: {
         const flavour = (url.searchParams.get("flavour") || url.searchParams.get("flavor") || "auto-by-subsystem").trim();
         const rawLevel = (url.searchParams.get("level") || url.searchParams.get("roast_level") || "medium").toLowerCase().trim();
         const roastLevel = rawLevel === "light" || rawLevel === "dark" ? rawLevel : "medium";
-        const dryRun = url.searchParams.get("dry_run") === "1" || url.searchParams.get("dry_run") === "true";
+        const dryRunParam = url.searchParams.get("dry_run") === "1" || url.searchParams.get("dry_run") === "true";
         const excludeCfIds = (url.searchParams.get("exclude") || "")
           .split(",")
           .map((x) => Number(x.trim()))
           .filter((n) => Number.isInteger(n) && n > 0);
         const leaseMinutes = Number(url.searchParams.get("lease_minutes") || 45);
 
+        // GET is strictly read-only (dry_run=1 preview only); acquiring/refreshing a DB lease requires POST + Bearer token.
+        if (method === "GET" && !dryRunParam) {
+          return new Response(
+            JSON.stringify({
+              error: "GET /api/v1/contribute/next is read-only (pass dry_run=1). Use POST /api/v1/contribute/next with a valid Bearer publish token to claim a lease.",
+            }),
+            {
+              status: 405,
+              headers: {
+                Allow: "GET, POST",
+                "Content-Type": "application/json; charset=utf-8",
+                ...securityHeaders("json"),
+              },
+            },
+          );
+        }
+
+        const dryRun = method === "GET" ? true : dryRunParam;
+        if (method === "GET" && dryRun) {
+          const res = await cachedJsonGet(req, `api|/api/v1/contribute/next${url.search}`, async () => {
+            const next = await db.claimNextContributePatch({
+              backend,
+              strategy,
+              topics,
+              flavour,
+              roastLevel,
+              contributorHandle: "",
+              excludeCfIds,
+              dryRun: true,
+              leaseMinutes: Number.isFinite(leaseMinutes) ? leaseMinutes : 45,
+            });
+            const coverage = await db.getCommunityCoverage();
+            return { ...next, coverage };
+          });
+          return res!;
+        }
+
         let contributorHandle = "";
-        const authHeader = req.headers.get("authorization") || "";
-        if (authHeader.toLowerCase().startsWith("bearer ")) {
+        if (!dryRun) {
+          const authHeader = req.headers.get("authorization") || "";
           const contributor = await db.verifyPublishToken(authHeader);
-          if (contributor) contributorHandle = contributor.handle;
+          if (!contributor) {
+            return errJson("Valid publish-only Bearer token required to claim a contribute lease.", 401);
+          }
+          contributorHandle = contributor.handle;
         }
 
         const next = await db.claimNextContributePatch({
@@ -1127,42 +1586,47 @@ export async function createWebHandler(opts?: {
 
       // ---- Full PostgreSQL Mailing Lists Archive ----
       if (method === "GET" && path === "/api/v1/lists/overview") {
-        const overview = await getMailingListsOverview(db);
-        return json(overview, 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/lists/overview`, () => getMailingListsOverview(db));
+        return res!;
       }
 
       if (method === "GET" && path === "/api/v1/lists/messages") {
-        const messages = await searchMailingListMessages(db, {
-          list: url.searchParams.get("list") || undefined,
-          search: url.searchParams.get("search") || undefined,
-          hasAttachment: url.searchParams.get("attachments") === "1",
-          personSlug: url.searchParams.get("hacker") || undefined,
-          limit: Number(url.searchParams.get("limit") || 60),
-        });
-        return json({ messages }, 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/lists/messages${url.search}`, async () => ({
+          messages: await searchMailingListMessages(db, {
+            list: url.searchParams.get("list") || undefined,
+            search: url.searchParams.get("search") || undefined,
+            hasAttachment: url.searchParams.get("attachments") === "1",
+            personSlug: url.searchParams.get("hacker") || undefined,
+            limit: Number(url.searchParams.get("limit") || 60),
+          }),
+        }));
+        return res!;
       }
 
       if (method === "GET" && path === "/api/v1/health") {
-        const [pgInfo, counts, views] = await Promise.all([
-          db.getServerInfo(),
-          db.getCounts(),
-          db.getPageViewTotals(),
-        ]);
-        const pgMajor = pgInfo.version.match(/PostgreSQL\s+(\d+)/i)?.[0] || "PostgreSQL";
-        return json({
-          ok: true,
-          app: "pgroast-web",
-          version: ROOT_PKG_VERSION,
-          database: { version: pgMajor, database: pgInfo.database },
-          counts,
-          views,
-          oauth: {
-            githubConfigured: Boolean(cfg.githubClientId && cfg.githubClientSecret),
-            googleConfigured: Boolean(cfg.googleClientId && cfg.googleClientSecret),
-            devTokenMintEnabled: cfg.allowDevTokenMint,
-          },
-          localWorkbenchUrl: cfg.localWorkbenchUrl,
-        }, 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/health`, async () => {
+          const [pgInfo, counts, views] = await Promise.all([
+            db.getServerInfo(),
+            db.getCounts(),
+            db.getPageViewTotals(),
+          ]);
+          const pgMajor = pgInfo.version.match(/PostgreSQL\s+(\d+)/i)?.[0] || "PostgreSQL";
+          return {
+            ok: true,
+            app: "pgroast-web",
+            version: ROOT_PKG_VERSION,
+            database: { version: pgMajor, database: pgInfo.database },
+            counts,
+            views,
+            oauth: {
+              githubConfigured: Boolean(cfg.githubClientId && cfg.githubClientSecret),
+              googleConfigured: Boolean(cfg.googleClientId && cfg.googleClientSecret),
+              devTokenMintEnabled: cfg.allowDevTokenMint,
+            },
+            localWorkbenchUrl: cfg.localWorkbenchUrl,
+          };
+        });
+        return res!;
       }
 
       // ---- 1-command CLI browser login & zero-friction CLI registration ----
@@ -1180,7 +1644,19 @@ export async function createWebHandler(opts?: {
       if (method === "POST" && path === "/api/v1/auth/cli-register") {
         const rl = enforceRateLimit(`cli-reg:${getClientIp(req)}`, cliRegRateLimit);
         if (rl) return rl;
-        const body = await readJson<{ handle?: string; name?: string; avatarUrl?: string }>(req, 16 * 1024);
+        const body = await readJson<{ handle?: string; name?: string; avatarUrl?: string; inviteCode?: string }>(req, 16 * 1024);
+        const adminOk =
+          verifyBearerSecret(req, cfg.adminSecret) ||
+          verifyTimingSafeSecret((req.headers.get("x-admin-secret") || "").trim(), cfg.adminSecret);
+        const inviteOk =
+          verifyTimingSafeSecret((req.headers.get("x-invite-secret") || "").trim(), cfg.cliRegisterInviteSecret) ||
+          verifyTimingSafeSecret(String(body.inviteCode || "").trim(), cfg.cliRegisterInviteSecret);
+        if (!cfg.allowOpenCliRegister && !adminOk && !inviteOk) {
+          return errJson(
+            "Unauthenticated CLI registration is disabled. Sign in via GitHub/Google OAuth (/auth/cli) or supply a valid invite/admin secret.",
+            403,
+          );
+        }
         const handle = String(body.handle || "").trim();
         const name = String(body.name || handle).trim().slice(0, 80);
         const avatarUrl = String(body.avatarUrl || "").trim();
@@ -1527,26 +2003,35 @@ export async function createWebHandler(opts?: {
 
       // ---- Briefs (Kirk's interactive & downloadable reports) ----
       if (method === "GET" && path === "/api/v1/briefs") {
-        return json({ briefs: await db.listBriefs() });
+        const res = await cachedJsonGet(req, `api|/api/v1/briefs`, async () => ({
+          briefs: await db.listBriefs(),
+        }));
+        return res!;
       }
 
       const briefJsonMatch = path.match(/^\/api\/v1\/briefs\/([^/]+)$/);
       if (method === "GET" && briefJsonMatch) {
-        const brief = await db.getBrief(briefJsonMatch[1]);
-        if (!brief) return errJson("No brief published yet", 404);
-        return json({
-          id: brief.id,
-          slug: brief.slug,
-          title: brief.title,
-          commitfest_label: brief.commitfest_label,
-          published_by_handle: brief.published_by_handle,
-          published_by_name: brief.published_by_name,
-          created_at: brief.created_at,
-          stats: JSON.parse(brief.stats_json || "{}"),
-          shortlist: JSON.parse(brief.shortlist_json || "[]"),
-          closing: JSON.parse(brief.closing_json || "[]"),
-          entries: JSON.parse(brief.entries_json || "[]"),
-        }, 200, req);
+        const slug = briefJsonMatch[1]!;
+        const compact = url.searchParams.get("compact") === "1" || url.searchParams.get("include_entries") === "0";
+        const res = await cachedJsonGet(req, `api|/api/v1/briefs/${slug}?compact=${compact ? 1 : 0}`, async () => {
+          const brief = await db.getBrief(slug);
+          if (!brief) return null;
+          return {
+            id: brief.id,
+            slug: brief.slug,
+            title: brief.title,
+            commitfest_label: brief.commitfest_label,
+            published_by_handle: brief.published_by_handle,
+            published_by_name: brief.published_by_name,
+            created_at: brief.created_at,
+            stats: JSON.parse(brief.stats_json || "{}"),
+            shortlist: JSON.parse(brief.shortlist_json || "[]"),
+            closing: JSON.parse(brief.closing_json || "[]"),
+            entries: compact ? [] : JSON.parse(brief.entries_json || "[]"),
+          };
+        });
+        if (!res) return errJson("No brief published yet", 404);
+        return res;
       }
 
       const briefEmbedMatch = path.match(/^\/briefs\/([^/]+)\/(embed|download\.html|download\.md|download\.json)$/);
@@ -1604,45 +2089,61 @@ export async function createWebHandler(opts?: {
         });
       }
 
+      // ---- Multi-CommitFest Progress (Official Processing vs AI Roasting) ----
+      if (method === "GET" && path === "/api/v1/progress") {
+        const res = await cachedJsonGet(req, `api|/api/v1/progress`, () => db.getCommitfestProgress());
+        return res!;
+      }
+
       // ---- Public Entries & Attributed Opinions ----
       if (method === "GET" && path === "/api/v1/entries") {
         const rawLimit = Number(url.searchParams.get("limit") || 300);
-        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(2000, Math.trunc(rawLimit))) : 300;
-        const entries = await db.listEntries({
-          search: url.searchParams.get("search") || undefined,
-          verdict: url.searchParams.get("verdict") || undefined,
-          limit,
-        });
-        return json({ entries }, 200, req);
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(2500, Math.trunc(rawLimit))) : 300;
+        const cfParam = url.searchParams.get("commitfest");
+        const commitfest = cfParam ? parsePositivePgInt(cfParam) ?? undefined : undefined;
+        const isFull = url.searchParams.get("full") === "1" || url.searchParams.get("full") === "true";
+        const res = await cachedJsonGet(req, `api|/api/v1/entries${url.search}`, async () => ({
+          entries: await db.listEntries({
+            search: url.searchParams.get("search") || undefined,
+            verdict: url.searchParams.get("verdict") || undefined,
+            commitfest,
+            limit,
+            compact: !isFull,
+          }),
+        }));
+        return res!;
       }
 
       const entryDetailMatch = path.match(/^\/api\/v1\/entries\/(\d+)$/);
       if (method === "GET" && entryDetailMatch) {
         const cfId = parsePositivePgInt(entryDetailMatch[1]);
         if (!cfId) return errJson("Invalid cf_id", 400);
-        let [entry, opinions, coordination] = await Promise.all([
-          db.getEntry(cfId),
-          db.listOpinions(cfId, 100),
-          db.listCoordination(cfId),
-        ]);
-        if (!entry) {
-          const live = await fetchLiveCommitfestPatch(cfId);
-          if (live) {
-            await db.upsertPublicEntry(live);
-            entry = await db.getEntry(cfId);
-          }
-        }
-        const peopleLinks = await resolvePeopleLinksForEntry(db, entry).catch(() => ({
-          authors: [],
-          reviewers: [],
-          committer: [],
-        }));
-        const consensus = computePatchConsensus(opinions, entry?.verdict);
         const ua = req.headers.get("user-agent") || "";
         if (req.headers.get("x-pgroast-view") === "1" && !BOT_UA_RE.test(ua)) {
           void db.recordPageView({ path: `/patch/${cfId}`, cfId, refHost: "" });
         }
-        return json({ cf_id: cfId, entry, opinions, coordination, consensus, peopleLinks }, 200, req);
+        const res = await cachedJsonGet(req, `api|/api/v1/entries/${cfId}`, async () => {
+          let [entry, opinions, coordination] = await Promise.all([
+            db.getEntry(cfId),
+            db.listOpinions(cfId, 100),
+            db.listCoordination(cfId),
+          ]);
+          if (!entry) {
+            const live = await fetchLiveCommitfestPatch(cfId);
+            if (live) {
+              await db.upsertPublicEntry(live);
+              entry = await db.getEntry(cfId);
+            }
+          }
+          const peopleLinks = await resolvePeopleLinksForEntry(db, entry).catch(() => ({
+            authors: [],
+            reviewers: [],
+            committer: [],
+          }));
+          const consensus = computePatchConsensus(opinions, entry?.verdict);
+          return { cf_id: cfId, entry, opinions, coordination, consensus, peopleLinks };
+        });
+        return res!;
       }
 
       const entryThreadMatch = path.match(/^\/api\/v1\/entries\/(\d+)\/thread$/);
@@ -1683,19 +2184,51 @@ export async function createWebHandler(opts?: {
       }
 
       if (method === "GET" && path === "/api/v1/opinions") {
-        const cfIdParam = url.searchParams.get("cfId");
+        const cfIdParam = url.searchParams.get("cfId") || url.searchParams.get("cf_id");
         const parsedCfId = cfIdParam ? parsePositivePgInt(cfIdParam) : undefined;
         if (cfIdParam && !parsedCfId) return errJson("Invalid cfId", 400);
-        const limitParam = Math.min(Math.max(Number(url.searchParams.get("limit") || 500), 1), 1000);
-        const opinions = await db.listOpinions(parsedCfId ?? undefined, limitParam);
-        return json({ opinions, total: opinions.length }, 200, req);
+        const limitParam = Math.min(Math.max(Number(url.searchParams.get("limit") || 100), 1), 1000);
+        const offsetParam = Math.max(0, Math.trunc(Number(url.searchParams.get("offset") || 0)));
+        const isFull = url.searchParams.get("full") === "1" || url.searchParams.get("full") === "true";
+        const res = await cachedJsonGet(req, `api|/api/v1/opinions${url.search}`, async () => {
+          if (isFull) {
+            const [opinions, total] = await Promise.all([
+              db.listOpinions(parsedCfId ?? undefined, limitParam),
+              db.countOpinions(parsedCfId ?? undefined),
+            ]);
+            return { opinions, total, compact: false };
+          }
+          const { opinions, total } = await db.listOpinionsCompact({
+            cfId: parsedCfId ?? undefined,
+            limit: limitParam,
+            offset: offsetParam,
+          });
+          return { opinions, total, compact: true };
+        });
+        return res!;
+      }
+
+      const opinionDetailMatch = path.match(/^\/api\/v1\/opinions\/(\d+)$/);
+      if (method === "GET" && opinionDetailMatch) {
+        const opId = parsePositivePgInt(opinionDetailMatch[1]);
+        if (!opId) return errJson("Invalid opinion id", 400);
+        const res = await cachedJsonGet(req, `api|/api/v1/opinions/${opId}`, async () => {
+          const opinion = await db.getOpinionById(opId);
+          return opinion ? { opinion } : null;
+        });
+        if (!res) return errJson("Opinion not found", 404);
+        return res;
       }
 
       const entryOpMatch = path.match(/^\/api\/v1\/entries\/(\d+)\/opinions$/);
       if (method === "GET" && entryOpMatch) {
         const cfId = parsePositivePgInt(entryOpMatch[1]);
         if (!cfId) return errJson("Invalid cf_id", 400);
-        return json({ cf_id: cfId, opinions: await db.listOpinions(cfId, 50) });
+        const res = await cachedJsonGet(req, `api|/api/v1/entries/${cfId}/opinions`, async () => ({
+          cf_id: cfId,
+          opinions: await db.listOpinions(cfId, 50),
+        }));
+        return res!;
       }
 
       // ---- Explicit Publish API (Local -> Public ONLY, Publish-Only Bearer Token + Confidentiality Gate) ----
@@ -1822,7 +2355,10 @@ export async function createWebHandler(opts?: {
 
       // ---- Shared Team Coordination (Anchored to CF # or bug ref) ----
       if (method === "GET" && path === "/api/v1/coordination") {
-        return json({ items: await db.listCoordination() });
+        const res = await cachedJsonGet(req, `api|/api/v1/coordination`, async () => ({
+          items: await db.listCoordination(),
+        }));
+        return res!;
       }
 
       if (method === "POST" && path === "/api/v1/coordination") {
@@ -1862,7 +2398,40 @@ export async function createWebHandler(opts?: {
     }
   }
 
-  return { fetch: fetchHandler, db, config: cfg };
+  const accessLogSalt = randomBytes(16).toString("hex");
+  async function loggedFetchHandler(req: Request): Promise<Response> {
+    const startMs = Date.now();
+    const res = await fetchHandler(req);
+    if ((req.method === "POST" || req.method === "PUT" || req.method === "DELETE" || req.method === "PATCH") && res.status < 400) {
+      responseCache.clear();
+    }
+    if (cfg.accessLog) {
+      let reqPath = "/";
+      try {
+        reqPath = new URL(req.url).pathname;
+      } catch {
+        reqPath = "<invalid-url>";
+      }
+      const ipHash = createHash("sha256")
+        .update(`${accessLogSalt}:${getClientIp(req)}`, "utf8")
+        .digest("hex")
+        .slice(0, 12);
+      const entry = {
+        type: "access",
+        ts: new Date().toISOString(),
+        method: req.method,
+        path: reqPath,
+        status: res.status,
+        ms: Date.now() - startMs,
+        ipHash,
+        cfRay: req.headers.get("cf-ray") || "",
+      };
+      console.log(JSON.stringify(entry));
+    }
+    return res;
+  }
+
+  return { fetch: loggedFetchHandler, db, config: cfg, clearCache: () => responseCache.clear() };
 }
 
 export async function createWebServer(opts?: { db?: WebDatabase; config?: Partial<WebConfig> }) {

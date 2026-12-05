@@ -330,17 +330,6 @@ export class JobRunner {
           ? `${params.claudeModel || settings.defaultClaudeModel} + ${params.agyModel || settings.defaultAgyModel}`
           : params.claudeModel || settings.defaultClaudeModel;
 
-    const profileTag = roastLevel !== "medium" || roastFlavour !== "default" ? ` · ${roastLevel}/${roastFlavour}` : "";
-    const job = await this.db.createJob({
-      id,
-      kind: "roast",
-      cf_id: params.cfId ?? null,
-      title: `Roast ${params.cfId ? `CF ${params.cfId}` : target} (${backend}${profileTag})`,
-      model: modelLabel,
-      backend,
-      log_path: logPath,
-    });
-
     const shouldPublish = params.publish !== false && !params.selfMode && !params.dryRun;
     const cliArgs = ["run", "src/cli.ts", target, "--out", outDir, "--backend", backend, "--roast-level", roastLevel, "--flavour", roastFlavour];
     const focusPrompt = (params.focusPrompt || "").trim();
@@ -366,6 +355,17 @@ export class JobRunner {
         extraEnv.PGROAST_CF_ACCESS_CLIENT_SECRET = cfAcc.clientSecret;
       }
     }
+
+    const profileTag = roastLevel !== "medium" || roastFlavour !== "default" ? ` · ${roastLevel}/${roastFlavour}` : "";
+    const job = await this.db.createJob({
+      id,
+      kind: "roast",
+      cf_id: params.cfId ?? null,
+      title: `Roast ${params.cfId ? `CF ${params.cfId}` : target} (${backend}${profileTag})`,
+      model: modelLabel,
+      backend,
+      log_path: logPath,
+    });
     if (params.claudeModel) {
       extraEnv.PGROAST_ROASTER_MODEL = params.claudeModel;
       extraEnv.PGROAST_CRITIC_MODEL = params.claudeModel;
@@ -488,12 +488,17 @@ export class JobRunner {
     });
 
     const scriptPath = join(LOGS_DIR, `${id}.sh`);
-    const suiteCommands = suites
-      .map((s) => {
-        const safe = s.replace(/[^a-zA-Z0-9_:/.-]/g, "");
-        return `echo "=== Running suite: ${safe} ==="\nPGPORT=${pgPort} meson test -C "${worktreePath}/build" --print-errorlogs ${safe}`;
-      })
-      .join("\n");
+    const suiteCommands = [
+      `echo "=== Preparing meson test setup ==="\nPGPORT=${pgPort} meson test -C "${worktreePath}/build" --print-errorlogs --suite setup || true`,
+      ...suites
+        .map((s) => {
+          const safe = s.replace(/[^a-zA-Z0-9_:/.-]/g, "");
+          if (!safe) return "";
+          const selector = safe.includes("/") ? `"${safe}"` : `--suite "${safe}"`;
+          return `echo "=== Running suite: ${safe} ==="\nPGPORT=${pgPort} meson test -C "${worktreePath}/build" --print-errorlogs ${selector}`;
+        })
+        .filter(Boolean),
+    ].join("\n");
 
     const applyPatchBlock =
       params.patchSource === "none"
