@@ -1409,5 +1409,11 @@ describe("pgroast-web public companion API & security gates", () => {
         ),
       );
     expect(thickColoredOneSide).toEqual([]);
+
+    // 9. getEntry derives effective verdict from latest published opinion even when public_entries.verdict is blank
+    await db.sql.unsafe(`UPDATE ${db.t("public_entries")} SET verdict = '', confidence = '' WHERE cf_id = $1`, [9301]);
+    const detailEntry = await db.getEntry(9301);
+    expect(detailEntry?.verdict).toBe("NO-FUNDAMENTAL-OBJECTION");
+    expect(detailEntry?.confidence).toBe("high");
   });
 });

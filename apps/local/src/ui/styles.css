@@ -1664,7 +1664,8 @@ tbody tr.clickable:hover {
   color: var(--term-text);
   overflow-x: auto;
   white-space: pre-wrap;
-  word-break: break-word;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .ob-stepper {

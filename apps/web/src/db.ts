@@ -1044,7 +1044,27 @@ export class WebDatabase {
 
   async getEntry(cfId: number): Promise<PublicEntryRecord | null> {
     const rows = (await this.sql.unsafe(
-      `SELECT * FROM ${this.t("public_entries")} WHERE cf_id = $1`,
+      `SELECT e.cf_id, e.title, e.status, e.topic, e.authors, e.reviewers, e.committer, e.thread_url,
+              COALESCE(NULLIF(bo.verdict, ''), NULLIF(e.verdict, ''), 'UNROASTED') AS verdict,
+              COALESCE(NULLIF(bo.confidence, ''), e.confidence) AS confidence,
+              e.kind, e.seen_in_production, e.workaround, e.failing_summary, e.recommended_score, e.updated_at,
+              COALESCE(cf_agg.cf_ids_csv, '') AS cf_ids_csv
+       FROM ${this.t("public_entries")} e
+       LEFT JOIN LATERAL (
+         SELECT o.verdict, o.confidence
+         FROM ${this.t("public_opinions")} o
+         WHERE o.cf_id = e.cf_id AND o.verdict != ''
+         ORDER BY
+           CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
+           o.created_at DESC
+         LIMIT 1
+       ) bo ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT STRING_AGG(CAST(cfe.commitfest_id AS TEXT), ',' ORDER BY cfe.commitfest_id DESC) AS cf_ids_csv
+         FROM ${this.t("commitfest_entries")} cfe
+         WHERE cfe.cf_id = e.cf_id
+       ) cf_agg ON TRUE
+       WHERE e.cf_id = $1`,
       [cfId],
     )) as PublicEntryRecord[];
     return rows[0] ?? null;

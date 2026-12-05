@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.10 (2026-12-05)
+
+Fixes patch detail headers showing "Not roasted" for roasted patches on `pgroast.dev` and cleans up CLI flag line wrapping in the Personal Backoffice.
+
+### Changes
+
+- **Consistent effective verdict on patch detail pages (`apps/web/src/db.ts`):**
+  - Updated `getEntry()` to derive `verdict` and `confidence` from the latest highest-level published roast in `public_opinions` (falling back to `public_entries.verdict`), matching `listEntries()` and verdict counts so `/patch/:cfId` headers never display `"Not roasted"` when a published roast exists.
+- **CLI snippet wrapping (`apps/local/src/ui/styles.css`):**
+  - Switched `.cmd-snippet code` to `word-break: normal; overflow-wrap: break-word;` so flags like `--publish` stay intact instead of breaking at the hyphen.
+
 ## v0.5.9 (2026-12-05)
 
 Makes the public `pgroast.dev` companion app load in a single round-trip with compact payloads and in-memory gzip/ETag caching, adds multi-CommitFest progress tracking, and fixes the Bun.SQL concurrency bug that broke concurrent requests and Brew Dark Roast in the Personal Backoffice.
