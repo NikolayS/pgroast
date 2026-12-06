@@ -3400,6 +3400,7 @@ function renderConnectTab(): string {
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary btn-sm" id="connect-copy-prompt-btn">Copy AI Agent Prompt</button>
+        <a class="btn btn-secondary btn-sm" href="/auth/cli">Sign in (GitHub / Google)</a>
         <a class="btn btn-secondary btn-sm" href="${esc(backofficeHref)}" target="_blank" rel="noopener" title="Already running bun run app:local on your laptop?">Open local ↗</a>
       </div>
     </div>
