@@ -90,7 +90,7 @@ export function renderUsage(useColor = Boolean(process.stdout.isTTY && !process.
     h("Commands:"),
     `  ${cmd("init")} / ${cmd("setup")}          Cross-platform quickstart wizard (--yes, --zero-db, --dsn, --json, --agent)`,
     `  ${cmd("doctor")}                Check AI CLIs, Postgres repo, meson/ninja/psql, and publish token`,
-    `  ${cmd("login")} / ${cmd("whoami")}        Save or inspect your publish-only token (~/.pgroast/auth.json)`,
+    `  ${cmd("login")} / ${cmd("logout")} / ${cmd("whoami")}  Sign in, sign out, or inspect saved publish auth (~/.pgroast/auth.json)`,
     `  ${cmd("publish")} <path>        Run confidentiality gate and publish a sanitized roast`,
     `  ${cmd("prepare")} <patch>       Build PROMPT.md locally (zero LLM calls) for Cursor IDE / chat roasting`,
     `  ${cmd("contribute")} [flags]    Spend leftover weekly OAuth quota on open CommitFest patches`,
@@ -412,6 +412,7 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
   if (rawArgs[0] === "publish") return (await import("./publish.ts")).publishMain(rawArgs.slice(1));
   if (rawArgs[0] === "prepare") return (await import("./prepare.ts")).prepareMain(rawArgs.slice(1));
   if (rawArgs[0] === "login") return (await import("./publish.ts")).loginMain(rawArgs.slice(1), "login");
+  if (rawArgs[0] === "logout") return (await import("./publish.ts")).loginMain(rawArgs.slice(1), "logout");
   if (rawArgs[0] === "whoami") return (await import("./publish.ts")).loginMain(rawArgs.slice(1), "whoami");
   if (rawArgs[0] === "contribute") return (await import("./contribute.ts")).contributeMain(rawArgs.slice(1));
   let args: CliArgs | "help" | "version";

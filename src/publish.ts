@@ -824,15 +824,28 @@ export async function publishMain(argv: string[]): Promise<number> {
 const LOGIN_USAGE = `Usage: pgroast login [--handle NAME] [--name "Full Name"] [--invite CODE] [--hub URL]
        pgroast login --token <pgroast_pub_...> [--hub URL]
        pgroast login --cf-client-id <ID> --cf-client-secret <SECRET> [--token <pgroast_pub_...>]
-       pgroast login --logout
+       pgroast logout
        pgroast whoami
 
-  Signs in to ${DEFAULT_HUB_URL} (with a publish-only token, invite code, or browser OAuth)
-  and saves credentials in ~/.pgroast/auth.json (mode 0600).
+  Signs in to ${DEFAULT_HUB_URL} (opens browser for GitHub/Google OAuth automatically,
+  or accepts --token / --invite) and saves credentials in ~/.pgroast/auth.json (mode 0600).
   On remote SSH machines, pass --token <pgroast_pub_...> or --invite <CODE> so no local
   browser callback is required.`;
 
-export async function loginMain(argv: string[], mode: "login" | "whoami" = "login"): Promise<number> {
+export async function loginMain(argv: string[], mode: "login" | "logout" | "whoami" = "login"): Promise<number> {
+  if (mode === "logout") {
+    if (argv.includes("-h") || argv.includes("--help")) {
+      console.log(`Usage: pgroast logout\n\n  Removes the saved publish token from ${AUTH_FILE_PATH}.`);
+      return 0;
+    }
+    if (existsSync(AUTH_FILE_PATH)) {
+      rmSync(AUTH_FILE_PATH, { force: true });
+      console.log(`Signed out — removed saved publish token (${AUTH_FILE_PATH}).`);
+    } else {
+      console.log("Already signed out (no saved publish token found).");
+    }
+    return 0;
+  }
   if (mode === "whoami") {
     const r = resolvePublishToken();
     const saved = loadSavedAuth();
