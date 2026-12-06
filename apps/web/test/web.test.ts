@@ -1424,6 +1424,8 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(lbData.window).toBe("PG20");
     expect(lbData.kind).toBe("authors");
     expect(Array.isArray(lbData.rows)).toBe(true);
+    const lbMentions = await req("/api/v1/hackers/leaderboard?window=PG20&kind=mentions");
+    expect(lbMentions.status).toBe(200);
     const lbBad = await req("/api/v1/hackers/leaderboard?window=PG20&kind=bogus");
     expect(lbBad.status).toBe(400);
   });

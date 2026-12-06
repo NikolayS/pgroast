@@ -92,6 +92,7 @@ export function renderUsage(useColor = Boolean(process.stdout.isTTY && !process.
     `  ${cmd("doctor")}                Check AI CLIs, Postgres repo, meson/ninja/psql, and publish token`,
     `  ${cmd("login")} / ${cmd("whoami")}        Save or inspect your publish-only token (~/.pgroast/auth.json)`,
     `  ${cmd("publish")} <path>        Run confidentiality gate and publish a sanitized roast`,
+    `  ${cmd("prepare")} <patch>       Build PROMPT.md locally (zero LLM calls) for Cursor IDE / chat roasting`,
     `  ${cmd("contribute")} [flags]    Spend leftover weekly OAuth quota on open CommitFest patches`,
     `  ${cmd("batch")} <cf-num>        Roast open entries of a CommitFest in parallel (resumable)`,
     `  ${cmd("shortlist")} <dir>       Rank finished roasts into shortlist and top-reject lists`,
@@ -409,6 +410,7 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
   if (rawArgs[0] === "shortlist") return (await import("./shortlist.ts")).shortlistMain(rawArgs.slice(1));
   if (rawArgs[0] === "bugs") return (await import("./bugs.ts")).bugsMain(rawArgs.slice(1));
   if (rawArgs[0] === "publish") return (await import("./publish.ts")).publishMain(rawArgs.slice(1));
+  if (rawArgs[0] === "prepare") return (await import("./prepare.ts")).prepareMain(rawArgs.slice(1));
   if (rawArgs[0] === "login") return (await import("./publish.ts")).loginMain(rawArgs.slice(1), "login");
   if (rawArgs[0] === "whoami") return (await import("./publish.ts")).loginMain(rawArgs.slice(1), "whoami");
   if (rawArgs[0] === "contribute") return (await import("./contribute.ts")).contributeMain(rawArgs.slice(1));

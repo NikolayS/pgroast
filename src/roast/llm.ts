@@ -654,15 +654,19 @@ export function opencodePrompt(system: string, prompt: string): string {
   return `${system}\n\n---\n\nYou have no tools in this task and need none: do not run commands, read files, search the web, or call any tool. Answer from the text below only.\n\n${prompt}`;
 }
 
-/** Flags for OpenCode headless CLI (`opencode run --format json`). */
-export function opencodeArgs(model: string, combinedPrompt: string): string[] {
+const STDIN_PROMPT_FALLBACK_BYTES = 60_000;
+const STDIN_ARG_STUB = "Follow the instructions and prompt provided on stdin. Output the requested JSON object only.";
+
+/** Flags for OpenCode headless CLI (`opencode run --format json`). Full prompt is always piped via stdin to avoid Linux E2BIG. */
+export function opencodeArgs(model: string, combinedPrompt?: string): string[] {
   const cleanModel = model.trim();
+  const useStdin = !combinedPrompt || combinedPrompt.length > STDIN_PROMPT_FALLBACK_BYTES;
   return [
     "run",
     "--format",
     "json",
     ...(cleanModel && cleanModel !== OPENCODE_DEFAULT ? ["--model", cleanModel] : []),
-    combinedPrompt,
+    useStdin ? STDIN_ARG_STUB : combinedPrompt,
   ];
 }
 
@@ -730,7 +734,10 @@ export function opencodeDriver(_cwd: string, bin = process.env.PGROAST_OPENCODE_
     bin,
     checkModel: () => undefined,
     argv: (a, prompt) => opencodeArgs(a.model, opencodePrompt(a.system, prompt ?? a.prompt)),
-    stdin: () => "",
+    stdin: (a, prompt) => {
+      const full = opencodePrompt(a.system, prompt ?? a.prompt);
+      return full.length > STDIN_PROMPT_FALLBACK_BYTES ? full : "";
+    },
     parse: parseOpenCodeStream,
     loginHint: "install OpenCode (`curl -fsSL https://opencode.ai/install | bash`) and run `opencode auth login`, then try again",
   };
@@ -741,9 +748,10 @@ export function cursorPrompt(system: string, prompt: string): string {
   return `${system}\n\n---\n\nYou have no tools in this task and need none: do not run commands, read files, search the web, or call any tool. Answer from the text below only.\n\n${prompt}`;
 }
 
-/** Flags for Cursor headless CLI (`agent` / `cursor-agent`) in read-only ask + JSON print mode. */
+/** Flags for Cursor headless CLI (`agent` / `cursor-agent`) in read-only ask + JSON print mode. Switches to stdin when prompt > 60 KB to prevent Linux E2BIG. */
 export function cursorArgs(model: string, cwd: string, combinedPrompt: string): string[] {
   const cleanModel = model.trim();
+  const useStdin = combinedPrompt.length > STDIN_PROMPT_FALLBACK_BYTES;
   return [
     "-p",
     "--mode",
@@ -753,7 +761,7 @@ export function cursorArgs(model: string, cwd: string, combinedPrompt: string): 
     "--workspace",
     cwd,
     ...(cleanModel && cleanModel !== CURSOR_DEFAULT ? ["--model", cleanModel] : []),
-    combinedPrompt,
+    useStdin ? STDIN_ARG_STUB : combinedPrompt,
   ];
 }
 
@@ -807,7 +815,10 @@ export function cursorDriver(cwd: string, bin?: string): CliDriver {
     bin: resolved,
     checkModel: () => undefined,
     argv: (a, prompt) => cursorArgs(a.model, cwd, cursorPrompt(a.system, prompt ?? a.prompt)),
-    stdin: () => "",
+    stdin: (a, prompt) => {
+      const full = cursorPrompt(a.system, prompt ?? a.prompt);
+      return full.length > STDIN_PROMPT_FALLBACK_BYTES ? full : "";
+    },
     parse: parseCursorJson,
     loginHint: "install Cursor CLI (`curl https://cursor.com/install -fsS | bash`) and run `agent login`, then try again",
   };

@@ -24,7 +24,15 @@ import {
 } from "./viz-charts.ts";
 
 export type HackerWindow = "30d" | "90d" | "1y" | "5y" | "PG20" | "PG19" | "PG18" | "PG17" | "all";
-export type HackerLbKind = "authors" | "reviewers" | "committers" | "reporters" | "cve_reporters" | "cve_authors" | "rising";
+export type HackerLbKind =
+  | "mentions"
+  | "authors"
+  | "reviewers"
+  | "committers"
+  | "reporters"
+  | "cve_reporters"
+  | "cve_authors"
+  | "rising";
 export type HackerProfileTab = "commits" | "reviews" | "commitfest" | "lists" | "opinions";
 
 export interface HackersOverviewData {
@@ -99,6 +107,7 @@ export interface HackersOverviewData {
     authors: Array<{ slug: string; name: string; role: string; emailCount: number; count: number }>;
     reviewers: Array<{ slug: string; name: string; role: string; emailCount: number; count: number }>;
     reporters: Array<{ slug: string; name: string; role: string; emailCount: number; count: number }>;
+    mentions?: Array<{ slug: string; name: string; role: string; emailCount: number; count: number }>;
     rising: Array<{
       slug: string;
       name: string;
@@ -1170,17 +1179,19 @@ export function renderHackerLeaderboardRows(params: RenderHackerLbRowsParams): {
   if (rows.length === 0) return { html: `<div class="empty-state">No credited entries recorded in this window.</div>`, matched: 0, total: 0 };
   const maxCnt = Math.max(1, ...rows.map((r) => r.count));
   const unit =
-    lbTab === "authors"
+    lbTab === "mentions"
       ? "commits"
-      : lbTab === "reviewers"
-        ? "reviews"
-        : lbTab === "cve_reporters"
-          ? "CVEs found"
-          : lbTab === "cve_authors"
-            ? "CVEs fixed"
-            : "bug reports";
+      : lbTab === "authors"
+        ? "commits"
+        : lbTab === "reviewers"
+          ? "reviews"
+          : lbTab === "cve_reporters"
+            ? "CVEs found"
+            : lbTab === "cve_authors"
+              ? "CVEs fixed"
+              : "bug reports";
   const color =
-    lbTab === "authors" || lbTab === "cve_authors"
+    lbTab === "mentions" || lbTab === "authors" || lbTab === "cve_authors"
       ? "var(--accent)"
       : lbTab === "reviewers"
         ? "var(--ok)"
@@ -1266,28 +1277,32 @@ export function renderHackersTab(params: {
       ? overview.leaderboards.committers
       : lbTab === "rising"
         ? overview.leaderboards.rising
-        : lbTab === "authors"
-          ? overview.leaderboards.authors
-          : lbTab === "reviewers"
-            ? overview.leaderboards.reviewers
-            : lbTab === "cve_reporters"
-              ? overview.cveLeaderboard2026?.reporters || []
-              : lbTab === "cve_authors"
-                ? overview.cveLeaderboard2026?.fixAuthors || []
-                : overview.leaderboards.reporters;
+        : lbTab === "mentions"
+          ? overview.leaderboards.mentions || []
+          : lbTab === "authors"
+            ? overview.leaderboards.authors
+            : lbTab === "reviewers"
+              ? overview.leaderboards.reviewers
+              : lbTab === "cve_reporters"
+                ? overview.cveLeaderboard2026?.reporters || []
+                : lbTab === "cve_authors"
+                  ? overview.cveLeaderboard2026?.fixAuthors || []
+                  : overview.leaderboards.reporters;
 
   const estFullTotal =
-    lbTab === "authors"
-      ? t.authors
-      : lbTab === "reviewers"
-        ? t.reviewers
-        : lbTab === "committers"
-          ? t.committers
-          : lbTab === "reporters"
-            ? t.reporters
-            : lbTab === "rising"
-              ? t.newHackers
-              : topRows.length;
+    lbTab === "mentions"
+      ? t.activeHackers
+      : lbTab === "authors"
+        ? t.authors
+        : lbTab === "reviewers"
+          ? t.reviewers
+          : lbTab === "committers"
+            ? t.committers
+            : lbTab === "reporters"
+              ? t.reporters
+              : lbTab === "rising"
+                ? t.newHackers
+                : topRows.length;
 
   const activeLbRows = lbExpanded && params.lbFullRows ? params.lbFullRows : topRows;
   const renderedLb = renderHackerLeaderboardRows({
@@ -1394,6 +1409,7 @@ export function renderHackersTab(params: {
         </div>
       </div>
       <div class="chips" role="tablist" aria-label="Leaderboard type">
+        <button type="button" class="chip ${lbTab === "mentions" ? "active" : ""}" data-hacker-lb="mentions">All mentions</button>
         <button type="button" class="chip ${lbTab === "authors" ? "active" : ""}" data-hacker-lb="authors">Authors</button>
         <button type="button" class="chip ${lbTab === "reviewers" ? "active" : ""}" data-hacker-lb="reviewers">Reviewers</button>
         <button type="button" class="chip ${lbTab === "committers" ? "active" : ""}" data-hacker-lb="committers">Committers</button>

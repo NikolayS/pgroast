@@ -86,7 +86,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
       timeline: [],
       rhythmHeatmap: Array.from({ length: 7 }, () => Array(24).fill(0)),
       subsystems: [],
-      leaderboards: { committers: [], authors: [], reviewers: [], reporters: [], rising: [] },
+      leaderboards: { committers: [], authors: [], reviewers: [], reporters: [], mentions: [], rising: [] },
     };
   }
 
@@ -107,6 +107,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
     topAuthorsRows,
     topReviewersRows,
     topReportersRows,
+    topMentionsRows,
     risingRows,
   ] = await Promise.all([
     db.sql.unsafe(
@@ -246,6 +247,16 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
        WHERE ${ccWhere} AND cc.credit_kind = 'reporter'
        GROUP BY p.id
        ORDER BY count DESC
+       LIMIT 50`,
+      wf.params,
+    ) as Promise<Array<{ slug: string; name: string; role: string; email_count: number; count: number }>>,
+    db.sql.unsafe(
+      `SELECT p.slug, p.canonical_name AS name, p.pg_role AS role, p.email_count, COUNT(DISTINCT cc.commit_sha)::int AS count
+       FROM ${db.t("commit_credits")} cc
+       JOIN ${db.t("people")} p ON p.id = cc.person_id
+       WHERE ${ccWhere}
+       GROUP BY p.id
+       ORDER BY count DESC, p.canonical_name ASC
        LIMIT 50`,
       wf.params,
     ) as Promise<Array<{ slug: string; name: string; role: string; email_count: number; count: number }>>,
@@ -1062,6 +1073,13 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
         emailCount: Number(r.email_count || 0),
         count: Number(r.count || 0),
       })),
+      mentions: topMentionsRows.map((r) => ({
+        slug: r.slug,
+        name: r.name,
+        role: r.role,
+        emailCount: Number(r.email_count || 0),
+        count: Number(r.count || 0),
+      })),
       rising: risingRows.map((r) => {
         const recent30d = Number(r.recent_30d || 0);
         const prior30d = Number(r.prior_30d || 0);
@@ -1085,6 +1103,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
 }
 
 export type HackerLeaderboardKind =
+  | "mentions"
   | "authors"
   | "reviewers"
   | "committers"
@@ -1094,6 +1113,7 @@ export type HackerLeaderboardKind =
   | "rising";
 
 const VALID_LEADERBOARD_KINDS = new Set<string>([
+  "mentions",
   "authors",
   "reviewers",
   "committers",
@@ -1221,6 +1241,27 @@ export async function getHackersLeaderboardFull(
        ORDER BY count DESC, p.canonical_name ASC
        LIMIT $1`,
       [cap],
+    )) as Array<{ slug: string; name: string; role: string; email_count: number; count: number }>;
+    const mapped = rows.map((r) => ({
+      slug: r.slug,
+      name: r.name,
+      role: r.role,
+      emailCount: Number(r.email_count || 0),
+      count: Number(r.count || 0),
+    }));
+    return { window: win, kind, total: mapped.length, rows: mapped };
+  }
+
+  if (kind === "mentions") {
+    const rows = (await db.sql.unsafe(
+      `SELECT p.slug, p.canonical_name AS name, p.pg_role AS role, p.email_count, COUNT(DISTINCT cc.commit_sha)::int AS count
+       FROM ${db.t("commit_credits")} cc
+       JOIN ${db.t("people")} p ON p.id = cc.person_id
+       WHERE ${ccWhere}
+       GROUP BY p.id
+       ORDER BY count DESC, p.canonical_name ASC
+       LIMIT $${wf.params.length + 1}`,
+      [...wf.params, cap],
     )) as Array<{ slug: string; name: string; role: string; email_count: number; count: number }>;
     const mapped = rows.map((r) => ({
       slug: r.slug,

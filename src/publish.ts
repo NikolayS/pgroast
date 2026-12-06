@@ -761,6 +761,23 @@ export async function publishMain(argv: string[]): Promise<number> {
   }
 
   const roast = JSON.parse(readFileSync(jsonPath, "utf8")) as Roast;
+  // Auto-enrich IDE-generated roast.json from sibling proposal.json (created by `pgroast prepare`)
+  const proposalMetaPath = join(dirname(jsonPath), "proposal.json");
+  if (existsSync(proposalMetaPath)) {
+    try {
+      const meta = JSON.parse(readFileSync(proposalMetaPath, "utf8")) as {
+        cf?: Roast["input"]["cf"];
+        subject?: string;
+        thread_url?: string;
+      };
+      if (!roast.input) (roast as unknown as { input: Record<string, unknown> }).input = {};
+      if (!roast.input.cf && meta.cf) roast.input.cf = meta.cf;
+      if (!roast.input.subject && meta.subject) roast.input.subject = meta.subject;
+      if (!roast.input.thread_url && meta.thread_url) roast.input.thread_url = meta.thread_url;
+    } catch {
+      // ignore malformed sibling metadata
+    }
+  }
   const summaryPath = join(dirname(jsonPath), "roast-summary.txt");
   const summaryTxt = existsSync(summaryPath) ? readFileSync(summaryPath, "utf8") : undefined;
 

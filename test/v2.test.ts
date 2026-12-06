@@ -1760,6 +1760,29 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
       parseOpenCodeStream(JSON.stringify({ type: "tool_use", timestamp: 1000, part: { type: "tool", tool: "bash" } })),
     ).toThrow(/used a tool/);
 
+    // Large prompts (>60 KB) switch to stdin stub to prevent Linux E2BIG argv errors
+    const bigPrompt = "x".repeat(70_000);
+    const bigCursorArgs = cursorArgs(CURSOR_DEFAULT, "/tmp/empty", bigPrompt);
+    expect(bigCursorArgs[bigCursorArgs.length - 1]!.length).toBeLessThan(200);
+    const bigOcArgs = opencodeArgs(OPENCODE_DEFAULT, bigPrompt);
+    expect(bigOcArgs[bigOcArgs.length - 1]!.length).toBeLessThan(200);
+
+    // Zero-CLI IDE prepare prompt generator
+    const { buildIdeRoastPrompt } = await import("../src/prepare.ts");
+    const idePrompt = buildIdeRoastPrompt({
+      cfId: 7800,
+      subject: "Test CF 7800 patch",
+      threadUrl: "https://www.postgresql.org/message-id/test@example.org",
+      level: "light",
+      flavour: "default",
+      materialText: "Sample thread text",
+      precedentsText: "- Prior attempt #1",
+      outDirRel: "./out/cf-7800",
+    });
+    expect(idePrompt).toContain("CF #7800");
+    expect(idePrompt).toContain('"schema_version": 2');
+    expect(idePrompt).toContain("npx pgroast publish ./out/cf-7800 --hub https://pgroast.dev");
+
     // Args use read-only ask mode + JSON output + workspace isolation
     const defArgs = cursorArgs(CURSOR_DEFAULT, "/tmp/empty", "hello");
     expect(defArgs).toContain("--mode");
