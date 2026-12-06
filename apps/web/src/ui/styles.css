@@ -5020,3 +5020,79 @@ body:has(#web-main > .skel-page) .footer {
   #top-loading-bar.is-active::after { animation: none; width: 100%; transform: none; opacity: 0.7; }
   .inline-spinner { animation: none; }
 }
+
+/* ---- 6-option AI Agent Picker with Logotypes ---- */
+.agent-picker {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.agent-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-m);
+  cursor: pointer;
+  text-align: center;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+.agent-tile:hover {
+  background: var(--surface-2);
+  border-color: var(--border-s);
+  color: var(--text);
+}
+.agent-tile.active {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.agent-tile-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  flex-shrink: 0;
+}
+.agent-tile.active .agent-tile-logo {
+  background: var(--surface-2);
+  border-color: var(--border-s);
+}
+.agent-tile-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: inherit;
+  white-space: nowrap;
+}
+.agent-tile-cli {
+  font-size: 10.5px;
+  color: var(--text-d);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.agent-tile.active .agent-tile-cli {
+  color: var(--accent-t);
+}
+@media (max-width: 900px) {
+  .agent-picker {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .agent-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

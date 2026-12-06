@@ -51,6 +51,7 @@ export interface ContributeBackendSchedule {
 }
 
 export interface ContributeConfig {
+  enabled?: boolean;
   hubUrl: string;
   publishTokenEnv: string;
   outDir: string;
@@ -127,6 +128,7 @@ export function expandTilde(p: string): string {
 
 export function defaultContributeConfig(hubUrl = process.env.PGROAST_PUBLIC_HUB_URL || DEFAULT_HUB_URL): ContributeConfig {
   return {
+    enabled: false,
     hubUrl: hubUrl.trim().replace(/\/$/, "") || DEFAULT_HUB_URL,
     publishTokenEnv: "PGROAST_PUBLISH_TOKEN",
     outDir: join(homedir(), ".pgroast", "contribute-out"),
@@ -136,7 +138,7 @@ export function defaultContributeConfig(hubUrl = process.env.PGROAST_PUBLIC_HUB_
     roastFlavour: "auto-by-subsystem",
     topics: [],
     backends: {
-      claude: { enabled: true, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
+      claude: { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
       codex: { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
       agy: { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
       opencode: { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
@@ -195,9 +197,20 @@ export function loadContributeConfig(configPath = getDefaultConfigPath()): Contr
     const raw = JSON.parse(readFileSync(configPath, "utf8")) as Partial<ContributeConfig>;
     const rawHub = (raw.hubUrl || defaults.hubUrl).trim().replace(/\/$/, "");
     const safeHub = /pgroast\.postgres\.ai/i.test(rawHub) ? DEFAULT_HUB_URL : rawHub;
+    const backends = {
+      claude: { ...defaults.backends.claude, ...(raw.backends?.claude || {}) },
+      codex: { ...defaults.backends.codex, ...(raw.backends?.codex || {}) },
+      agy: { ...defaults.backends.agy, ...(raw.backends?.agy || {}) },
+      opencode: { ...defaults.backends.opencode, ...(raw.backends?.opencode || {}) },
+      cursor: { ...defaults.backends.cursor, ...(raw.backends?.cursor || {}) },
+    };
     const merged: ContributeConfig = {
       ...defaults,
       ...raw,
+      enabled:
+        typeof raw.enabled === "boolean"
+          ? raw.enabled
+          : Object.values(backends).some((b) => Boolean(b.enabled)),
       hubUrl: safeHub,
       roastLevel: normalizeRoastLevel(raw.roastLevel),
       roastFlavour:
@@ -205,13 +218,7 @@ export function loadContributeConfig(configPath = getDefaultConfigPath()): Contr
           ? "auto-by-subsystem"
           : normalizeRoastFlavour(raw.roastFlavour),
       topics: Array.isArray(raw.topics) ? raw.topics.map(String).filter(Boolean) : [],
-      backends: {
-        claude: { ...defaults.backends.claude, ...(raw.backends?.claude || {}) },
-        codex: { ...defaults.backends.codex, ...(raw.backends?.codex || {}) },
-        agy: { ...defaults.backends.agy, ...(raw.backends?.agy || {}) },
-        opencode: { ...defaults.backends.opencode, ...(raw.backends?.opencode || {}) },
-        cursor: { ...defaults.backends.cursor, ...(raw.backends?.cursor || {}) },
-      },
+      backends,
     };
     return merged;
   } catch {
@@ -343,6 +350,11 @@ export async function runContributeCycle(opts: {
     stoppedByLimit: [] as string[],
     previews: [] as Array<{ backend: QuotaBackend; next: NextPatchResponse; window: ResetWindowStatus }>,
   };
+
+  if (opts.mode === "auto" && cfg.enabled === false) {
+    log("Weekly Quota Auto-Contribute is disabled (enabled: false). Turn it on in Backoffice Settings or contribute.json.");
+    return summary;
+  }
 
   if (targetBackends.length === 0) {
     log("No AI backends are enabled in contribute.json. Enable claude, codex, agy, opencode, or cursor first.");

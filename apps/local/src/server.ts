@@ -1166,7 +1166,7 @@ export async function createAppHandler(opts?: {
           if (!cfg.hubUrl && curSettings.publicHubUrl) cfg.hubUrl = curSettings.publicHubUrl.replace(/\/$/, "");
           const st = loadContributeState();
           const windows: Record<string, ReturnType<typeof computeResetWindowStatus> & { used: number; cap: number }> = {};
-          for (const b of ["claude", "codex", "agy"] as QuotaBackend[]) {
+          for (const b of ["claude", "codex", "agy", "opencode", "cursor"] as QuotaBackend[]) {
             const w = computeResetWindowStatus(cfg.backends[b]);
             windows[b] = {
               ...w,
@@ -1199,6 +1199,7 @@ export async function createAppHandler(opts?: {
           const cur = loadContributeConfig();
           const nextCfg: ContributeConfig = {
             ...cur,
+            enabled: body.enabled !== undefined ? Boolean(body.enabled) : cur.enabled,
             hubUrl: (body.hubUrl || cur.hubUrl || "https://pgroast.dev").trim().replace(/\/$/, ""),
             autoPublish: body.autoPublish !== undefined ? Boolean(body.autoPublish) : cur.autoPublish,
             strategy:

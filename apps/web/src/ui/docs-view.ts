@@ -3,6 +3,7 @@ import {
   AGENT_GUIDES,
   buildAgentManualCommands,
   buildAgentSetupPrompt,
+  renderAgentPickerHtml,
   type AgentGuideId,
 } from "./backoffice-prompt.ts";
 
@@ -468,12 +469,7 @@ export function renderDocsTab(params: {
           <button type="button" class="btn btn-secondary btn-sm" data-docs-nav="connect">Open Backoffice &amp; CLI →</button>
         </div>
       </div>
-      <div class="seg-bar" role="tablist" aria-label="Choose AI coding agent" style="margin-bottom:8px;">
-        ${AGENT_GUIDES.map(
-          (g) =>
-            `<button type="button" role="tab" aria-selected="${g.id === selectedAgent ? "true" : "false"}" class="seg-btn${g.id === selectedAgent ? " active" : ""}" data-agent-guide="${g.id}">${esc(g.label)}</button>`,
-        ).join("")}
-      </div>
+      ${renderAgentPickerHtml(selectedAgent)}
       <div class="dim" style="font-size:12px;margin-bottom:8px;">
         <strong>${esc(activeGuide.label)}</strong> (<code class="mono">${esc(activeGuide.cliLabel)}</code>) — ${esc(activeGuide.tagline)}
       </div>

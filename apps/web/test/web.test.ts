@@ -333,6 +333,38 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(gHtml).toContain("@andrey");
     expect(gHtml).toContain("pgroast_pub_");
 
+    // 2b. Smart cross-provider contributor deduplication (verified email hash -> unified @NikolayS; unverified name alone NEVER auto-merges)
+    const nikEmailHash = "a".repeat(64);
+    const nikGh = await oauthApp.db.upsertContributor({
+      provider: "github",
+      providerUserId: "gh-nik-1",
+      handle: "NikolayS",
+      name: "Nikolay Samokhvalov",
+      emailHash: nikEmailHash,
+    });
+    const nikGhTok = await oauthApp.db.mintPublishToken(nikGh.id, "test-gh");
+    const nikGo = await oauthApp.db.upsertContributor({
+      provider: "google",
+      providerUserId: "go-nik-1",
+      handle: "nik",
+      name: "Nikolay Samokhvalov",
+      emailHash: nikEmailHash,
+    });
+    expect(nikGo.handle).toBe("NikolayS");
+    const nikGoTok = await oauthApp.db.mintPublishToken(nikGo.id, "test-go");
+    const verifiedGo = await oauthApp.db.verifyPublishToken(nikGoTok.token);
+    expect(verifiedGo?.handle).toBe("NikolayS");
+    expect(nikGhTok.token.startsWith("pgroast_pub_")).toBe(true);
+
+    // Spoofed display name without matching verified email MUST stay isolated
+    const spoofGo = await oauthApp.db.upsertContributor({
+      provider: "google",
+      providerUserId: "go-spoof-1",
+      handle: "spoof-nik",
+      name: "Nikolay Samokhvalov",
+    });
+    expect(spoofGo.handle).toBe("spoof-nik");
+
     // 3. Admin invite token endpoint
     const badAdmin = await oauthApp.fetch(
       new Request("http://127.0.0.1:3433/api/v1/admin/tokens", {

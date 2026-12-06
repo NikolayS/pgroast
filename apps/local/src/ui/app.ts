@@ -163,6 +163,7 @@ interface AppState {
   contributeData: {
     configPath: string;
     config: {
+      enabled?: boolean;
       hubUrl: string;
       autoPublish: boolean;
       strategy: string;
@@ -170,7 +171,7 @@ interface AppState {
       roastFlavour: string;
       topics: string[];
       backends: Record<
-        "claude" | "codex" | "agy",
+        "claude" | "codex" | "agy" | "opencode" | "cursor",
         { enabled: boolean; resetDayUtc: string; resetHourUtc: number; windowHoursBeforeReset: number; maxPatchesPerWindow: number }
       >;
     };
@@ -4103,13 +4104,42 @@ function renderSettingsView(): string {
         <div class="card">
           <div class="card-header">
             <h3>Weekly Quota Auto-Contribute</h3>
-            <span class="pill ${cfg?.autoPublish ? "pill-ok" : "pill-neutral"}">
-              ${cfg?.autoPublish ? "Auto-publish ON" : "Local-only (opt-in)"}
-            </span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <span class="pill ${cfg?.enabled ? "pill-ok" : "pill-neutral"}">
+                ${cfg?.enabled ? "Feature ON" : "OFF (default)"}
+              </span>
+              ${
+                cfg?.enabled
+                  ? `<span class="pill ${cfg?.autoPublish ? "pill-ok" : "pill-neutral"}">${cfg?.autoPublish ? "Auto-publish ON" : "Auto-publish OFF (local-only)"}</span>`
+                  : ""
+              }
+            </div>
           </div>
           <p class="muted" style="margin-top:0;font-size:12px;">
-            Automatically spend leftover weekly OAuth quota (<code>claude</code>, <code>codex</code>, <code>agy</code>) right before your weekly reset to pre-review open CommitFest patches. Stops cleanly on usage limits and never posts to <code>-hackers</code>.
+            Optional background helper: spend leftover weekly OAuth quota (<code>claude</code>, <code>codex</code>, <code>agy</code>, <code>opencode</code>, <code>cursor</code>) right before your weekly reset to pre-review open CommitFest patches. <strong>Off by default</strong>; stops cleanly on usage limits and never posts to <code>-hackers</code>.
           </p>
+          ${
+            cfg
+              ? `
+            <div class="ob-card" style="margin-bottom:10px;display:flex;flex-direction:column;gap:8px;">
+              <label class="inline-row" style="cursor:pointer;justify-content:space-between;font-size:12.5px;">
+                <span class="inline-row" style="gap:8px;">
+                  <input type="checkbox" id="contrib-master-enabled" ${cfg.enabled ? "checked" : ""} />
+                  <strong>Enable Weekly Quota Auto-Contribute</strong>
+                </span>
+                <span class="dim" style="font-size:11px;">${cfg.enabled ? "Active — runs on schedule / cron" : "Turned off completely"}</span>
+              </label>
+              <label class="inline-row" style="cursor:pointer;justify-content:space-between;font-size:12.5px;${cfg.enabled ? "" : "opacity:.55;"}">
+                <span class="inline-row" style="gap:8px;">
+                  <input type="checkbox" id="contrib-autopublish" ${cfg.autoPublish ? "checked" : ""} ${cfg.enabled ? "" : "disabled"} />
+                  <span><strong>Auto-publish</strong> sanitized roasts to <code>pgroast.dev</code></span>
+                </span>
+                <span class="dim" style="font-size:11px;">${cfg.autoPublish ? "Publishes automatically (gate enforced)" : "Off by default — saves locally only"}</span>
+              </label>
+            </div>
+          `
+              : ""
+          }
           ${
             cov
               ? `
@@ -4126,7 +4156,7 @@ function renderSettingsView(): string {
               : ""
           }
           ${
-            cfg
+            cfg && cfg.enabled
               ? `
             <div class="form-grid">
               <div class="form-field">
@@ -4159,9 +4189,9 @@ function renderSettingsView(): string {
               </div>
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
-              ${(["claude", "codex", "agy"] as const)
+              ${(["claude", "codex", "agy", "opencode", "cursor"] as const)
                 .map((b) => {
-                  const sc = cfg.backends[b];
+                  const sc = cfg.backends[b] || { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 };
                   const w = cd?.windows?.[b];
                   return `
                 <div class="ob-card" style="margin-bottom:0;padding:8px 10px;">
@@ -4190,10 +4220,6 @@ function renderSettingsView(): string {
                 })
                 .join("")}
             </div>
-            <label class="inline-row" style="cursor:pointer;margin-bottom:10px;font-size:12px;">
-              <input type="checkbox" id="contrib-autopublish" ${cfg.autoPublish ? "checked" : ""} />
-              <span>Auto-publish sanitized roasts to Public App (requires Publish-Only Token above; Public-Confidentiality Hard Gate always enforced)</span>
-            </label>
             <div class="inline-row" style="flex-wrap:wrap;gap:6px;">
               <button type="button" class="btn btn-primary btn-sm" id="contrib-save-btn">Save Schedule</button>
               <button type="button" class="btn btn-secondary btn-sm" id="contrib-preview-btn">Preview Next Patch</button>
@@ -6004,9 +6030,29 @@ function bindViewEvents(): void {
   });
 
   // Weekly Quota Auto-Contribute events
+  document.getElementById("contrib-master-enabled")?.addEventListener("change", async (ev) => {
+    const enabled = Boolean((ev.currentTarget as HTMLInputElement).checked);
+    try {
+      await api("/api/contribute/config", { method: "PUT", body: JSON.stringify({ enabled }) });
+      toast(enabled ? "Weekly Quota Auto-Contribute enabled" : "Weekly Quota Auto-Contribute turned OFF", "info");
+      await loadSettingsAndDoctor();
+    } catch (err) {
+      toastError(err, "Failed to update Auto-Contribute state");
+    }
+  });
+  document.getElementById("contrib-autopublish")?.addEventListener("change", async (ev) => {
+    const autoPublish = Boolean((ev.currentTarget as HTMLInputElement).checked);
+    try {
+      await api("/api/contribute/config", { method: "PUT", body: JSON.stringify({ autoPublish }) });
+      toast(autoPublish ? "Auto-publish enabled (confidentiality gate enforced)" : "Auto-publish turned OFF (local-only)", "info");
+      await loadSettingsAndDoctor();
+    } catch (err) {
+      toastError(err, "Failed to update auto-publish setting");
+    }
+  });
   document.getElementById("contrib-save-btn")?.addEventListener("click", async () => {
     try {
-      const readBackend = (b: "claude" | "codex" | "agy") => ({
+      const readBackend = (b: "claude" | "codex" | "agy" | "opencode" | "cursor") => ({
         enabled: Boolean((document.getElementById(`contrib-en-${b}`) as HTMLInputElement | null)?.checked),
         resetDayUtc: (document.getElementById(`contrib-day-${b}`) as HTMLSelectElement | null)?.value || "Mon",
         resetHourUtc: Number((document.getElementById(`contrib-hour-${b}`) as HTMLInputElement | null)?.value || 0),
@@ -6015,6 +6061,7 @@ function bindViewEvents(): void {
       });
       const topicsRaw = (document.getElementById("contrib-topics") as HTMLInputElement | null)?.value || "";
       const payload = {
+        enabled: Boolean((document.getElementById("contrib-master-enabled") as HTMLInputElement | null)?.checked),
         hubUrl: state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev",
         strategy: (document.getElementById("contrib-strategy") as HTMLSelectElement | null)?.value || "unroasted-first",
         roastLevel: (document.getElementById("contrib-level") as HTMLSelectElement | null)?.value || "medium",
@@ -6025,6 +6072,8 @@ function bindViewEvents(): void {
           claude: readBackend("claude"),
           codex: readBackend("codex"),
           agy: readBackend("agy"),
+          opencode: readBackend("opencode"),
+          cursor: readBackend("cursor"),
         },
       };
       await api("/api/contribute/config", { method: "PUT", body: JSON.stringify(payload) });

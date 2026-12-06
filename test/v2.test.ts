@@ -1078,6 +1078,9 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     expect(winOutside.hoursUntilReset).toBe(108);
 
     const cfg = defaultContributeConfig("https://pgroast.postgres.ai");
+    expect(cfg.enabled).toBe(false);
+    expect(cfg.autoPublish).toBe(false);
+    cfg.enabled = true;
     cfg.outDir = mkdtempSync(join(tmpdir(), "pgroast-contrib-"));
     cfg.autoPublish = true;
     cfg.backends.claude = { enabled: true, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 2 };

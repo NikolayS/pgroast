@@ -3,6 +3,7 @@ import {
   AGENT_GUIDES,
   buildAgentManualCommands,
   buildAgentSetupPrompt,
+  renderAgentPickerHtml,
   type AgentGuideId,
 } from "./backoffice-prompt.ts";
 import type { CommitfestProgressPayload } from "../db.ts";
@@ -3453,12 +3454,7 @@ function renderConnectTab(): string {
           <button type="button" class="btn btn-secondary btn-sm" id="connect-copy-cmd-btn">Copy start cmd</button>
         </div>
       </div>
-      <div class="seg-bar" role="tablist" aria-label="Choose AI coding agent" style="margin-bottom:8px;">
-        ${AGENT_GUIDES.map(
-          (g) =>
-            `<button type="button" role="tab" aria-selected="${g.id === activeGuide.id ? "true" : "false"}" class="seg-btn${g.id === activeGuide.id ? " active" : ""}" data-agent-guide="${g.id}">${esc(g.label)}</button>`,
-        ).join("")}
-      </div>
+      ${renderAgentPickerHtml(activeGuide.id)}
       <div class="dim" style="font-size:12px;margin-bottom:8px;">
         <strong>${esc(activeGuide.label)}</strong> (<code class="mono">${esc(activeGuide.cliLabel)}</code>) — ${esc(activeGuide.tagline)}
       </div>

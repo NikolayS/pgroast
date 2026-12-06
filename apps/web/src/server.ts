@@ -1931,7 +1931,7 @@ export async function createWebHandler(opts?: {
         const cli = parseCliCallbackParams(url);
         const { state, cookie } = issueOAuthState("github", cli);
         const redirectUri = `${cfg.publicOrigin}/auth/github/callback`;
-        const ghUrl = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(cfg.githubClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=read:user&state=${encodeURIComponent(state)}`;
+        const ghUrl = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(cfg.githubClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent("read:user user:email")}&state=${encodeURIComponent(state)}`;
         return new Response(null, {
           status: 302,
           headers: {
@@ -2012,7 +2012,7 @@ export async function createWebHandler(opts?: {
           },
           signal: AbortSignal.timeout(10_000),
         });
-        const userJson = (await userRes.json().catch(() => ({}))) as { id?: number | string; login?: string; name?: string; avatar_url?: string };
+        const userJson = (await userRes.json().catch(() => ({}))) as { id?: number | string; login?: string; name?: string; avatar_url?: string; email?: string };
         if (!userRes.ok || !userJson.login) {
           return oauthHtmlResponse(
             renderOAuthResultHtml({
@@ -2024,12 +2024,33 @@ export async function createWebHandler(opts?: {
             502,
           );
         }
+        let ghEmailHash = "";
+        try {
+          const emailsRes = await oauthFetch("https://api.github.com/user/emails", {
+            headers: {
+              Accept: "application/vnd.github+json",
+              Authorization: `Bearer ${tokenJson.access_token}`,
+              "User-Agent": "pgroast-web",
+            },
+            signal: AbortSignal.timeout(5_000),
+          });
+          if (emailsRes.ok) {
+            const emails = (await emailsRes.json().catch(() => [])) as Array<{ email?: string; verified?: boolean; primary?: boolean }>;
+            const best = emails.find((e) => e.verified && e.primary && e.email) || emails.find((e) => e.verified && e.email);
+            if (best?.email) {
+              ghEmailHash = createHash("sha256").update(best.email.trim().toLowerCase(), "utf8").digest("hex");
+            }
+          }
+        } catch {
+          // non-fatal; proceed without email hash
+        }
         const contributor = await db.upsertContributor({
           provider: "github",
           providerUserId: userJson.id != null ? String(userJson.id) : undefined,
           handle: userJson.login,
           name: userJson.name || userJson.login,
           avatarUrl: userJson.avatar_url || "",
+          emailHash: ghEmailHash,
         });
         const minted = await db.mintPublishToken(contributor.id, "github-oauth");
         if (stateCheck.cliPort && stateCheck.cliState) {
@@ -2170,12 +2191,17 @@ export async function createWebHandler(opts?: {
           );
         }
         const derivedHandle = (userJson.email ? userJson.email.split("@")[0] : `google-${googleSub.slice(-8)}`).trim();
+        const emailHash =
+          userJson.email && userJson.email_verified === true
+            ? createHash("sha256").update(userJson.email.trim().toLowerCase(), "utf8").digest("hex")
+            : "";
         const contributor = await db.upsertContributor({
           provider: "google",
           providerUserId: googleSub,
           handle: derivedHandle,
           name: userJson.name || derivedHandle,
           avatarUrl: userJson.picture || "",
+          emailHash,
         });
         const minted = await db.mintPublishToken(contributor.id, "google-oauth");
         if (stateCheck.cliPort && stateCheck.cliState) {
@@ -2201,6 +2227,26 @@ export async function createWebHandler(opts?: {
           200,
           { handle: contributor.handle, name: contributor.name, provider: "google" },
         );
+      }
+
+      // Admin-authenticated manual contributor merge (links alias handle onto canonical handle)
+      if (method === "POST" && path === "/api/v1/admin/contributors/merge") {
+        const rl = enforceRateLimit(`admin:${getClientIp(req)}`);
+        if (rl) return rl;
+        if (!cfg.adminSecret) {
+          return errJson("PGROAST_WEB_ADMIN_SECRET is not configured on this server.", 501);
+        }
+        if (!verifyBearerSecret(req, cfg.adminSecret)) {
+          return errJson("Invalid admin bearer secret.", 401);
+        }
+        const body = await readJson<{ sourceHandle?: string; targetHandle?: string }>(req, 8 * 1024);
+        const src = String(body.sourceHandle || "").trim();
+        const dst = String(body.targetHandle || "").trim();
+        if (!src || !dst) return errJson("sourceHandle and targetHandle are required", 400);
+        const merged = await db.mergeContributorsByHandle(src, dst);
+        if (!merged.ok) return errJson(merged.error || "Could not merge contributors", 400);
+        responseCache.clear();
+        return json({ ok: true, mergedFrom: src, canonical: dst });
       }
 
       // Admin-authenticated team token minting (works even when OAuth apps are not set up yet)

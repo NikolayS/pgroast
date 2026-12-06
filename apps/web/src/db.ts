@@ -411,6 +411,8 @@ export class WebDatabase {
         UNIQUE (provider, handle)
       )`,
       `ALTER TABLE ${this.t("contributors")} ADD COLUMN IF NOT EXISTS provider_user_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE ${this.t("contributors")} ADD COLUMN IF NOT EXISTS canonical_id INTEGER REFERENCES ${this.t("contributors")}(id) ON DELETE SET NULL`,
+      `ALTER TABLE ${this.t("contributors")} ADD COLUMN IF NOT EXISTS email_hash TEXT NOT NULL DEFAULT ''`,
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_${this.schema}_contributors_provider_uid ON ${this.t("contributors")}(provider, provider_user_id) WHERE provider_user_id != ''`,
       `CREATE TABLE IF NOT EXISTS ${this.t("publish_tokens")} (
         id SERIAL PRIMARY KEY,
@@ -651,6 +653,99 @@ export class WebDatabase {
     for (const s of stmts) {
       await this.sql.unsafe(s);
     }
+    await this.reconcileContributorMerges();
+  }
+
+  /**
+   * Cryptographically safe cross-provider contributor deduplication:
+   * ONLY auto-links accounts that share an identical verified email SHA-256 hash
+   * (`email_hash != ''`). Never auto-merges on self-asserted display name or handle
+   * (prevents cross-provider account takeover / brief hijacking).
+   * Explicit non-matching aliases can be merged via `mergeContributorsByHandle`.
+   */
+  async reconcileContributorMerges(): Promise<{ merged: number }> {
+    const rows = (await this.sql.unsafe(
+      `SELECT c.id, c.provider, c.handle, c.name, c.avatar_url, c.email_hash, c.canonical_id,
+              COALESCE(op.cnt, 0)::int AS op_count
+       FROM ${this.t("contributors")} c
+       LEFT JOIN (
+         SELECT contributor_id, COUNT(*)::int AS cnt
+         FROM ${this.t("public_opinions")}
+         WHERE contributor_id IS NOT NULL
+         GROUP BY contributor_id
+       ) op ON op.contributor_id = c.id
+       WHERE c.email_hash != ''
+       ORDER BY COALESCE(op.cnt, 0) DESC,
+                CASE WHEN c.provider = 'github' THEN 0 ELSE 1 END ASC,
+                c.id ASC`,
+    )) as Array<{
+      id: number;
+      provider: string;
+      handle: string;
+      name: string;
+      avatar_url: string;
+      email_hash: string;
+      canonical_id: number | null;
+      op_count: number;
+    }>;
+
+    const byEmail = new Map<string, (typeof rows)[number]>();
+    let merged = 0;
+
+    for (const row of rows) {
+      if (row.canonical_id && row.canonical_id !== row.id) continue;
+      const emailKey = (row.email_hash || "").trim().toLowerCase();
+      if (!emailKey) continue;
+
+      const target = byEmail.get(emailKey);
+      if (target && target.id !== row.id) {
+        await this.linkContributorAlias(row.id, target.id);
+        merged += 1;
+        continue;
+      }
+      if (!byEmail.has(emailKey)) byEmail.set(emailKey, row);
+    }
+
+    return { merged };
+  }
+
+  private async linkContributorAlias(aliasId: number, canonicalId: number): Promise<void> {
+    if (aliasId === canonicalId) return;
+    const canonRows = (await this.sql.unsafe(
+      `SELECT id, handle, name, avatar_url FROM ${this.t("contributors")} WHERE id = $1`,
+      [canonicalId],
+    )) as Array<{ id: number; handle: string; name: string; avatar_url: string }>;
+    const canon = canonRows[0];
+    if (!canon) return;
+    await this.sql.unsafe(
+      `UPDATE ${this.t("contributors")} SET canonical_id = $1 WHERE id = $2 OR canonical_id = $2`,
+      [canonicalId, aliasId],
+    );
+    await this.sql.unsafe(
+      `UPDATE ${this.t("public_opinions")}
+       SET contributor_id = $1,
+           contributor_handle = $2,
+           contributor_name = CASE WHEN $3 != '' THEN $3 ELSE contributor_name END,
+           contributor_avatar = CASE WHEN $4 != '' THEN $4 ELSE contributor_avatar END
+       WHERE contributor_id = $5`,
+      [canon.id, canon.handle, canon.name, canon.avatar_url || "", aliasId],
+    );
+  }
+
+  async mergeContributorsByHandle(sourceHandle: string, targetHandle: string): Promise<{ ok: boolean; error?: string }> {
+    const src = (await this.sql.unsafe(
+      `SELECT id FROM ${this.t("contributors")} WHERE LOWER(handle) = LOWER($1) ORDER BY id ASC LIMIT 1`,
+      [sourceHandle.trim().replace(/^@/, "")],
+    )) as Array<{ id: number }>;
+    const dst = (await this.sql.unsafe(
+      `SELECT id, canonical_id FROM ${this.t("contributors")} WHERE LOWER(handle) = LOWER($1) ORDER BY id ASC LIMIT 1`,
+      [targetHandle.trim().replace(/^@/, "")],
+    )) as Array<{ id: number; canonical_id: number | null }>;
+    if (!src[0] || !dst[0]) return { ok: false, error: "Source or target contributor handle not found." };
+    const canonicalId = dst[0].canonical_id || dst[0].id;
+    if (src[0].id === canonicalId) return { ok: false, error: "Source and target are already the same contributor." };
+    await this.linkContributorAlias(src[0].id, canonicalId);
+    return { ok: true };
   }
 
   async upsertContributor(input: {
@@ -659,13 +754,16 @@ export class WebDatabase {
     handle: string;
     name: string;
     avatarUrl?: string;
+    emailHash?: string;
   }): Promise<ContributorRecord> {
     const now = new Date().toISOString();
     const cleanHandle = input.handle.trim();
     const cleanName = input.name.trim() || cleanHandle;
     const cleanAvatar = safeHttpUrl(input.avatarUrl || "");
     const cleanUid = (input.providerUserId || "").trim();
+    const cleanEmailHash = (input.emailHash || "").trim().toLowerCase();
 
+    let savedRow: ContributorRecord;
     if (cleanUid) {
       const existingByUid = (await this.sql.unsafe(
         `SELECT * FROM ${this.t("contributors")} WHERE provider = $1 AND provider_user_id = $2`,
@@ -675,57 +773,84 @@ export class WebDatabase {
         const updated = (await this.sql.unsafe(
           `UPDATE ${this.t("contributors")}
            SET name = $1,
-               avatar_url = CASE WHEN $2 != '' THEN $2 ELSE avatar_url END
-           WHERE id = $3
+               avatar_url = CASE WHEN $2 != '' THEN $2 ELSE avatar_url END,
+               email_hash = CASE WHEN $3 != '' THEN $3 ELSE email_hash END
+           WHERE id = $4
            RETURNING *`,
-          [cleanName, cleanAvatar, existingByUid[0].id],
+          [cleanName, cleanAvatar, cleanEmailHash, existingByUid[0].id],
         )) as ContributorRecord[];
-        return updated[0]!;
-      }
-
-      // Check if handle is already taken by another identity under the same provider
-      let finalHandle = cleanHandle;
-      const handleOwner = (await this.sql.unsafe(
-        `SELECT id, provider_user_id FROM ${this.t("contributors")} WHERE provider = $1 AND handle = $2`,
-        [input.provider, cleanHandle],
-      )) as Array<{ id: number; provider_user_id: string }>;
-      if (handleOwner[0]) {
-        if (input.provider === "github" && !handleOwner[0].provider_user_id) {
-          // Bind legacy GitHub row (unique login) to its immutable numeric ID
-          const bound = (await this.sql.unsafe(
-            `UPDATE ${this.t("contributors")}
-             SET provider_user_id = $1,
-                 name = $2,
-                 avatar_url = CASE WHEN $3 != '' THEN $3 ELSE avatar_url END
-             WHERE id = $4
+        savedRow = updated[0]!;
+      } else {
+        // Check if handle is already taken by another identity under the same provider
+        let finalHandle = cleanHandle;
+        const handleOwner = (await this.sql.unsafe(
+          `SELECT id, provider_user_id FROM ${this.t("contributors")} WHERE provider = $1 AND handle = $2`,
+          [input.provider, cleanHandle],
+        )) as Array<{ id: number; provider_user_id: string }>;
+        if (handleOwner[0]) {
+          if (input.provider === "github" && !handleOwner[0].provider_user_id) {
+            // Bind legacy GitHub row (unique login) to its immutable numeric ID
+            const bound = (await this.sql.unsafe(
+              `UPDATE ${this.t("contributors")}
+               SET provider_user_id = $1,
+                   name = $2,
+                   avatar_url = CASE WHEN $3 != '' THEN $3 ELSE avatar_url END,
+                   email_hash = CASE WHEN $4 != '' THEN $4 ELSE email_hash END
+               WHERE id = $5
+               RETURNING *`,
+              [cleanUid, cleanName, cleanAvatar, cleanEmailHash, handleOwner[0].id],
+            )) as ContributorRecord[];
+            savedRow = bound[0]!;
+          } else {
+            const suffix = createHash("sha256").update(cleanUid, "utf8").digest("hex").slice(0, 6);
+            finalHandle = `${cleanHandle}-${suffix}`;
+            const inserted = (await this.sql.unsafe(
+              `INSERT INTO ${this.t("contributors")} (provider, provider_user_id, handle, name, avatar_url, email_hash, created_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
+               RETURNING *`,
+              [input.provider, cleanUid, finalHandle, cleanName, cleanAvatar, cleanEmailHash, now],
+            )) as ContributorRecord[];
+            savedRow = inserted[0]!;
+          }
+        } else {
+          const inserted = (await this.sql.unsafe(
+            `INSERT INTO ${this.t("contributors")} (provider, provider_user_id, handle, name, avatar_url, email_hash, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              RETURNING *`,
-            [cleanUid, cleanName, cleanAvatar, handleOwner[0].id],
+            [input.provider, cleanUid, finalHandle, cleanName, cleanAvatar, cleanEmailHash, now],
           )) as ContributorRecord[];
-          return bound[0]!;
+          savedRow = inserted[0]!;
         }
-        const suffix = createHash("sha256").update(cleanUid, "utf8").digest("hex").slice(0, 6);
-        finalHandle = `${cleanHandle}-${suffix}`;
       }
-
-      const inserted = (await this.sql.unsafe(
-        `INSERT INTO ${this.t("contributors")} (provider, provider_user_id, handle, name, avatar_url, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
+    } else {
+      const rows = (await this.sql.unsafe(
+        `INSERT INTO ${this.t("contributors")} (provider, provider_user_id, handle, name, avatar_url, email_hash, created_at)
+         VALUES ($1, '', $2, $3, $4, $5, $6)
+         ON CONFLICT (provider, handle) DO UPDATE SET
+           name = EXCLUDED.name,
+           avatar_url = CASE WHEN EXCLUDED.avatar_url != '' THEN EXCLUDED.avatar_url ELSE ${this.t("contributors")}.avatar_url END,
+           email_hash = CASE WHEN EXCLUDED.email_hash != '' THEN EXCLUDED.email_hash ELSE ${this.t("contributors")}.email_hash END
          RETURNING *`,
-        [input.provider, cleanUid, finalHandle, cleanName, cleanAvatar, now],
+        [input.provider, cleanHandle, cleanName, cleanAvatar, cleanEmailHash, now],
       )) as ContributorRecord[];
-      return inserted[0]!;
+      savedRow = rows[0]!;
     }
 
-    const rows = (await this.sql.unsafe(
-      `INSERT INTO ${this.t("contributors")} (provider, provider_user_id, handle, name, avatar_url, created_at)
-       VALUES ($1, '', $2, $3, $4, $5)
-       ON CONFLICT (provider, handle) DO UPDATE SET
-         name = EXCLUDED.name,
-         avatar_url = CASE WHEN EXCLUDED.avatar_url != '' THEN EXCLUDED.avatar_url ELSE ${this.t("contributors")}.avatar_url END
-       RETURNING *`,
-      [input.provider, cleanHandle, cleanName, cleanAvatar, now],
+    await this.reconcileContributorMerges();
+    const resolved = (await this.sql.unsafe(
+      `SELECT COALESCE(canon.id, c.id) AS id,
+              c.provider AS provider,
+              COALESCE(canon.provider_user_id, c.provider_user_id) AS provider_user_id,
+              COALESCE(canon.handle, c.handle) AS handle,
+              COALESCE(NULLIF(canon.name, ''), c.name) AS name,
+              COALESCE(NULLIF(canon.avatar_url, ''), c.avatar_url) AS avatar_url,
+              COALESCE(canon.created_at, c.created_at) AS created_at
+       FROM ${this.t("contributors")} c
+       LEFT JOIN ${this.t("contributors")} canon ON canon.id = c.canonical_id
+       WHERE c.id = $1`,
+      [savedRow.id],
     )) as ContributorRecord[];
-    return rows[0]!;
+    return resolved[0] || savedRow;
   }
 
   /**
@@ -779,9 +904,17 @@ export class WebDatabase {
     if (!clean) return null;
     const h = hashToken(clean);
     const rows = (await this.sql.unsafe(
-      `SELECT c.*, t.id AS token_id
+      `SELECT COALESCE(canon.id, c.id) AS id,
+              c.provider AS provider,
+              COALESCE(canon.provider_user_id, c.provider_user_id) AS provider_user_id,
+              COALESCE(canon.handle, c.handle) AS handle,
+              COALESCE(NULLIF(canon.name, ''), c.name) AS name,
+              COALESCE(NULLIF(canon.avatar_url, ''), c.avatar_url) AS avatar_url,
+              COALESCE(canon.created_at, c.created_at) AS created_at,
+              t.id AS token_id
        FROM ${this.t("publish_tokens")} t
        JOIN ${this.t("contributors")} c ON c.id = t.contributor_id
+       LEFT JOIN ${this.t("contributors")} canon ON canon.id = c.canonical_id
        WHERE t.token_hash = $1 AND t.revoked_at IS NULL`,
       [h],
     )) as Array<ContributorRecord & { token_id: number }>;
@@ -1468,11 +1601,15 @@ export class WebDatabase {
          ORDER BY count DESC`,
       ) as Promise<Array<{ backend: string; count: number }>>,
       this.sql.unsafe(
-        `SELECT contributor_handle AS handle, MAX(contributor_name) AS name, COUNT(*)::int AS count,
-                ARRAY_AGG(DISTINCT LOWER(backend)) AS backends
-         FROM ${this.t("public_opinions")}
-         WHERE contributor_handle != ''
-         GROUP BY contributor_handle
+        `SELECT COALESCE(canon.handle, c.handle, o.contributor_handle) AS handle,
+                MAX(COALESCE(NULLIF(canon.name, ''), NULLIF(c.name, ''), o.contributor_name)) AS name,
+                COUNT(*)::int AS count,
+                ARRAY_AGG(DISTINCT LOWER(o.backend)) AS backends
+         FROM ${this.t("public_opinions")} o
+         LEFT JOIN ${this.t("contributors")} c ON c.id = o.contributor_id
+         LEFT JOIN ${this.t("contributors")} canon ON canon.id = c.canonical_id
+         WHERE o.contributor_handle != ''
+         GROUP BY COALESCE(canon.handle, c.handle, o.contributor_handle)
          ORDER BY count DESC
          LIMIT 12`,
       ) as Promise<Array<{ handle: string; name: string; count: number; backends: string[] }>>,
