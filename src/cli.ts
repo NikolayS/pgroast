@@ -530,7 +530,9 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
   mkdirSync(outDir, { recursive: true });
   const transcriptDir = join(outDir, "llm");
   const backend = args.dryRun ? new DryRunBackend({ transcriptDir }) : createBackend(backendName, { transcriptDir, log });
-  if (!args.dryRun) log(`backend: ${backendName} CLI (subscription login, no tools)`);
+  if (!args.dryRun) {
+    log(`backend: ${backendName} CLI (roaster: ${models.roaster}, critic: ${models.critic}, subscription login, no tools)`);
+  }
 
   const focusParts: string[] = [];
   if (args.focusFile) {
@@ -586,13 +588,22 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
 
   if (args.publish && !args.dryRun && publishAuth) {
     const { publishRoastOpinion } = await import("./publish.ts");
-    const pub = await publishRoastOpinion({
-      roast,
-      summaryTxt: summaryText,
-      hubUrl: publishAuth.hubUrl,
-      token: publishAuth.token,
-    });
-    log(`${st.bold(st.green("published:"))} ${pub.patchUrl}`);
+    try {
+      const pub = await publishRoastOpinion({
+        roast,
+        summaryTxt: summaryText,
+        hubUrl: publishAuth.hubUrl,
+        token: publishAuth.token,
+      });
+      log(`${st.bold(st.green("published:"))} ${pub.patchUrl}`);
+    } catch (pubErr) {
+      warn(`publish failed: ${(pubErr as Error).message}`);
+      warn(`Your roast is saved locally at ${join(outDir, "roast.json")} — publish later WITHOUT re-running AI:`);
+      warn(`  npx pgroast publish "${outDir}" --hub ${publishAuth.hubUrl}`);
+      return 1;
+    }
+  } else if (!args.dryRun) {
+    log(`publish later (zero extra AI tokens): npx pgroast publish "${outDir}"`);
   }
   return 0;
 }

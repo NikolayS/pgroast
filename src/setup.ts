@@ -98,7 +98,9 @@ export function loadUserConfig(env: Record<string, string | undefined> = process
     if (!raw || typeof raw !== "object") return null;
     const mode = raw.postgresMode;
     if (mode !== "zero-db" && mode !== "local" && mode !== "container" && mode !== "custom") return null;
-    return {
+    const rawHub = typeof raw.hubUrl === "string" ? raw.hubUrl.trim() : "";
+    const migratedHub = rawHub && /pgroast\.postgres\.ai/i.test(rawHub) ? DEFAULT_HUB_URL : rawHub;
+    const cfg: PgroastUserConfig = {
       version: 1,
       updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
       postgresMode: mode,
@@ -110,8 +112,16 @@ export function loadUserConfig(env: Record<string, string | undefined> = process
       ...(typeof raw.containerName === "string" && raw.containerName.trim() ? { containerName: raw.containerName.trim() } : {}),
       ...(typeof raw.backend === "string" && raw.backend.trim() ? { backend: raw.backend.trim() as BackendName } : {}),
       ...(typeof raw.pgRepo === "string" && raw.pgRepo.trim() ? { pgRepo: raw.pgRepo.trim() } : {}),
-      ...(typeof raw.hubUrl === "string" && raw.hubUrl.trim() ? { hubUrl: raw.hubUrl.trim() } : {}),
+      ...(migratedHub ? { hubUrl: migratedHub } : {}),
     };
+    if (rawHub && migratedHub !== rawHub) {
+      try {
+        saveUserConfig({ ...cfg, updatedAt: new Date().toISOString() }, env);
+      } catch {
+        // ignore read-only config dir
+      }
+    }
+    return cfg;
   } catch {
     return null;
   }

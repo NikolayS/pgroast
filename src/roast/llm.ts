@@ -822,7 +822,13 @@ export function parseCursorJson(stdout: string): RawReply {
   const text = typeof ev.result === "string" ? ev.result : typeof ev.response === "string" ? ev.response : "";
   if (!text.trim()) throw new Error("empty result in the cursor agent output");
   const durationMs = typeof ev.duration_ms === "number" ? Math.round(ev.duration_ms) : 0;
-  const model = typeof ev.model === "string" && ev.model.trim() ? ev.model.trim() : CURSOR_DEFAULT;
+  const usageObj = ev.usage && typeof ev.usage === "object" ? (ev.usage as Record<string, unknown>) : null;
+  const rawModel =
+    (typeof ev.model === "string" && ev.model.trim()) ||
+    (typeof ev.model_id === "string" && ev.model_id.trim()) ||
+    (typeof usageObj?.model === "string" && usageObj.model.trim()) ||
+    "";
+  const model = rawModel || CURSOR_DEFAULT;
   return { text, costUsd: null, model, durationMs, usage: ev.usage ?? null };
 }
 

@@ -1789,6 +1789,23 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     expect(idePrompt).toContain('"schema_version": 2');
     expect(idePrompt).toContain("npx pgroast publish ./out/cf-7800 --hub https://pgroast.dev");
 
+    // loadUserConfig auto-migrates retired pgroast.postgres.ai in ~/.pgroast/config.json to https://pgroast.dev
+    const { loadUserConfig } = await import("../src/setup.ts");
+    const cfgDir = mkdtempSync(join(tmpdir(), "pgroast-cfg-"));
+    try {
+      const cfgPath = join(cfgDir, "config.json");
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({ version: 1, updatedAt: "2026-11-28T00:00:00Z", postgresMode: "zero-db", hubUrl: "https://pgroast.postgres.ai" }),
+      );
+      const loaded = loadUserConfig({ PGROAST_CONFIG_PATH: cfgPath });
+      expect(loaded?.hubUrl).toBe("https://pgroast.dev");
+      const rewritten = JSON.parse(readFileSync(cfgPath, "utf8")) as { hubUrl?: string };
+      expect(rewritten.hubUrl).toBe("https://pgroast.dev");
+    } finally {
+      rmSync(cfgDir, { recursive: true, force: true });
+    }
+
     // Args use read-only ask mode + JSON output + workspace isolation
     const defArgs = cursorArgs(CURSOR_DEFAULT, "/tmp/empty", "hello");
     expect(defArgs).toContain("--mode");
