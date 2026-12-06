@@ -211,6 +211,24 @@ interface AppState {
     settings: boolean;
   };
   loadingMessage: string;
+  updateInfo: {
+    currentVersion: string;
+    latestVersion: string;
+    updateAvailable: boolean;
+    releaseUrl: string;
+    releaseName: string;
+    source: string;
+    canAutoUpdate: boolean;
+    dirtyReason: string;
+    gitBranch: string;
+    gitSha: string;
+    checkedAt: string;
+    error?: string;
+  } | null;
+  updateChecking: boolean;
+  updateApplying: boolean;
+  updateStatusText: string;
+  updateError: string;
 }
 
 const state: AppState = {
@@ -316,6 +334,11 @@ const state: AppState = {
     settings: false,
   },
   loadingMessage: "Loading…",
+  updateInfo: null,
+  updateChecking: false,
+  updateApplying: false,
+  updateStatusText: "",
+  updateError: "",
 };
 
 const jobStreams = new Map<string, EventSource>();
@@ -929,6 +952,158 @@ async function loadHealth(): Promise<void> {
       : data.cfAuth.hasSessionCookie
         ? `CF: ${data.cfAuth.username || "cookie set"}`
         : "CF: read-only API";
+  }
+}
+
+const DISMISSED_UPDATE_KEY = "pgroast-dismissed-update-version";
+
+function renderUpdateBanner(): void {
+  const el = document.getElementById("update-banner");
+  if (!el) return;
+  const info = state.updateInfo;
+  if (!info || !info.updateAvailable) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  const dismissedVer = localStorage.getItem(DISMISSED_UPDATE_KEY) || "";
+  if (dismissedVer === info.latestVersion && !state.updateApplying && !state.updateError) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  const curTag = `v${info.currentVersion}`;
+  const newTag = `v${info.latestVersion}`;
+  el.innerHTML = `
+    <div class="update-banner-left">
+      <span class="pill pill-info">Update available</span>
+      <span>
+        <strong>PgRoast Backoffice ${esc(newTag)}</strong> is out
+        <span class="muted">(running ${esc(curTag)}${info.gitSha ? ` · ${esc(info.gitSha)}` : ""})</span>
+      </span>
+      ${info.releaseUrl ? `<a class="muted" href="${esc(info.releaseUrl)}" target="_blank" rel="noopener" style="text-decoration:underline;">Release notes ↗</a>` : ""}
+      ${state.updateStatusText ? `<span class="muted"><span class="update-inline-spinner"></span>${esc(state.updateStatusText)}</span>` : ""}
+      ${state.updateError ? `<span style="color:var(--danger, #e5534b);">${esc(state.updateError)}</span>` : ""}
+      ${!info.canAutoUpdate && info.dirtyReason && !state.updateApplying ? `<span class="muted" title="${esc(info.dirtyReason)}">(${esc(info.dirtyReason)})</span>` : ""}
+    </div>
+    <div class="update-banner-actions">
+      ${
+        info.canAutoUpdate
+          ? `<button type="button" class="btn btn-primary btn-sm" id="banner-apply-update-btn" ${state.updateApplying ? "disabled" : ""}>${
+              state.updateApplying ? `<span class="update-inline-spinner"></span>Updating…` : `Update &amp; Restart`
+            }</button>`
+          : `<button type="button" class="btn btn-secondary btn-sm" id="banner-copy-update-cmd-btn">Copy git pull cmd</button>`
+      }
+      ${
+        !state.updateApplying
+          ? `<button type="button" class="btn btn-ghost btn-sm icon-btn" id="banner-dismiss-update-btn" title="Dismiss until next release">✕</button>`
+          : ""
+      }
+    </div>
+  `;
+  document.getElementById("banner-apply-update-btn")?.addEventListener("click", () => void triggerOneClickUpdate());
+  document.getElementById("banner-copy-update-cmd-btn")?.addEventListener("click", () => {
+    void navigator.clipboard
+      ?.writeText("git pull --ff-only && bun install && bun run build:cli")
+      .then(() => toast("Copied update command to clipboard", "ok"));
+  });
+  document.getElementById("banner-dismiss-update-btn")?.addEventListener("click", () => {
+    localStorage.setItem(DISMISSED_UPDATE_KEY, info.latestVersion);
+    renderUpdateBanner();
+  });
+}
+
+async function checkForUpdates(force = false): Promise<void> {
+  if (state.updateChecking) return;
+  state.updateChecking = true;
+  if (force && state.view === "settings") render();
+  try {
+    const info = await api<NonNullable<AppState["updateInfo"]>>(`/api/update-check${force ? "?force=1" : ""}`);
+    state.updateInfo = info;
+    if (force && info.updateAvailable) {
+      localStorage.removeItem(DISMISSED_UPDATE_KEY);
+    }
+    renderUpdateBanner();
+    if (force) {
+      if (info.updateAvailable) {
+        toast(`Update available: v${info.currentVersion} → v${info.latestVersion}`, "info");
+      } else if (info.error) {
+        toast(`Could not check for updates: ${info.error}`, "warn");
+      } else {
+        toast(`PgRoast Backoffice is up to date (v${info.currentVersion})`, "ok");
+      }
+    }
+  } catch (err) {
+    if (force) toastError(err, "Update check failed");
+  } finally {
+    state.updateChecking = false;
+    if (state.view === "settings") render();
+  }
+}
+
+async function waitForRestartAndReload(targetVersion: string): Promise<void> {
+  const deadline = Date.now() + 35_000;
+  let sawDown = false;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 750));
+    try {
+      const headers: Record<string, string> = LOCAL_SESSION_TOKEN ? { Authorization: `Bearer ${LOCAL_SESSION_TOKEN}` } : {};
+      const res = await fetch("/api/health", { headers, cache: "no-store" });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; version?: string };
+        if (data.ok && (sawDown || (targetVersion && data.version === targetVersion))) {
+          toast(`Updated to PgRoast Backoffice v${data.version || targetVersion}. Reloading…`, "ok");
+          setTimeout(() => window.location.reload(), 350);
+          return;
+        }
+      } else {
+        sawDown = true;
+      }
+    } catch {
+      sawDown = true;
+    }
+  }
+  state.updateApplying = false;
+  state.updateStatusText = "";
+  state.updateError = "Restart took longer than expected — reload this page once Backoffice is back up.";
+  renderUpdateBanner();
+  if (state.view === "settings") render();
+}
+
+async function triggerOneClickUpdate(): Promise<void> {
+  if (state.updateApplying) return;
+  state.updateApplying = true;
+  state.updateError = "";
+  state.updateStatusText = "Pulling latest release and installing dependencies…";
+  renderUpdateBanner();
+  if (state.view === "settings") render();
+  try {
+    const res = await api<{
+      ok: boolean;
+      oldVersion: string;
+      newVersion: string;
+      gitSha: string;
+      restarting: boolean;
+      output: string;
+    }>("/api/update/apply", { method: "POST" });
+    if (res.restarting) {
+      state.updateStatusText = `Restarting Backoffice to v${res.newVersion}…`;
+      renderUpdateBanner();
+      if (state.view === "settings") render();
+      void waitForRestartAndReload(res.newVersion);
+    } else {
+      state.updateApplying = false;
+      state.updateStatusText = "";
+      toast(`Updated to v${res.newVersion} (${res.gitSha}). Restart Backoffice to activate.`, "ok");
+      void checkForUpdates(true);
+    }
+  } catch (err) {
+    state.updateApplying = false;
+    state.updateStatusText = "";
+    state.updateError = err instanceof Error ? err.message : String(err);
+    renderUpdateBanner();
+    if (state.view === "settings") render();
+    toastError(err, "Automatic update failed");
   }
 }
 
@@ -3563,7 +3738,41 @@ function renderSettingsView(): string {
   const auth = state.cfAuth;
   const ai = state.aiSummary;
   const skills = state.skillsSummary;
+  const upd = state.updateInfo;
   return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3>Backoffice Version &amp; Updates</h3>
+          <div class="muted" style="font-size:11.5px;margin-top:2px;">
+            ${
+              upd
+                ? upd.updateAvailable
+                  ? `<strong>Update available:</strong> <code class="mono">v${esc(upd.currentVersion)}</code> → <code class="mono">v${esc(upd.latestVersion)}</code> (${esc(upd.gitBranch || "main")} · <code class="mono">${esc(upd.gitSha || "")}</code>)`
+                  : `Up to date on <code class="mono">v${esc(upd.currentVersion)}</code>${upd.gitSha ? ` (<code class="mono">${esc(upd.gitSha)}</code>)` : ""}`
+                : "Automatic release check against pgroast.dev and GitHub Releases."
+            }
+          </div>
+          ${upd && upd.updateAvailable && !upd.canAutoUpdate && upd.dirtyReason ? `<div class="muted" style="font-size:11px;margin-top:4px;">${esc(upd.dirtyReason)}</div>` : ""}
+          ${state.updateStatusText ? `<div class="muted" style="font-size:11.5px;margin-top:4px;"><span class="update-inline-spinner"></span>${esc(state.updateStatusText)}</div>` : ""}
+          ${state.updateError ? `<div style="font-size:11.5px;margin-top:4px;color:var(--danger, #e5534b);">${esc(state.updateError)}</div>` : ""}
+        </div>
+        <div class="inline-row">
+          ${upd?.releaseUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(upd.releaseUrl)}" target="_blank" rel="noopener">Release notes ↗</a>` : ""}
+          <button class="btn btn-secondary btn-sm" id="settings-check-update-btn" ${state.updateChecking || state.updateApplying ? "disabled" : ""}>${
+            state.updateChecking ? `<span class="update-inline-spinner"></span>Checking…` : "Check for updates"
+          }</button>
+          ${
+            upd?.updateAvailable && upd.canAutoUpdate
+              ? `<button class="btn btn-primary btn-sm" id="settings-apply-update-btn" ${state.updateApplying ? "disabled" : ""}>${
+                  state.updateApplying ? `<span class="update-inline-spinner"></span>Updating…` : `Update to v${esc(upd.latestVersion)} &amp; Restart`
+                }</button>`
+              : ""
+          }
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-header">
         <div>
@@ -5707,6 +5916,8 @@ function bindViewEvents(): void {
     const line = `0 * * * * npx pgroast contribute --auto >> ~/.pgroast/contribute.log 2>&1`;
     void navigator.clipboard?.writeText(line).then(() => toast("Copied hourly cron line to clipboard", "ok"));
   });
+  document.getElementById("settings-check-update-btn")?.addEventListener("click", () => void checkForUpdates(true));
+  document.getElementById("settings-apply-update-btn")?.addEventListener("click", () => void triggerOneClickUpdate());
   document.getElementById("settings-open-onboarding-btn")?.addEventListener("click", () => void openOnboarding(1));
   document.getElementById("doctor-refresh-btn")?.addEventListener("click", () => void loadSettingsAndDoctor());
   document.getElementById("save-settings-btn")?.addEventListener("click", async () => {
@@ -6832,6 +7043,8 @@ async function boot(): Promise<void> {
   initGlobalControls();
   try {
     await Promise.all([loadHealth(), loadShortlist(), refreshJobsList(), loadWorkItems(), loadSavedSearches()]);
+    void checkForUpdates(false);
+    setInterval(() => void checkForUpdates(false), 30 * 60 * 1000);
     // First-run polish: if the local DB has 0 CommitFest entries, automatically sync CF #62 once (read-only)
     if ((state.stats?.TOTAL ?? 0) === 0 && !sessionStorage.getItem("pgroast-autosync-attempted")) {
       sessionStorage.setItem("pgroast-autosync-attempted", "1");

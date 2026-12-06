@@ -1,6 +1,7 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { APP_ROOT, ensureDataDirs, expandHome } from "./config.ts";
 import { AppDatabase } from "./db.ts";
 import { classifyBugText } from "./services/bugs.ts";
@@ -41,6 +42,7 @@ import { checkLocalhostSecurity, createLocalSecurityConfig, localSecurityHeaders
 import { getActiveSkills } from "./services/skills.ts";
 import { exportFrozenStaticSnapshot } from "./services/snapshot.ts";
 import { buildStatsReport } from "./services/stats.ts";
+import { applyBackofficeUpdate, checkForBackofficeUpdate } from "./services/updater.ts";
 import {
   buildShortlistAndTop50,
   renderShortlistDigestMarkdown,
@@ -105,6 +107,7 @@ export interface CreateServerOptions {
   autoImport?: boolean;
   requireAuth?: boolean;
   authToken?: string;
+  onRestartRequested?: (repoDir: string, authToken: string) => void;
 }
 
 export async function createAppHandler(opts?: {
@@ -113,12 +116,14 @@ export async function createAppHandler(opts?: {
   port?: number;
   requireAuth?: boolean;
   authToken?: string;
+  onRestartRequested?: (repoDir: string, authToken: string) => void;
 }) {
   const db = opts?.db ?? (await AppDatabase.create());
   const settings = await db.getSettings();
   ensureDataDirs(settings);
   const jobs = new JobRunner(db);
   const sec = createLocalSecurityConfig({ requireAuth: opts?.requireAuth, token: opts?.authToken });
+  let updateInProgress = false;
 
   // Auto-import precomputed roast batch on first launch if DB is empty
   if (opts?.autoImport !== false && (await db.countEntries()) === 0 && settings.roastDataDir) {
@@ -250,6 +255,46 @@ export async function createAppHandler(opts?: {
 
         if (method === "GET" && path === "/api/doctor") {
           return json(await runDoctor(db, await db.getSettings()));
+        }
+
+        // ---- Backoffice Update Check & 1-Click Automatic Update ----
+        if (method === "GET" && path === "/api/update-check") {
+          const curSettings = await db.getSettings();
+          const repoDir = resolve(expandHome(curSettings.pgroastRepo || join(APP_ROOT, "..", "..")));
+          const force = url.searchParams.get("force") === "1";
+          const info = await checkForBackofficeUpdate({
+            currentVersion: ROOT_PKG_VERSION,
+            repoDir,
+            hubUrl: curSettings.publicHubUrl || "https://pgroast.dev",
+            force,
+          });
+          return json(info);
+        }
+
+        if (method === "POST" && path === "/api/update/apply") {
+          if (updateInProgress) {
+            return errorJson("An update is already in progress. Please wait for Backoffice to restart.", 409);
+          }
+          updateInProgress = true;
+          try {
+            const curSettings = await db.getSettings();
+            const repoDir = resolve(expandHome(curSettings.pgroastRepo || join(APP_ROOT, "..", "..")));
+            const result = await applyBackofficeUpdate({
+              repoDir,
+              currentVersion: ROOT_PKG_VERSION,
+            });
+            await db.logAudit("backoffice_update_applied", `${result.oldVersion} -> ${result.newVersion}`, {
+              gitSha: result.gitSha,
+            });
+            const willRestart = Boolean(opts?.onRestartRequested);
+            if (opts?.onRestartRequested) {
+              const trigger = opts.onRestartRequested;
+              setTimeout(() => trigger(repoDir, sec.token), 300);
+            }
+            return json({ ...result, restarting: willRestart });
+          } finally {
+            updateInProgress = false;
+          }
         }
 
         // ---- Settings & Auth ----
@@ -1240,7 +1285,38 @@ export async function createAppHandler(opts?: {
 }
 
 export async function createAppServer(opts?: CreateServerOptions) {
-  const app = await createAppHandler(opts);
+  let serverRef: ReturnType<typeof Bun.serve> | null = null;
+  let dbRef: AppDatabase | null = null;
+  const restartHandler =
+    opts?.onRestartRequested ??
+    (import.meta.main
+      ? (repoDir: string, authToken: string) => {
+          console.log(`[pgroast-app] Restarting Backoffice after update in ${repoDir}...`);
+          void (async () => {
+            try {
+              serverRef?.stop(true);
+            } catch {
+              // ignore
+            }
+            try {
+              await dbRef?.close();
+            } catch {
+              // ignore
+            }
+            const child = spawn(process.execPath, process.argv.slice(1), {
+              cwd: repoDir,
+              env: { ...process.env, PGROAST_LOCAL_TOKEN: authToken },
+              detached: true,
+              stdio: "ignore",
+            });
+            child.unref();
+            process.exit(0);
+          })();
+        }
+      : undefined);
+
+  const app = await createAppHandler({ ...opts, onRestartRequested: restartHandler });
+  dbRef = app.db;
   const port = opts?.port ?? app.settings.port ?? 3432;
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -1248,6 +1324,7 @@ export async function createAppServer(opts?: CreateServerOptions) {
     idleTimeout: 120,
     fetch: app.fetch,
   });
+  serverRef = server;
   app.setActivePort(server.port ?? port);
   return { server, db: app.db, jobs: app.jobs, fetch: app.fetch, authToken: app.authToken };
 }

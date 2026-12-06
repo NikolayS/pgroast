@@ -343,4 +343,75 @@ describe("HTTP API & SPA smoke integration tests", () => {
     expect(compiled.body).toContain("> /* verify tuple keys */");
     expect(compiled.body).toContain("[1] https://commitfest.postgresql.org/patch/5879/");
   });
+
+  test("Backoffice update-check detects newer releases and respects clean/dirty git repo readiness", async () => {
+    const {
+      compareSemver,
+      checkForBackofficeUpdate,
+      clearUpdateCheckCache,
+      inspectRepoUpdateReadiness,
+    } = await import("../src/services/updater.ts");
+    const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { spawnSync } = await import("node:child_process");
+
+    expect(compareSemver("0.5.12", "0.5.11")).toBeGreaterThan(0);
+    expect(compareSemver("v0.6.0", "0.5.99")).toBeGreaterThan(0);
+    expect(compareSemver("0.5.11", "v0.5.11")).toBe(0);
+    expect(compareSemver("0.5.10", "0.5.11")).toBeLessThan(0);
+
+    const tmpRepo = mkdtempSync(join(tmpdir(), "pgroast-upd-"));
+    try {
+      spawnSync("git", ["init", "-b", "main"], { cwd: tmpRepo });
+      spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpRepo });
+      spawnSync("git", ["config", "user.name", "Test"], { cwd: tmpRepo });
+      writeFileSync(join(tmpRepo, "package.json"), JSON.stringify({ name: "pgroast", version: "0.5.11" }));
+      spawnSync("git", ["add", "package.json"], { cwd: tmpRepo });
+      spawnSync("git", ["commit", "-m", "init"], { cwd: tmpRepo });
+
+      expect(inspectRepoUpdateReadiness(tmpRepo).canAutoUpdate).toBe(true);
+
+      clearUpdateCheckCache();
+      const fakeFetch = (async (u: string | URL | Request) => {
+        const s = String(u);
+        if (s.includes("/api/v1/health")) {
+          return new Response(JSON.stringify({ ok: true, version: "0.5.12" }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            tag_name: "v0.5.13",
+            name: "v0.5.13",
+            html_url: "https://github.com/NikolayS/pgroast/releases/tag/v0.5.13",
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch;
+
+      const upd = await checkForBackofficeUpdate({
+        currentVersion: "0.5.11",
+        repoDir: tmpRepo,
+        hubUrl: "https://pgroast.dev",
+        force: true,
+        fetchFn: fakeFetch,
+      });
+      expect(upd.updateAvailable).toBe(true);
+      expect(upd.latestVersion).toBe("0.5.13");
+      expect(upd.source).toBe("github");
+      expect(upd.releaseUrl).toBe("https://github.com/NikolayS/pgroast/releases/tag/v0.5.13");
+      expect(upd.canAutoUpdate).toBe(true);
+
+      // Dirty tracked file disables auto-update safely
+      writeFileSync(join(tmpRepo, "package.json"), JSON.stringify({ name: "pgroast", version: "0.5.11-dirty" }));
+      const dirty = inspectRepoUpdateReadiness(tmpRepo);
+      expect(dirty.canAutoUpdate).toBe(false);
+      expect(dirty.dirtyReason).toContain("modified tracked file");
+    } finally {
+      rmSync(tmpRepo, { recursive: true, force: true });
+    }
+
+    // /api/update-check requires Bearer token
+    const noTok = await appFetch(new Request("http://127.0.0.1:3432/api/update-check"));
+    expect(noTok.status).toBe(401);
+  });
 });
