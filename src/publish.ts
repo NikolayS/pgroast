@@ -445,7 +445,11 @@ export async function publishRoastOpinion(opts: {
     // non-JSON
   }
   if (!res.ok) {
-    throw new Error(parsed.error || `Public App returned HTTP ${res.status}: ${text.slice(0, 160)}`);
+    const baseMsg = parsed.error || `Public App returned HTTP ${res.status}: ${text.slice(0, 160)}`;
+    if (res.status === 401) {
+      throw new Error(`${baseMsg} Run \`npx pgroast login\` to sign in again.`);
+    }
+    throw new Error(baseMsg);
   }
   return { ok: true, cfId: payload.cf_id, patchUrl, payload, dryRun: false };
 }
@@ -909,12 +913,19 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
 
   if (!token.trim()) {
     try {
+      const existing = loadSavedAuth();
+      const targetHub = normalizeHubUrl(hubUrl);
+      if (existing?.token) {
+        console.log(
+          `Existing login found${existing.handle ? ` (@${existing.handle})` : ""} for ${existing.hubUrl} — starting fresh sign-in to ${targetHub}…`,
+        );
+      }
       await ensurePublishAuth({
-        hubUrl,
+        hubUrl: targetHub,
         handleOverride: handleOverride || undefined,
         nameOverride: nameOverride || undefined,
         inviteCode: inviteCode || undefined,
-        forceNew: Boolean(handleOverride || nameOverride || inviteCode),
+        forceNew: true,
       });
       return 0;
     } catch (err) {
