@@ -1,5 +1,10 @@
 import { renderAboutTab } from "./about-view.ts";
-import { BACKOFFICE_MANUAL_COMMANDS, buildBackofficeInstallPrompt as buildBoInstallPrompt } from "./backoffice-prompt.ts";
+import {
+  AGENT_GUIDES,
+  buildAgentManualCommands,
+  buildAgentSetupPrompt,
+  type AgentGuideId,
+} from "./backoffice-prompt.ts";
 import type { CommitfestProgressPayload } from "../db.ts";
 import {
   renderActivityPulseCard,
@@ -349,6 +354,15 @@ interface PatchPageData {
 
 const state = {
   tab: "brief" as TabId,
+  selectedAgentGuide: ((): AgentGuideId => {
+    try {
+      const saved = localStorage.getItem("pgroast_agent_guide") as AgentGuideId | null;
+      if (saved && AGENT_GUIDES.some((g) => g.id === saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return "claude";
+  })(),
   browserConnected: null as { handle: string; name: string; provider: string } | null,
   browserConnectedLoaded: false,
   returnTab: "brief" as TabId,
@@ -3380,7 +3394,7 @@ function renderCoordinationTab(): string {
 
 /* ---- Backoffice & Space Guide Tab ---- */
 function buildBackofficeInstallPrompt(): string {
-  return buildBoInstallPrompt(window.location.origin);
+  return buildAgentSetupPrompt(state.selectedAgentGuide, window.location.origin);
 }
 
 function ensureBrowserConnectedStatus(): void {
@@ -3407,8 +3421,9 @@ function renderConnectTab(): string {
   const oauth = state.health?.oauth;
   const hubFlag = window.location.origin === "https://pgroast.dev" ? "" : ` --hub ${window.location.origin}`;
   const backofficeHref = getLocalBackofficeUrl();
-  const agentPrompt = buildBackofficeInstallPrompt();
-  const manualShellCmd = BACKOFFICE_MANUAL_COMMANDS;
+  const activeGuide = AGENT_GUIDES.find((g) => g.id === state.selectedAgentGuide) || AGENT_GUIDES[0]!;
+  const agentPrompt = buildAgentSetupPrompt(activeGuide.id, window.location.origin);
+  const manualShellCmd = buildAgentManualCommands(activeGuide.id, window.location.origin);
   const bc = state.browserConnected;
   const bcProv = bc?.provider === "github" ? "GitHub" : bc?.provider === "google" ? "Google" : bc?.provider || "";
 
@@ -3420,27 +3435,36 @@ function renderConnectTab(): string {
         <div class="page-sub">PgRoast.dev is 100% public and needs no website login. Everything runs locally on your machine; authorizing GitHub or Google only issues a publish-only token for your local CLI or Backoffice.</div>
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-primary btn-sm" id="connect-copy-prompt-btn">Copy AI Agent Prompt</button>
+        <button type="button" class="btn btn-primary btn-sm" id="connect-copy-prompt-btn">Copy ${esc(activeGuide.label)} Prompt</button>
         <a class="btn btn-secondary btn-sm" href="/auth/cli">Authorize CLI / Backoffice</a>
         <a class="btn btn-secondary btn-sm" href="${esc(backofficeHref)}" target="_blank" rel="noopener" title="Already running bun run app:local on your laptop?">Open local ↗</a>
       </div>
     </div>
 
-    <!-- 1. DEFAULT PATH: COPY-READY AI AGENT INSTALL PROMPT (FIRST THING ON PAGE) -->
+    <!-- 1. DEFAULT PATH: PER-AGENT COPY-READY PROMPT (FIRST THING ON PAGE) -->
     <div class="card" id="agent-install-prompt" style="margin-bottom:14px;">
       <div class="card-head">
         <div>
-          <h2 style="margin:0;">Paste this prompt to your AI coding agent</h2>
-          <div class="dim" style="font-size:12px;margin-top:2px;">Works with Claude Code, Codex, Cursor, Windsurf, or Antigravity. Detects your local Postgres or starts Docker Postgres 19 automatically.</div>
+          <h2 style="margin:0;">Paste instructions into your AI coding agent</h2>
+          <div class="dim" style="font-size:12px;margin-top:2px;">Choose your agent below for exact, zero-confusion instructions — no unrelated CLIs, no unnecessary repo clone or Postgres install.</div>
         </div>
         <div class="row" style="gap:6px;">
-          <button type="button" class="btn btn-primary btn-sm" id="connect-copy-prompt-card-btn">Copy prompt</button>
+          <button type="button" class="btn btn-primary btn-sm" id="connect-copy-prompt-card-btn">Copy ${esc(activeGuide.label)} prompt</button>
           <button type="button" class="btn btn-secondary btn-sm" id="connect-copy-cmd-btn">Copy start cmd</button>
         </div>
       </div>
+      <div class="seg-bar" role="tablist" aria-label="Choose AI coding agent" style="margin-bottom:8px;">
+        ${AGENT_GUIDES.map(
+          (g) =>
+            `<button type="button" role="tab" aria-selected="${g.id === activeGuide.id ? "true" : "false"}" class="seg-btn${g.id === activeGuide.id ? " active" : ""}" data-agent-guide="${g.id}">${esc(g.label)}</button>`,
+        ).join("")}
+      </div>
+      <div class="dim" style="font-size:12px;margin-bottom:8px;">
+        <strong>${esc(activeGuide.label)}</strong> (<code class="mono">${esc(activeGuide.cliLabel)}</code>) — ${esc(activeGuide.tagline)}
+      </div>
       <pre class="agent-prompt-pre mono" id="connect-agent-prompt-text">${esc(agentPrompt)}</pre>
       <details class="agent-manual-fold">
-        <summary>Prefer manual terminal commands?</summary>
+        <summary>Prefer manual terminal commands for ${esc(activeGuide.label)}?</summary>
         <pre class="agent-prompt-pre mono" style="margin-top:8px;">${esc(manualShellCmd)}</pre>
       </details>
     </div>
@@ -4056,6 +4080,7 @@ function render(): void {
       apiLiveMeta: state.apiLiveMeta,
       apiLiveBody: state.apiLiveBody,
       apiLiveLoading: state.apiLiveLoading,
+      selectedAgent: state.selectedAgentGuide,
     });
   } else if (state.tab === "about") {
     root.innerHTML = renderAboutTab();
@@ -4864,6 +4889,20 @@ document.getElementById("footer-about-link")?.addEventListener("click", (ev) => 
 });
 
 document.addEventListener("click", (ev) => {
+  const agentTab = (ev.target as Element | null)?.closest<HTMLElement>("[data-agent-guide]");
+  if (agentTab) {
+    const nextAgent = agentTab.dataset.agentGuide as AgentGuideId | undefined;
+    if (nextAgent && AGENT_GUIDES.some((g) => g.id === nextAgent) && nextAgent !== state.selectedAgentGuide) {
+      state.selectedAgentGuide = nextAgent;
+      try {
+        localStorage.setItem("pgroast_agent_guide", nextAgent);
+      } catch {
+        // ignore
+      }
+      render();
+    }
+    return;
+  }
   const boCopy = (ev.target as Element | null)?.closest<HTMLElement>("[data-copy-bo-prompt]");
   if (boCopy) {
     ev.preventDefault();

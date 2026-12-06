@@ -1,5 +1,10 @@
 import { renderStripeApiExplorer, type ApiLang } from "./api-docs-view.ts";
-import { BACKOFFICE_MANUAL_COMMANDS, buildBackofficeInstallPrompt } from "./backoffice-prompt.ts";
+import {
+  AGENT_GUIDES,
+  buildAgentManualCommands,
+  buildAgentSetupPrompt,
+  type AgentGuideId,
+} from "./backoffice-prompt.ts";
 
 export type DocsCategory = "all" | "front-office" | "quota" | "backoffice" | "cli" | "safety";
 
@@ -284,6 +289,7 @@ export function renderDocsTab(params: {
   apiLiveMeta: string;
   apiLiveBody: string;
   apiLiveLoading: boolean;
+  selectedAgent?: AgentGuideId;
 }): string {
   const {
     origin,
@@ -298,6 +304,8 @@ export function renderDocsTab(params: {
     apiLiveBody,
     apiLiveLoading,
   } = params;
+  const selectedAgent: AgentGuideId = params.selectedAgent || "claude";
+  const activeGuide = AGENT_GUIDES.find((g) => g.id === selectedAgent) || AGENT_GUIDES[0]!;
   const filteredFeatures = filterDocsFeatures(category, search);
 
   const categories: Array<{ id: DocsCategory; label: string; count: number }> = [
@@ -445,25 +453,34 @@ export function renderDocsTab(params: {
       </div>
     </section>
 
-    <!-- 2. DEFAULT PERSONAL BACKOFFICE INSTALL (AI AGENT PROMPT) -->
+    <!-- 2. PER-AGENT SETUP INSTRUCTIONS (AI AGENT PROMPTS) -->
     <section class="card" id="backoffice-install">
       <div class="card-head">
         <div>
-          <div class="viz-kicker">Personal Backoffice · Recommended Install</div>
-          <h2>Ask Your AI Coding Agent to Install Backoffice</h2>
+          <div class="viz-kicker">AI Agent Setup Guides</div>
+          <h2>Paste Instructions Into Your AI Agent</h2>
           <div class="dim" style="font-size:12.5px;margin-top:3px;">
-            Want the full local web workbench (Postgres builds, inline diff reviews, Work Items, Roast Studio, Gmail drafts)? Paste this prompt into Claude Code, Codex, Cursor, or Antigravity.
+            Pick your agent below for a tailored, zero-confusion prompt (no irrelevant CLIs, no unnecessary repo clone or Postgres install).
           </div>
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-sm" data-copy-bo-prompt="1">Copy AI Agent Prompt</button>
+          <button type="button" class="btn btn-primary btn-sm" data-copy-bo-prompt="1">Copy ${esc(activeGuide.label)} Prompt</button>
           <button type="button" class="btn btn-secondary btn-sm" data-docs-nav="connect">Open Backoffice &amp; CLI →</button>
         </div>
       </div>
-      <pre class="agent-prompt-pre mono">${esc(buildBackofficeInstallPrompt(origin))}</pre>
+      <div class="seg-bar" role="tablist" aria-label="Choose AI coding agent" style="margin-bottom:8px;">
+        ${AGENT_GUIDES.map(
+          (g) =>
+            `<button type="button" role="tab" aria-selected="${g.id === selectedAgent ? "true" : "false"}" class="seg-btn${g.id === selectedAgent ? " active" : ""}" data-agent-guide="${g.id}">${esc(g.label)}</button>`,
+        ).join("")}
+      </div>
+      <div class="dim" style="font-size:12px;margin-bottom:8px;">
+        <strong>${esc(activeGuide.label)}</strong> (<code class="mono">${esc(activeGuide.cliLabel)}</code>) — ${esc(activeGuide.tagline)}
+      </div>
+      <pre class="agent-prompt-pre mono">${esc(buildAgentSetupPrompt(selectedAgent, origin))}</pre>
       <details class="agent-manual-fold">
-        <summary>Prefer manual terminal commands?</summary>
-        <pre class="agent-prompt-pre mono" style="margin-top:8px;">${esc(BACKOFFICE_MANUAL_COMMANDS)}</pre>
+        <summary>Prefer manual terminal commands for ${esc(activeGuide.label)}?</summary>
+        <pre class="agent-prompt-pre mono" style="margin-top:8px;">${esc(buildAgentManualCommands(selectedAgent, origin))}</pre>
       </details>
     </section>
 
