@@ -3469,46 +3469,55 @@ function renderConnectTab(): string {
 
       <div class="card">
         <div class="card-head">
-          <h3>Publish-Only Token (CLI &amp; Backoffice → Public)</h3>
+          <h3>Publish from CLI or Backoffice</h3>
         </div>
-        <div class="muted" style="font-size:12.5px;margin-bottom:8px;">
-          ${
-            oauth?.githubConfigured || oauth?.googleConfigured
-              ? `<strong>From CLI:</strong> run with <code class="mono">--publish</code> (or paste a token on remote SSH machines):`
-              : `<strong>From CLI (works locally &amp; over SSH):</strong> save your publish token once, then publish any roast:`
-          }
-        </div>
-        <div class="cli-bar" style="margin-bottom:10px;">
-          <code class="mono cli-bar-cmd">${
-            oauth?.githubConfigured || oauth?.googleConfigured
-              ? `npx pgroast 7388 --level light --publish --hub ${esc(window.location.origin)}`
-              : `npx pgroast login --hub ${esc(window.location.origin)} --token pgroast_pub_YOUR_TOKEN`
-          }</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="${
-            oauth?.githubConfigured || oauth?.googleConfigured
-              ? `npx pgroast 7388 --level light --publish --hub ${esc(window.location.origin)}`
-              : `npx pgroast login --hub ${esc(window.location.origin)} --token pgroast_pub_YOUR_TOKEN`
-          }">Copy</button>
-        </div>
-        ${
-          !(oauth?.githubConfigured || oauth?.googleConfigured)
-            ? `<div class="muted" style="font-size:12px;margin-bottom:10px;">Ask the hub admin for a publish-only token (issued via <code class="mono">bun run web:mint-token</code>) or invite code (<code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --invite CODE</code>).</div>`
-            : ""
-        }
         ${
           oauth?.githubConfigured || oauth?.googleConfigured
             ? `
-        <div class="sheet-actions" style="margin-bottom:12px;">
+        <div class="muted" style="font-size:12.5px;margin-bottom:6px;">
+          <strong>1. Publish an existing local roast</strong> (0 AI tokens burned — opens browser automatically on first run, no token copy-paste):
+        </div>
+        <div class="cli-bar" style="margin-bottom:10px;">
+          <code class="mono cli-bar-cmd">npx pgroast publish out/cf-7388 --hub ${esc(window.location.origin)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast publish out/cf-7388 --hub ${esc(window.location.origin)}">Copy</button>
+        </div>
+        <div class="muted" style="font-size:12.5px;margin-bottom:6px;">
+          <strong>2. Or log in once</strong> (saves <code class="mono">~/.pgroast/auth.json</code> automatically):
+        </div>
+        <div class="cli-bar" style="margin-bottom:10px;">
+          <code class="mono cli-bar-cmd">npx pgroast login --hub ${esc(window.location.origin)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast login --hub ${esc(window.location.origin)}">Copy</button>
+        </div>
+        <div class="muted" style="font-size:12.5px;margin-bottom:6px;">
+          <strong>3. Or roast &amp; publish a new patch in one step:</strong>
+        </div>
+        <div class="cli-bar" style="margin-bottom:12px;">
+          <code class="mono cli-bar-cmd">npx pgroast 7388 --level light --publish --hub ${esc(window.location.origin)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast 7388 --level light --publish --hub ${esc(window.location.origin)}">Copy</button>
+        </div>
+        <div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;margin-bottom:8px;">
+          <strong>Using Personal Backoffice or a remote SSH box?</strong> Sign in below to get a copy-paste login command &amp; Backoffice token:
+        </div>
+        <div class="sheet-actions" style="margin-bottom:4px;">
           ${oauth?.githubConfigured ? `<a class="btn btn-secondary btn-lg" href="/auth/github">Sign in with GitHub</a>` : ""}
           ${oauth?.googleConfigured ? `<a class="btn btn-secondary btn-lg" href="/auth/google">Sign in with Google</a>` : ""}
         </div>
         `
-            : ""
+            : `
+        <div class="muted" style="font-size:12.5px;margin-bottom:8px;">
+          <strong>From CLI (works locally &amp; over SSH):</strong> save your publish token once, then publish any roast:
+        </div>
+        <div class="cli-bar" style="margin-bottom:10px;">
+          <code class="mono cli-bar-cmd">npx pgroast login --hub ${esc(window.location.origin)} --token pgroast_pub_YOUR_TOKEN</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast login --hub ${esc(window.location.origin)} --token pgroast_pub_YOUR_TOKEN">Copy</button>
+        </div>
+        <div class="muted" style="font-size:12px;margin-bottom:10px;">Ask the hub admin for a publish-only token (issued via <code class="mono">bun run web:mint-token</code>) or invite code (<code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --invite CODE</code>).</div>
+        `
         }
         ${
           oauth?.devTokenMintEnabled
             ? `
-          <div style="border-top:1px solid var(--border);padding-top:12px;">
+          <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:10px;">
             <div class="muted" style="font-size:12px;margin-bottom:8px;"><strong>Local Dev Token Mint</strong> (localhost only):</div>
             <div style="display:flex;flex-direction:column;gap:8px;">
               <select id="dev-prov"><option value="github">GitHub</option><option value="google">Google</option></select>
@@ -3561,7 +3570,7 @@ function renderConnectTab(): string {
         `
               : !oauth?.githubConfigured && !oauth?.googleConfigured
                 ? `<div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;">Self-service token creation is currently invite-only on this hub. Ask the hub admin for a <code class="mono">pgroast_pub_…</code> token, then save it once with <code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --token &lt;TOKEN&gt;</code>.</div>`
-                : `<div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;">Sign in above to mint a publish-only token for Personal Backoffice, or use <code class="mono">npx pgroast login</code> from your terminal.</div>`
+                : ""
         }
       </div>
     </div>

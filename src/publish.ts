@@ -561,7 +561,8 @@ async function runBrowserCliLogin(hubBase: string, log: (m: string) => void): Pr
 
   try {
     const authUrl = `${hubBase}/auth/cli?port=${port}&state=${encodeURIComponent(nonce)}`;
-    log(`Opening browser to sign in: ${authUrl}`);
+    log(`Opening browser to sign in (token returns automatically — no copy-paste needed):`);
+    log(`  ${authUrl}`);
     openBrowserUrl(authUrl);
     return await done;
   } finally {
@@ -635,16 +636,21 @@ export async function ensurePublishAuth(opts: {
   }
 
   const isRemoteSsh = Boolean(process.env.SSH_CONNECTION || process.env.SSH_CLIENT || process.env.SSH_TTY);
-  if (oauthAvailable && process.stdout.isTTY && !isRemoteSsh && !opts.handleOverride && !inviteCode) {
+  const isCiOrNoBrowser = Boolean(process.env.CI || process.env.PGROAST_NO_BROWSER);
+  const hasDesktopBrowser =
+    process.platform === "darwin" ||
+    process.platform === "win32" ||
+    Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  if (oauthAvailable && !isRemoteSsh && !isCiOrNoBrowser && hasDesktopBrowser && !opts.handleOverride && !inviteCode) {
     const res = await runBrowserCliLogin(hubBase, log);
     saveAuth({ hubUrl: hubBase, token: res.token, handle: res.handle }, authPath);
     log(`Signed in as @${res.handle || "contributor"} (saved in ${authPath}).`);
     return { token: res.token, hubUrl: hubBase, handle: res.handle, newlyLoggedIn: true };
   }
-  if (oauthAvailable && isRemoteSsh && !opts.handleOverride && !inviteCode) {
+  if (oauthAvailable && (isRemoteSsh || !hasDesktopBrowser) && !opts.handleOverride && !inviteCode) {
     throw new Error(
-      `Remote SSH session detected — browser localhost callback cannot reach this machine.\n` +
-        `Get a publish token in your local browser (${hubBase}/connect) or ask the hub admin, then run:\n` +
+      `Headless / remote SSH session detected — browser localhost callback cannot reach this machine.\n` +
+        `Open ${hubBase}/auth/cli in your local browser, sign in with GitHub or Google, and copy the ready-to-run login command shown there:\n` +
         `  npx pgroast login --hub ${hubBase} --token <pgroast_pub_...>`,
     );
   }

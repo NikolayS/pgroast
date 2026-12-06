@@ -123,6 +123,37 @@ function createSlidingRateLimiter(limitPerMinute: number) {
   };
 }
 
+const AUTH_COPY_JS = `document.addEventListener("click", function (ev) {
+  var btn = ev.target && ev.target.closest ? ev.target.closest("[data-copy],[data-copy-target]") : null;
+  if (!btn) return;
+  var text = btn.getAttribute("data-copy") || "";
+  var targetId = btn.getAttribute("data-copy-target");
+  if (!text && targetId) {
+    var el = document.getElementById(targetId);
+    if (el) text = "value" in el ? el.value : (el.textContent || "");
+  }
+  if (!text) return;
+  var done = function () {
+    var orig = btn.getAttribute("data-orig") || btn.textContent || "Copy";
+    btn.setAttribute("data-orig", orig);
+    btn.textContent = "Copied";
+    setTimeout(function () { btn.textContent = orig; }, 1600);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(function () {});
+  } else {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); done(); } catch (_) {}
+    document.body.removeChild(ta);
+  }
+});
+`;
+
 function renderOAuthResultHtml(opts: {
   ok: boolean;
   provider: string;
@@ -131,27 +162,65 @@ function renderOAuthResultHtml(opts: {
   token?: string;
   error?: string;
   localWorkbenchUrl: string;
+  publicOrigin?: string;
 }): string {
+  const origin = (opts.publicOrigin || "https://pgroast.dev").replace(/\/$/, "");
+  const tok = opts.token || "";
+  const loginCmd = `npx pgroast login --hub ${origin} --token ${tok}`;
+  const publishExistingCmd = `npx pgroast publish out/cf-<ID> --hub ${origin}`;
+  const roastAndPublishCmd = `npx pgroast <ID> --level light --publish --hub ${origin}`;
   const title = opts.ok ? `Publish token issued — PgRoast` : `Sign-in failed — PgRoast`;
   const body = opts.ok
     ? `
       <div class="badge ok">${escAttr(opts.provider.toUpperCase())} verified</div>
-      <h1>Publish token ready for @${escAttr(opts.handle || "")}</h1>
-      <p class="muted">Signed in as <strong>${escAttr(opts.name || opts.handle || "")}</strong>. Copy this publish-only token once and paste it into your Personal Backoffice → <strong>Settings → Public Companion Hub</strong>.</p>
-      <label class="lbl" for="tok">Publish-only token (shown once)</label>
-      <textarea id="tok" class="tok" readonly rows="2">${escAttr(opts.token || "")}</textarea>
+      <h1>Signed in as @${escAttr(opts.handle || "")}</h1>
+      <p class="muted">Verified <strong>${escAttr(opts.name || opts.handle || "")}</strong>. Use the ready-to-copy commands below in your terminal (works locally &amp; over SSH), or paste the raw token into Personal Backoffice.</p>
+
+      <div class="section">
+        <div class="sec-head">
+          <span class="lbl">1. Save login once (CLI / SSH)</span>
+          <button type="button" class="copy-btn" data-copy-target="cmd-login">Copy command</button>
+        </div>
+        <pre id="cmd-login" class="cmd">${escAttr(loginCmd)}</pre>
+      </div>
+
+      <div class="section">
+        <div class="sec-head">
+          <span class="lbl">2. Publish an existing local roast (0 AI tokens burned)</span>
+          <button type="button" class="copy-btn" data-copy-target="cmd-pub">Copy command</button>
+        </div>
+        <pre id="cmd-pub" class="cmd">${escAttr(publishExistingCmd)}</pre>
+        <p class="sub">Replace <code class="mono">&lt;ID&gt;</code> with your CommitFest patch ID (e.g. <code class="mono">out/cf-7800</code>). Does not invoke Claude, Codex, or Cursor.</p>
+      </div>
+
+      <div class="section">
+        <div class="sec-head">
+          <span class="lbl">Or roast &amp; publish a new patch</span>
+          <button type="button" class="copy-btn" data-copy-target="cmd-new">Copy command</button>
+        </div>
+        <pre id="cmd-new" class="cmd">${escAttr(roastAndPublishCmd)}</pre>
+      </div>
+
+      <div class="section">
+        <div class="sec-head">
+          <label class="lbl" for="tok">Raw token for Personal Backoffice → Settings (shown once)</label>
+          <button type="button" class="copy-btn" data-copy-target="tok">Copy token</button>
+        </div>
+        <textarea id="tok" class="tok" readonly rows="2">${escAttr(tok)}</textarea>
+      </div>
+
       <div class="actions">
         <a class="btn primary" href="${escAttr(opts.localWorkbenchUrl)}/" target="_blank" rel="noopener">Open Personal Backoffice ↗</a>
         <a class="btn" href="/">Back to Public App</a>
       </div>
-      <p class="hint">This token can only publish sanitized roasts, briefs, and coordination claims. It cannot read private data or control your local machine.</p>
+      <p class="hint">Tip: on a local machine, running <code class="mono">npx pgroast publish out/cf-&lt;ID&gt; --hub ${escAttr(origin)}</code> or <code class="mono">npx pgroast login --hub ${escAttr(origin)}</code> opens your browser and saves this token automatically — no copy-paste needed. This token can only publish sanitized roasts; it never reads private data or posts to pgsql-hackers.</p>
     `
     : `
       <div class="badge err">${escAttr(opts.provider.toUpperCase())} sign-in error</div>
       <h1>Could not complete sign-in</h1>
       <p class="muted">${escAttr(opts.error || "Unknown OAuth error.")}</p>
       <div class="actions">
-        <a class="btn primary" href="/?tab=connect">Try again</a>
+        <a class="btn primary" href="/auth/cli">Try again</a>
         <a class="btn" href="/">Back to Public App</a>
       </div>
     `;
@@ -164,19 +233,27 @@ function renderOAuthResultHtml(opts: {
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     body{margin:0;background:#0b0c0e;color:#e7e9ee;font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}
-    .card{max-width:520px;width:100%;background:#13151b;border:1px solid #262a35;border-radius:14px;padding:24px;box-shadow:0 16px 40px rgba(0,0,0,.45);}
+    .card{max-width:640px;width:100%;background:#13151b;border:1px solid #262a35;border-radius:14px;padding:24px;box-shadow:0 16px 40px rgba(0,0,0,.45);}
     .badge{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.04em;padding:3px 9px;border-radius:999px;margin-bottom:10px;}
     .badge.ok{background:rgba(46,184,114,.16);color:#4ee093;border:1px solid rgba(46,184,114,.35);}
     .badge.err{background:rgba(235,87,87,.16);color:#ff8686;border:1px solid rgba(235,87,87,.35);}
-    h1{font-size:19px;margin:0 0 8px;line-height:1.3;}
-    .muted{color:#9ca3b5;font-size:13.5px;line-height:1.5;margin:0 0 16px;}
-    .lbl{display:block;font-size:12px;color:#9ca3b5;margin-bottom:6px;font-weight:600;}
-    .tok{width:100%;box-sizing:border-box;background:#0b0c0e;color:#f3f4f8;border:1px solid #2f3544;border-radius:9px;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;resize:none;}
+    h1{font-size:20px;margin:0 0 8px;line-height:1.3;}
+    .muted{color:#9ca3b5;font-size:13.5px;line-height:1.5;margin:0 0 18px;}
+    .section{margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid #232733;background:#0f1117;}
+    .sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;}
+    .lbl{display:block;font-size:12px;color:#c3c9d8;font-weight:600;margin:0;}
+    .cmd{margin:0;background:#090a0d;color:#f3f4f8;border:1px solid #282d3a;border-radius:8px;padding:9px 11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.45;white-space:pre-wrap;word-break:break-all;}
+    .tok{width:100%;box-sizing:border-box;background:#090a0d;color:#f3f4f8;border:1px solid #282d3a;border-radius:8px;padding:9px 11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;resize:none;}
+    .sub{color:#8b93a8;font-size:12px;line-height:1.45;margin:7px 0 0;}
+    .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#d6dce9;}
+    .copy-btn{cursor:pointer;padding:4px 10px;border-radius:7px;font-size:12px;font-weight:600;border:1px solid #323848;background:#1a1e29;color:#e7e9ee;}
+    .copy-btn:hover{background:#242938;}
     .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;}
     .btn{display:inline-flex;align-items:center;justify-content:center;padding:9px 14px;border-radius:8px;font-size:13px;font-weight:600;text-decoration:none;border:1px solid #2d3240;background:#1a1d26;color:#e7e9ee;}
     .btn.primary{background:#5e6ad2;border-color:#5e6ad2;color:#fff;}
-    .hint{color:#788096;font-size:12px;line-height:1.45;margin:16px 0 0;}
+    .hint{color:#7f879d;font-size:12px;line-height:1.5;margin:14px 0 0;}
   </style>
+  <script src="/auth/copy.js" defer></script>
 </head>
 <body><main class="card">${body}</main></body>
 </html>`;
@@ -1663,12 +1740,32 @@ export async function createWebHandler(opts?: {
       }
 
       // ---- 1-command CLI browser login & zero-friction CLI registration ----
+      if (method === "GET" && path === "/auth/copy.js") {
+        return new Response(AUTH_COPY_JS, {
+          headers: {
+            "Content-Type": "application/javascript; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+
       if (method === "GET" && path === "/auth/cli") {
         const cli = parseCliCallbackParams(url);
         const ghOk = Boolean(cfg.githubClientId && cfg.githubClientSecret);
         const goOk = Boolean(cfg.googleClientId && cfg.googleClientSecret);
-        const qs = cli.cliPort && cli.cliState ? `?cli_port=${cli.cliPort}&cli_state=${encodeURIComponent(cli.cliState)}` : "";
-        const html = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Sign in to PgRoast CLI</title><style>body{margin:0;background:#0b0c0e;color:#e7e9ee;font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}.card{max-width:420px;width:100%;background:#13151b;border:1px solid #262a35;border-radius:14px;padding:24px;}h1{font-size:19px;margin:0 0 8px;}p{color:#9ca3b5;font-size:13.5px;line-height:1.5;margin:0 0 18px;}.btns{display:flex;flex-direction:column;gap:10px;}.btn{display:flex;align-items:center;justify-content:center;padding:11px 16px;border-radius:9px;font-size:14px;font-weight:600;text-decoration:none;border:1px solid #2d3240;background:#1a1d26;color:#e7e9ee;}.btn.primary{background:#5e6ad2;border-color:#5e6ad2;color:#fff;}</style></head><body><main class="card"><h1>Sign in to PgRoast CLI</h1><p>Issues a publish-only token for your local CLI (~/.pgroast/auth.json). Nothing is ever posted to pgsql-hackers or CommitFest.</p><div class="btns">${ghOk ? `<a class="btn primary" href="/auth/github${qs}">Continue with GitHub</a>` : ""}${goOk ? `<a class="btn${ghOk ? "" : " primary"}" href="/auth/google${qs}">Continue with Google</a>` : ""}${!ghOk && !goOk ? `<p>OAuth is not configured on this server. Run <code>npx pgroast login</code> in your terminal for automatic CLI registration.</p>` : ""}</div></main></body></html>`;
+        const origin = resolveRequestOrigin(req, cfg).replace(/\/$/, "");
+        const fromCli = Boolean(cli.cliPort && cli.cliState);
+        const qs = fromCli ? `?cli_port=${cli.cliPort}&cli_state=${encodeURIComponent(cli.cliState!)}` : "";
+        const autoLoginCmd = `npx pgroast login --hub ${origin}`;
+        const autoPubCmd = `npx pgroast publish out/cf-<ID> --hub ${origin}`;
+        const subtitle = fromCli
+          ? "Click GitHub or Google below — your terminal receives the publish-only token automatically (no copy-paste needed). Nothing is ever posted to pgsql-hackers or CommitFest."
+          : "Issues a publish-only token for PgRoast CLI and Personal Backoffice (~/.pgroast/auth.json). Nothing is ever posted to pgsql-hackers or CommitFest.";
+        const zeroCopyBox = !fromCli && (ghOk || goOk)
+          ? `<div class="section"><div class="sec-head"><span class="lbl">Local terminal? Zero copy-paste needed</span><button type="button" class="copy-btn" data-copy-target="cli-auto-pub">Copy</button></div><pre id="cli-auto-pub" class="cmd">${escAttr(autoPubCmd)}</pre><div class="sec-head" style="margin-top:10px;"><span class="lbl">Or just log in once (opens browser automatically)</span><button type="button" class="copy-btn" data-copy-target="cli-auto-login">Copy</button></div><pre id="cli-auto-login" class="cmd">${escAttr(autoLoginCmd)}</pre></div><div class="divider">Or sign in here (for Backoffice Settings or remote SSH)</div>`
+          : "";
+        const html = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Sign in to PgRoast CLI</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" /><style>body{margin:0;background:#0b0c0e;color:#e7e9ee;font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}.card{max-width:520px;width:100%;background:#13151b;border:1px solid #262a35;border-radius:14px;padding:24px;box-shadow:0 16px 40px rgba(0,0,0,.45);}h1{font-size:20px;margin:0 0 8px;}p{color:#9ca3b5;font-size:13.5px;line-height:1.5;margin:0 0 18px;}.section{margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid #232733;background:#0f1117;}.sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:7px;}.lbl{font-size:12px;color:#c3c9d8;font-weight:600;}.cmd{margin:0;background:#090a0d;color:#f3f4f8;border:1px solid #282d3a;border-radius:8px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all;}.copy-btn{cursor:pointer;padding:4px 10px;border-radius:7px;font-size:12px;font-weight:600;border:1px solid #323848;background:#1a1e29;color:#e7e9ee;}.copy-btn:hover{background:#242938;}.divider{font-size:12px;color:#8b93a8;margin:14px 0 10px;text-align:center;}.btns{display:flex;flex-direction:column;gap:10px;}.btn{display:flex;align-items:center;justify-content:center;padding:11px 16px;border-radius:9px;font-size:14px;font-weight:600;text-decoration:none;border:1px solid #2d3240;background:#1a1d26;color:#e7e9ee;}.btn.primary{background:#5e6ad2;border-color:#5e6ad2;color:#fff;}</style><script src="/auth/copy.js" defer></script></head><body><main class="card"><h1>Sign in to PgRoast CLI</h1><p>${subtitle}</p>${zeroCopyBox}<div class="btns">${ghOk ? `<a class="btn primary" href="/auth/github${qs}">Continue with GitHub</a>` : ""}${goOk ? `<a class="btn${ghOk ? "" : " primary"}" href="/auth/google${qs}">Continue with Google</a>` : ""}${!ghOk && !goOk ? `<p>OAuth is not configured on this server. Run <code>npx pgroast login</code> in your terminal for automatic CLI registration.</p>` : ""}</div></main></body></html>`;
         return new Response(html, {
           headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", ...securityHeaders("app") },
         });
@@ -1847,6 +1944,7 @@ export async function createWebHandler(opts?: {
             name: contributor.name,
             token: minted.token,
             localWorkbenchUrl: cfg.localWorkbenchUrl,
+            publicOrigin: resolveRequestOrigin(req, cfg),
           }),
           200,
         );
@@ -1984,6 +2082,7 @@ export async function createWebHandler(opts?: {
             name: contributor.name,
             token: minted.token,
             localWorkbenchUrl: cfg.localWorkbenchUrl,
+            publicOrigin: resolveRequestOrigin(req, cfg),
           }),
           200,
         );

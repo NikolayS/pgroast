@@ -275,8 +275,14 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(ghCb.status).toBe(200);
     const ghHtml = await ghCb.text();
     expect(ghHtml).toContain("@kirk-pg");
+    expect(ghHtml).toContain("npx pgroast login --hub");
+    expect(ghHtml).toContain("npx pgroast publish out/cf-&lt;ID&gt;");
+    expect(ghHtml).toContain("/auth/copy.js");
     const tokenMatch = ghHtml.match(/pgroast_pub_[A-Za-z0-9_-]+/);
     expect(tokenMatch).not.toBeNull();
+    const copyJs = await oauthApp.fetch(new Request("http://127.0.0.1:3433/auth/copy.js"));
+    expect(copyJs.status).toBe(200);
+    expect(await copyJs.text()).toContain("data-copy-target");
 
     // 2. Google OAuth flow
     const gStart = await oauthApp.fetch(new Request("http://127.0.0.1:3433/auth/google"));
