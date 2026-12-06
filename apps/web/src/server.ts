@@ -170,12 +170,12 @@ function renderOAuthResultHtml(opts: {
   const loginCmd = `npx pgroast login${hubFlag} --token ${tok}`;
   const publishExistingCmd = `npx pgroast publish out/cf-<ID>${hubFlag}`;
   const roastAndPublishCmd = `npx pgroast <ID> --level light --publish${hubFlag}`;
-  const title = opts.ok ? `Publish token issued — PgRoast` : `Sign-in failed — PgRoast`;
+  const title = opts.ok ? `Publish token issued — PgRoast` : `Authorization failed — PgRoast`;
   const body = opts.ok
     ? `
       <div class="badge ok">${escAttr(opts.provider.toUpperCase())} verified</div>
-      <h1>Signed in as @${escAttr(opts.handle || "")}</h1>
-      <p class="muted">Verified <strong>${escAttr(opts.name || opts.handle || "")}</strong>. Use the ready-to-copy commands below in your terminal (works locally &amp; over SSH), or paste the raw token into Personal Backoffice.</p>
+      <h1>Publish token ready for @${escAttr(opts.handle || "")}</h1>
+      <p class="muted">Verified <strong>${escAttr(opts.name || opts.handle || "")}</strong> for local CLI &amp; Backoffice publishing (PgRoast.dev itself needs no website login). Use the commands below in your terminal, or paste the raw token into Personal Backoffice.</p>
 
       <div class="section">
         <div class="sec-head">
@@ -935,6 +935,31 @@ export async function createWebHandler(opts?: {
     return { ok: true, cliPort: entry.cliPort, cliState: entry.cliState };
   }
 
+  function parseConnectedCookie(req: Request): { handle: string; name: string; provider: string } | null {
+    const raw = parseCookies(req)["pgroast_connected"];
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as { handle?: unknown; name?: unknown; provider?: unknown };
+      const handle = typeof parsed.handle === "string" ? parsed.handle.trim().slice(0, 64) : "";
+      const name = typeof parsed.name === "string" ? parsed.name.trim().slice(0, 80) : "";
+      const provider = typeof parsed.provider === "string" ? parsed.provider.trim().slice(0, 24) : "";
+      if (!handle) return null;
+      return { handle, name: name || handle, provider };
+    } catch {
+      return null;
+    }
+  }
+
+  function buildConnectedCookie(info: { handle: string; name?: string; provider?: string }): string {
+    const secure = cfg.publicOrigin.startsWith("https://") ? "; Secure" : "";
+    const payload = JSON.stringify({
+      handle: info.handle.slice(0, 64),
+      name: (info.name || info.handle).slice(0, 80),
+      provider: (info.provider || "").slice(0, 24),
+    });
+    return `pgroast_connected=${encodeURIComponent(payload)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure}`;
+  }
+
   function oauthCliRedirect(
     cliPort: number,
     cliState: string,
@@ -947,27 +972,31 @@ export async function createWebHandler(opts?: {
     const qs = new URLSearchParams({ token, state: cliState, handle });
     if (provider) qs.set("provider", provider);
     if (name) qs.set("name", name);
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: `http://127.0.0.1:${cliPort}/callback?${qs.toString()}`,
-        "Cache-Control": "no-store",
-        "Set-Cookie": `pgroast_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth; Max-Age=0${secure}`,
-      },
+    const headers = new Headers({
+      Location: `http://127.0.0.1:${cliPort}/callback?${qs.toString()}`,
+      "Cache-Control": "no-store",
     });
+    headers.append("Set-Cookie", `pgroast_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth; Max-Age=0${secure}`);
+    headers.append("Set-Cookie", buildConnectedCookie({ handle, name, provider }));
+    return new Response(null, { status: 302, headers });
   }
 
-  function oauthHtmlResponse(html: string, status = 200): Response {
+  function oauthHtmlResponse(
+    html: string,
+    status = 200,
+    connected?: { handle: string; name?: string; provider?: string },
+  ): Response {
     const secure = cfg.publicOrigin.startsWith("https://") ? "; Secure" : "";
-    return new Response(html, {
-      status,
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
-        "Set-Cookie": `pgroast_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth; Max-Age=0${secure}`,
-        ...securityHeaders("app"),
-      },
+    const headers = new Headers({
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...securityHeaders("app"),
     });
+    headers.append("Set-Cookie", `pgroast_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth; Max-Age=0${secure}`);
+    if (connected?.handle) {
+      headers.append("Set-Cookie", buildConnectedCookie(connected));
+    }
+    return new Response(html, { status, headers });
   }
 
   function enforceRateLimit(key: string, limiter: typeof rateLimit = rateLimit): Response | null {
@@ -1769,15 +1798,47 @@ export async function createWebHandler(opts?: {
         const qs = fromCli ? `?cli_port=${cli.cliPort}&cli_state=${encodeURIComponent(cli.cliState!)}` : "";
         const autoLoginCmd = `npx pgroast login${hubFlag}`;
         const autoPubCmd = `npx pgroast publish out/cf-<ID>${hubFlag}`;
-        const subtitle = fromCli
-          ? "Click GitHub or Google below — your terminal receives the publish-only token automatically (no copy-paste needed). Nothing is ever posted to pgsql-hackers or CommitFest."
-          : "Issues a publish-only token for PgRoast CLI and Personal Backoffice (~/.pgroast/auth.json). Nothing is ever posted to pgsql-hackers or CommitFest.";
-        const zeroCopyBox = !fromCli && (ghOk || goOk)
-          ? `<div class="section"><div class="sec-head"><span class="lbl">Local terminal? Zero copy-paste needed</span><button type="button" class="copy-btn" data-copy-target="cli-auto-pub">Copy</button></div><pre id="cli-auto-pub" class="cmd">${escAttr(autoPubCmd)}</pre><div class="sec-head" style="margin-top:10px;"><span class="lbl">Or just log in once (opens browser automatically)</span><button type="button" class="copy-btn" data-copy-target="cli-auto-login">Copy</button></div><pre id="cli-auto-login" class="cmd">${escAttr(autoLoginCmd)}</pre></div><div class="divider">Or sign in here (for Backoffice Settings or remote SSH)</div>`
+        const connected = parseConnectedCookie(req);
+        const connectedProviderLabel = connected?.provider === "github" ? "GitHub" : connected?.provider === "google" ? "Google" : connected?.provider || "";
+        const connectedBanner = connected
+          ? `<div class="connected-banner"><div class="connected-row"><span class="badge ok">Connected in this browser</span><span class="connected-who"><strong>@${escAttr(connected.handle)}</strong>${connectedProviderLabel ? ` via ${escAttr(connectedProviderLabel)}` : ""}</span></div><p class="connected-sub">Your local CLI keeps its own token in <code class="mono">~/.pgroast/auth.json</code> (check with <code class="mono">npx pgroast whoami</code>). Authorize again below only to issue a new publish token or switch accounts.</p></div>`
           : "";
-        const html = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Sign in to PgRoast CLI</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" /><style>body{margin:0;background:#0b0c0e;color:#e7e9ee;font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}.card{max-width:520px;width:100%;background:#13151b;border:1px solid #262a35;border-radius:14px;padding:24px;box-shadow:0 16px 40px rgba(0,0,0,.45);}h1{font-size:20px;margin:0 0 8px;}p{color:#9ca3b5;font-size:13.5px;line-height:1.5;margin:0 0 18px;}.section{margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid #232733;background:#0f1117;}.sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:7px;}.lbl{font-size:12px;color:#c3c9d8;font-weight:600;}.cmd{margin:0;background:#090a0d;color:#f3f4f8;border:1px solid #282d3a;border-radius:8px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all;}.copy-btn{cursor:pointer;padding:4px 10px;border-radius:7px;font-size:12px;font-weight:600;border:1px solid #323848;background:#1a1e29;color:#e7e9ee;}.copy-btn:hover{background:#242938;}.divider{font-size:12px;color:#8b93a8;margin:14px 0 10px;text-align:center;}.btns{display:flex;flex-direction:column;gap:10px;}.btn{display:flex;align-items:center;justify-content:center;padding:11px 16px;border-radius:9px;font-size:14px;font-weight:600;text-decoration:none;border:1px solid #2d3240;background:#1a1d26;color:#e7e9ee;}.btn.primary{background:#5e6ad2;border-color:#5e6ad2;color:#fff;}</style><script src="/auth/copy.js" defer></script></head><body><main class="card"><h1>Sign in to PgRoast CLI</h1><p>${subtitle}</p>${zeroCopyBox}<div class="btns">${ghOk ? `<a class="btn primary" href="/auth/github${qs}">Continue with GitHub</a>` : ""}${goOk ? `<a class="btn${ghOk ? "" : " primary"}" href="/auth/google${qs}">Continue with Google</a>` : ""}${!ghOk && !goOk ? `<p>OAuth is not configured on this server. Run <code>npx pgroast login</code> in your terminal for automatic CLI registration.</p>` : ""}</div></main></body></html>`;
+        const subtitle = fromCli
+          ? "Your local terminal is waiting for a publish-only token. Choose GitHub or Google below — the token returns to your terminal automatically (no copy-paste needed). Nothing is ever posted to pgsql-hackers or CommitFest."
+          : "PgRoast.dev is 100% public and needs no website account. This page only verifies your contributor handle to issue a publish-only token for your local CLI or Personal Backoffice (~/.pgroast/auth.json).";
+        const zeroCopyBox = !fromCli && (ghOk || goOk)
+          ? `<div class="section"><div class="sec-head"><span class="lbl">Using a local terminal? Run directly (zero copy-paste)</span><button type="button" class="copy-btn" data-copy-target="cli-auto-pub">Copy</button></div><pre id="cli-auto-pub" class="cmd">${escAttr(autoPubCmd)}</pre><div class="sec-head" style="margin-top:10px;"><span class="lbl">Or authorize CLI once (opens this page automatically)</span><button type="button" class="copy-btn" data-copy-target="cli-auto-login">Copy</button></div><pre id="cli-auto-login" class="cmd">${escAttr(autoLoginCmd)}</pre></div><div class="divider">Or issue a publish token manually (for Backoffice Settings or remote SSH)</div>`
+          : "";
+        const ghIcon = `<svg class="prov-ic" width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.3 9.4 7.88 10.92.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11.03 11.03 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>`;
+        const goIcon = `<svg class="prov-ic" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.4c-.24 1.25-.96 2.31-2.04 3.02l3.3 2.56c1.92-1.77 3.04-4.38 3.04-7.48 0-.72-.06-1.41-.18-2.08H12z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.42l-3.3-2.56c-.9.61-2.05.98-3.32.98-2.55 0-4.72-1.72-5.49-4.04l-3.41 2.63C4.76 19.86 8.12 22 12 22z"/><path fill="#4A90E2" d="M6.51 13.96A5.99 5.99 0 0 1 6.2 12c0-.68.11-1.34.31-1.96L3.1 7.41A9.97 9.97 0 0 0 2 12c0 1.61.39 3.14 1.1 4.59l3.41-2.63z"/><path fill="#FBBC05" d="M12 6c1.47 0 2.79.5 3.83 1.5l2.87-2.87C16.95 2.99 14.7 2 12 2 8.12 2 4.76 4.14 3.1 7.41l3.41 2.63C7.28 7.72 9.45 6 12 6z"/></svg>`;
+        const html = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Connect PgRoast CLI &amp; Backoffice</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" /><style>body{margin:0;background:#0b0c0e;color:#e7e9ee;font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}.card{max-width:520px;width:100%;background:#13151b;border:1px solid #262a35;border-radius:14px;padding:24px;box-shadow:0 16px 40px rgba(0,0,0,.45);}.kicker{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#9ca3b5;margin-bottom:6px;}h1{font-size:20px;margin:0 0 8px;}p{color:#9ca3b5;font-size:13.5px;line-height:1.5;margin:0 0 18px;}.connected-banner{margin:0 0 16px;padding:12px;border-radius:10px;border:1px solid rgba(78,224,147,.28);background:rgba(46,184,114,.08);}.connected-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;}.badge.ok{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:rgba(46,184,114,.18);color:#5be59d;border:1px solid rgba(46,184,114,.32);}.connected-who{font-size:13px;color:#e7e9ee;}.connected-sub{margin:0;font-size:12px;color:#aeb7c8;line-height:1.45;}.section{margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid #232733;background:#0f1117;}.sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:7px;}.lbl{font-size:12px;color:#c3c9d8;font-weight:600;}.cmd{margin:0;background:#090a0d;color:#f3f4f8;border:1px solid #282d3a;border-radius:8px;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all;}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#dce1ec;}.copy-btn{cursor:pointer;padding:4px 10px;border-radius:7px;font-size:12px;font-weight:600;border:1px solid #323848;background:#1a1e29;color:#e7e9ee;}.copy-btn:hover{background:#242938;}.divider{font-size:12px;color:#8b93a8;margin:14px 0 10px;text-align:center;}.btns{display:flex;flex-direction:column;gap:10px;}.btn{display:flex;align-items:center;justify-content:center;gap:10px;padding:11px 16px;border-radius:9px;font-size:14px;font-weight:600;text-decoration:none;border:1px solid #343948;background:#1c202b;color:#f1f3f8;transition:background .15s,border-color .15s;}.btn:hover{background:#242938;border-color:#4b5267;}.prov-ic{flex-shrink:0;}.foot-link{display:inline-block;margin-top:16px;font-size:12.5px;color:#9ca3b5;text-decoration:none;}.foot-link:hover{color:#e7e9ee;}</style><script src="/auth/copy.js" defer></script></head><body><main class="card"><div class="kicker">Local CLI &amp; Backoffice Publishing</div><h1>Connect PgRoast CLI / Backoffice</h1><p>${subtitle}</p>${connectedBanner}${zeroCopyBox}<div class="btns">${ghOk ? `<a class="btn" href="/auth/github${qs}">${ghIcon}<span>Continue with GitHub</span></a>` : ""}${goOk ? `<a class="btn" href="/auth/google${qs}">${goIcon}<span>Continue with Google</span></a>` : ""}${!ghOk && !goOk ? `<p>OAuth is not configured on this server. Run <code>npx pgroast login</code> in your terminal for automatic CLI registration.</p>` : ""}</div><a class="foot-link" href="/">← Back to pgroast.dev</a></main></body></html>`;
         return new Response(html, {
           headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", ...securityHeaders("app") },
+        });
+      }
+
+      if (method === "GET" && path === "/api/v1/auth/browser-status") {
+        const connected = parseConnectedCookie(req);
+        return new Response(JSON.stringify({ connected }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...securityHeaders("json"),
+          },
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/auth/forget") {
+        const secure = cfg.publicOrigin.startsWith("https://") ? "; Secure" : "";
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Set-Cookie": `pgroast_connected=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`,
+            ...securityHeaders("json"),
+          },
         });
       }
 
@@ -1992,6 +2053,7 @@ export async function createWebHandler(opts?: {
             publicOrigin: resolveRequestOrigin(req, cfg),
           }),
           200,
+          { handle: contributor.handle, name: contributor.name, provider: "github" },
         );
       }
 
@@ -2137,6 +2199,7 @@ export async function createWebHandler(opts?: {
             publicOrigin: resolveRequestOrigin(req, cfg),
           }),
           200,
+          { handle: contributor.handle, name: contributor.name, provider: "google" },
         );
       }
 

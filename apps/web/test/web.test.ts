@@ -292,6 +292,28 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(meJson.contributor.provider).toBe("github");
     const meBad = await oauthApp.fetch(new Request("http://127.0.0.1:3433/api/v1/auth/me"));
     expect(meBad.status).toBe(401);
+    const connectedCookie = (ghCb.headers.get("set-cookie") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .find((s) => s.startsWith("pgroast_connected="))
+      ?.split(";")[0];
+    expect(connectedCookie).toBeTruthy();
+    const statusRes = await oauthApp.fetch(
+      new Request("http://127.0.0.1:3433/api/v1/auth/browser-status", {
+        headers: { Cookie: connectedCookie! },
+      }),
+    );
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as { connected: { handle: string; provider: string } | null };
+    expect(statusJson.connected?.handle).toBe("kirk-pg");
+    expect(statusJson.connected?.provider).toBe("github");
+    const cliWithCookie = await oauthApp.fetch(
+      new Request("http://127.0.0.1:3433/auth/cli", { headers: { Cookie: connectedCookie! } }),
+    );
+    const cliWithCookieHtml = await cliWithCookie.text();
+    expect(cliWithCookieHtml).toContain("Connected in this browser");
+    expect(cliWithCookieHtml).toContain("@kirk-pg");
+    expect(cliWithCookieHtml).not.toContain('class="btn primary"');
     const copyJs = await oauthApp.fetch(new Request("http://127.0.0.1:3433/auth/copy.js"));
     expect(copyJs.status).toBe(200);
     expect(await copyJs.text()).toContain("data-copy-target");
@@ -1045,7 +1067,7 @@ describe("pgroast-web public companion API & security gates", () => {
     // 1. /auth/cli renders HTML sign-in helper
     const cliPage = await req("/auth/cli?port=54321&state=0123456789abcdef0123456789abcdef");
     expect(cliPage.status).toBe(200);
-    expect(await cliPage.text()).toContain("Sign in to PgRoast CLI");
+    expect(await cliPage.text()).toContain("Connect PgRoast CLI / Backoffice");
 
     // 1b. Unauthenticated cli-register is blocked with 403
     const unauthReg = await req("/api/v1/auth/cli-register", {

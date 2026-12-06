@@ -349,6 +349,8 @@ interface PatchPageData {
 
 const state = {
   tab: "brief" as TabId,
+  browserConnected: null as { handle: string; name: string; provider: string } | null,
+  browserConnectedLoaded: false,
   returnTab: "brief" as TabId,
   activePatchId: null as number | null,
   activeHackerSlug: null as string | null,
@@ -3381,26 +3383,45 @@ function buildBackofficeInstallPrompt(): string {
   return buildBoInstallPrompt(window.location.origin);
 }
 
+function ensureBrowserConnectedStatus(): void {
+  if (state.browserConnectedLoaded) return;
+  state.browserConnectedLoaded = true;
+  fetch("/api/v1/auth/browser-status", { headers: { Accept: "application/json" } })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d: { connected?: { handle: string; name: string; provider: string } | null } | null) => {
+      if (d && "connected" in d) {
+        state.browserConnected = d.connected ?? null;
+        if (state.tab === "connect") render();
+      }
+    })
+    .catch(() => {
+      // ignore
+    });
+}
+
 function renderConnectTab(): string {
   if (state.bootLoading && !state.health) {
     return renderConnectSkeleton();
   }
+  ensureBrowserConnectedStatus();
   const oauth = state.health?.oauth;
   const hubFlag = window.location.origin === "https://pgroast.dev" ? "" : ` --hub ${window.location.origin}`;
   const backofficeHref = getLocalBackofficeUrl();
   const agentPrompt = buildBackofficeInstallPrompt();
   const manualShellCmd = BACKOFFICE_MANUAL_COMMANDS;
+  const bc = state.browserConnected;
+  const bcProv = bc?.provider === "github" ? "GitHub" : bc?.provider === "google" ? "Google" : bc?.provider || "";
 
   return `
     <div class="page-head">
       <div class="page-head-main">
-        <div class="viz-kicker">Personal Backoffice Setup</div>
-        <h1 class="page-title">Install Your Personal Backoffice (2 Minutes)</h1>
-        <div class="page-sub">Default path: paste the prompt below into Claude Code, Codex, Cursor, or Antigravity. Everything runs locally on your machine.</div>
+        <div class="viz-kicker">Local CLI &amp; Personal Backoffice</div>
+        <h1 class="page-title">Connect Your Local CLI or Personal Backoffice</h1>
+        <div class="page-sub">PgRoast.dev is 100% public and needs no website login. Everything runs locally on your machine; authorizing GitHub or Google only issues a publish-only token for your local CLI or Backoffice.</div>
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary btn-sm" id="connect-copy-prompt-btn">Copy AI Agent Prompt</button>
-        <a class="btn btn-secondary btn-sm" href="/auth/cli">Sign in (GitHub / Google)</a>
+        <a class="btn btn-secondary btn-sm" href="/auth/cli">Authorize CLI / Backoffice</a>
         <a class="btn btn-secondary btn-sm" href="${esc(backofficeHref)}" target="_blank" rel="noopener" title="Already running bun run app:local on your laptop?">Open local ↗</a>
       </div>
     </div>
@@ -3471,8 +3492,19 @@ function renderConnectTab(): string {
 
       <div class="card">
         <div class="card-head">
-          <h3>Publish from CLI or Backoffice</h3>
+          <h3>Authorize Publishing (CLI &amp; Backoffice → Public)</h3>
+          ${bc ? `<span class="pill p-ok">@${esc(bc.handle)}${bcProv ? ` · ${esc(bcProv)}` : ""}</span>` : ""}
         </div>
+        ${
+          bc
+            ? `<div class="sheet-callout" style="margin-bottom:10px;font-size:12px;">
+                <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span>Authorized in this browser as <strong>@${esc(bc.handle)}</strong>${bcProv ? ` via ${esc(bcProv)}` : ""}. Local CLI stores its own token in <code class="mono">~/.pgroast/auth.json</code> (<code class="mono">npx pgroast whoami</code>).</span>
+                  <button type="button" class="btn btn-ghost btn-sm" id="connect-forget-browser-btn">Forget in browser</button>
+                </div>
+              </div>`
+            : ""
+        }
         ${
           oauth?.githubConfigured || oauth?.googleConfigured
             ? `
@@ -3484,7 +3516,7 @@ function renderConnectTab(): string {
           <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast publish out/cf-7388${esc(hubFlag)}">Copy</button>
         </div>
         <div class="muted" style="font-size:12.5px;margin-bottom:6px;">
-          <strong>2. Or log in once</strong> (saves <code class="mono">~/.pgroast/auth.json</code> automatically):
+          <strong>2. Or authorize CLI once</strong> (saves <code class="mono">~/.pgroast/auth.json</code> automatically):
         </div>
         <div class="cli-bar" style="margin-bottom:10px;">
           <code class="mono cli-bar-cmd">npx pgroast login${esc(hubFlag)}</code>
@@ -3498,11 +3530,11 @@ function renderConnectTab(): string {
           <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast 7388 --level light --publish${esc(hubFlag)}">Copy</button>
         </div>
         <div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;margin-bottom:8px;">
-          <strong>Using Personal Backoffice or a remote SSH box?</strong> Sign in below to get a copy-paste login command &amp; Backoffice token:
+          <strong>Need a manual publish token (Personal Backoffice Settings or remote SSH)?</strong> Choose either provider below:
         </div>
         <div class="sheet-actions" style="margin-bottom:4px;">
-          ${oauth?.githubConfigured ? `<a class="btn btn-secondary btn-lg" href="/auth/github">Sign in with GitHub</a>` : ""}
-          ${oauth?.googleConfigured ? `<a class="btn btn-secondary btn-lg" href="/auth/google">Sign in with Google</a>` : ""}
+          ${oauth?.githubConfigured ? `<a class="btn btn-secondary btn-lg" href="/auth/github">Authorize with GitHub</a>` : ""}
+          ${oauth?.googleConfigured ? `<a class="btn btn-secondary btn-lg" href="/auth/google">Authorize with Google</a>` : ""}
         </div>
         `
             : `
@@ -4747,6 +4779,15 @@ function render(): void {
   });
   document.getElementById("dev-copy-token-btn")?.addEventListener("click", (ev) => {
     copyTextWithFeedback(ev.currentTarget as HTMLElement, state.mintedToken, "Copy token");
+  });
+  document.getElementById("connect-forget-browser-btn")?.addEventListener("click", async () => {
+    try {
+      await fetch("/api/v1/auth/forget", { method: "POST" });
+    } catch {
+      // ignore
+    }
+    state.browserConnected = null;
+    render();
   });
   document.getElementById("cli-reg-mint-btn")?.addEventListener("click", async () => {
     const handle = (document.getElementById("cli-reg-handle") as HTMLInputElement | null)?.value.trim() || "";
