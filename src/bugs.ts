@@ -600,7 +600,7 @@ export function parseBugsArgs(argv: string[]): BugsTriageOptions | "help" {
     else if (flag === "--backend") {
       const b = val(flag, inline).toLowerCase();
       if (b !== "claude" && b !== "codex" && b !== "agy" && b !== "opencode" && b !== "cursor" && b !== "dual") {
-        throw new Error("--backend must be claude, codex, agy, or dual");
+        throw new Error("--backend must be claude, codex, agy, opencode, cursor, or dual");
       }
       o.backend = b;
     } else throw new Error(`unknown option ${flag} for bugs`);

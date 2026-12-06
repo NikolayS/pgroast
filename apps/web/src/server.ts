@@ -1530,7 +1530,7 @@ export async function createWebHandler(opts?: {
         const rl = enforceRateLimit(`contribute:${getClientIp(req)}`);
         if (rl) return rl;
         const rawBackend = (url.searchParams.get("backend") || "claude").toLowerCase().trim();
-        const allowedBackends = new Set(["claude", "codex", "agy", "dual"]);
+        const allowedBackends = new Set(["claude", "codex", "agy", "opencode", "cursor", "dual"]);
         const backend = allowedBackends.has(rawBackend) ? rawBackend : "claude";
         const rawStrategy = (url.searchParams.get("strategy") || "unroasted-first").toLowerCase().trim();
         const strategy =

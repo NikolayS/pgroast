@@ -210,7 +210,7 @@ export function parseArgs(argv: string[]): CliArgs | "help" | "version" {
       case "--backend": {
         const b = value(flag, inline).toLowerCase();
         if (!(BACKENDS as readonly string[]).includes(b)) {
-          throw new Error("--backend must be claude, codex, agy, or dual");
+          throw new Error("--backend must be claude, codex, agy, opencode, cursor, or dual");
         }
         a.backend = b as BackendName;
         break;

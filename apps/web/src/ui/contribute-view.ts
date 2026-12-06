@@ -88,7 +88,7 @@ export function buildQuotaAgentPrompt(origin: string): string {
     `2. Initialize the auto-contribute config pointing at ${origin}:`,
     `   npx pgroast contribute --init --hub ${origin}`,
     "3. Ask me for:",
-    "   - Which AI CLIs to enable (claude, codex, agy) and each subscription's weekly reset day/hour (UTC)",
+    "   - Which AI CLIs to enable (claude, codex, agy, opencode, cursor) and each subscription's weekly reset day/hour (UTC)",
     "   - How many hours before reset to start (default: 18) and max patches per window (default: 5)",
     "   - Whether to auto-publish sanitized roasts to the Public App (default is local-only)",
     "4. Run `npx pgroast contribute --status` and `npx pgroast contribute --dry-run` so I can verify the next queued patch and reviewer archetype.",
@@ -394,6 +394,8 @@ export function renderContributeTab(params: {
               <option value="claude" ${previewBackend === "claude" ? "selected" : ""}>claude</option>
               <option value="codex" ${previewBackend === "codex" ? "selected" : ""}>codex</option>
               <option value="agy" ${previewBackend === "agy" ? "selected" : ""}>agy (Antigravity)</option>
+              <option value="opencode" ${previewBackend === "opencode" ? "selected" : ""}>opencode</option>
+              <option value="cursor" ${previewBackend === "cursor" ? "selected" : ""}>cursor (Cursor CLI)</option>
             </select>
           </label>
           <label>

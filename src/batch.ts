@@ -270,7 +270,7 @@ export function parseBatchArgs(argv: string[]): BatchOptions {
     }
     else if (tok === "--backend") {
       const b = value(tok).toLowerCase();
-      if (!(BACKENDS as readonly string[]).includes(b)) throw new Error("--backend must be claude, codex, agy, or dual");
+      if (!(BACKENDS as readonly string[]).includes(b)) throw new Error("--backend must be claude, codex, agy, opencode, cursor, or dual");
       o.backend = b as BackendName;
     } else if (tok === "--roast-level" || tok === "--level") {
       const lv = value(tok).toLowerCase();
@@ -306,7 +306,7 @@ const BATCH_USAGE = `Usage: pgroast batch <commitfest-number> --out DIR [options
   --limit K          Roast at most K entries
   --concurrency N    Parallel workers (default: 3)
   --only id,id       Roast only specific CommitFest patch IDs
-  --backend NAME     claude, codex, agy, or dual
+  --backend NAME     claude, codex, agy, opencode, cursor, or dual
   --level L          light, medium (default), or dark
   --flavour NAME     Reviewer archetype slug (default: default)
   --focus TEXT       Extra steering prompt / specific areas to scrutinize (alias: --steer)

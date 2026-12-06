@@ -223,13 +223,20 @@ export function onPath(bin: string): string | null {
   return null;
 }
 
+/** True when running inside a Cursor IDE / Cursor Agent shell environment. */
+export function isInsideCursorIde(env: Env = process.env): boolean {
+  if (env.CURSOR_TRACE_ID || env.CURSOR_AGENT || env.CURSOR_CLI) return true;
+  const askpass = (env.VSCODE_GIT_ASKPASS_NODE || env.VSCODE_GIT_ASKPASS_MAIN || env.VSCODE_IPC_HOOK_CLI || "").toLowerCase();
+  return askpass.includes("cursor");
+}
+
 /** Resolve the Cursor headless agent CLI binary (`PGROAST_CURSOR_BIN`, `cursor-agent`, or `agent`). */
 export function resolveCursorBin(env: Env = process.env, which: (b: string) => string | null = onPath): string | null {
   if (env.PGROAST_CURSOR_BIN?.trim()) return which(env.PGROAST_CURSOR_BIN.trim());
   return which("cursor-agent") ?? which("agent");
 }
 
-/** --backend / PGROAST_BACKEND, else claude when installed, else codex, else agy, else opencode, else cursor. */
+/** --backend / PGROAST_BACKEND, else prefers cursor inside Cursor IDE, else claude, codex, agy, opencode, cursor. */
 export function pickBackend(flag: string | undefined, env: Env = process.env, which: (b: string) => string | null = onPath): BackendName {
   const want = (flag ?? env.PGROAST_BACKEND ?? "").trim().toLowerCase();
   if (want) {
@@ -238,13 +245,24 @@ export function pickBackend(flag: string | undefined, env: Env = process.env, wh
     }
     return want as BackendName;
   }
+  const inCursor = isInsideCursorIde(env);
+  if (inCursor && resolveCursorBin(env, which)) return "cursor";
   if (which("claude")) return "claude";
   if (which("codex")) return "codex";
   if (which("agy")) return "agy";
   if (which("opencode")) return "opencode";
   if (resolveCursorBin(env, which)) return "cursor";
+  if (inCursor) {
+    throw new Error(
+      "running inside Cursor IDE, but no headless AI CLI (`agent` / `cursor-agent`) is on PATH.\n" +
+        "Either roast right inside Cursor IDE with zero CLI install:\n" +
+        "  npx pgroast prepare <CF_ID> --level light\n" +
+        "Or install Cursor CLI once:\n" +
+        "  curl https://cursor.com/install -fsS | bash && agent login",
+    );
+  }
   throw new Error(
-    "none of the claude, codex, agy, opencode, or cursor (`agent` / `cursor-agent`) CLIs is on PATH: install one and sign in (run `pgroast doctor`)",
+    "none of the claude, codex, agy, opencode, or cursor (`agent` / `cursor-agent`) CLIs is on PATH: install one and sign in (run `pgroast doctor`), or use `npx pgroast prepare <CF_ID>` with your IDE chat",
   );
 }
 

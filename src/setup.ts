@@ -22,7 +22,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { gunzipSync } from "node:zlib";
 import { parseDsn } from "./corpus/db.ts";
-import { CLI_BACKENDS, onPath, resolveCursorBin, type BackendName, type SingleBackendName } from "./roast/llm.ts";
+import { CLI_BACKENDS, isInsideCursorIde, onPath, resolveCursorBin, type BackendName, type SingleBackendName } from "./roast/llm.ts";
 import { detectLocalPgRepo } from "./roast/verify.ts";
 import { DEFAULT_HUB_URL, resolvePublishToken } from "./publish.ts";
 import { REPO_ROOT } from "./thread/fetch.ts";
@@ -418,17 +418,20 @@ export async function probeEnvironment(env: Record<string, string | undefined> =
   });
 
   const foundNames = aiClis.filter((c) => c.found).map((c) => c.name);
-  const recommendedBackend: BackendName | null = foundNames.includes("claude")
-    ? "claude"
-    : foundNames.includes("cursor")
+  const recommendedBackend: BackendName | null =
+    isInsideCursorIde(env) && foundNames.includes("cursor")
       ? "cursor"
-      : foundNames.includes("opencode")
-        ? "opencode"
-        : foundNames.includes("agy")
-          ? "agy"
-          : foundNames.includes("codex")
-            ? "codex"
-            : null;
+      : foundNames.includes("claude")
+        ? "claude"
+        : foundNames.includes("cursor")
+          ? "cursor"
+          : foundNames.includes("opencode")
+            ? "opencode"
+            : foundNames.includes("agy")
+              ? "agy"
+              : foundNames.includes("codex")
+                ? "codex"
+                : null;
 
   // 2. Detect Postgres client tools & container runtimes
   const psqlBin = findPostgresBin("psql");

@@ -313,7 +313,8 @@ export function renderDocsTab(params: {
     { cmd: "npx pgroast init", desc: "Guided cross-platform setup (zero-DB, Homebrew, Postgres.app, Linux, Windows/WSL, Docker/Podman, or custom DSN)" },
     { cmd: "npx pgroast init --yes", desc: "Zero-prompt auto-configuration — detects your AI CLI & Postgres setup and saves ~/.pgroast/config.json" },
     { cmd: "npx pgroast init --agent", desc: "Print a ready-to-paste onboarding prompt with your machine probe for Claude Code / Codex / Cursor / agy" },
-    { cmd: "npx pgroast doctor", desc: "Check installed AI CLIs (claude, codex, agy) and your local login status" },
+    { cmd: "npx pgroast doctor", desc: "Check installed AI CLIs (claude, codex, agy, opencode, cursor) and your local login status" },
+    { cmd: "npx pgroast prepare 7388 --level light", desc: "Zero-CLI mode: write PROMPT.md so Cursor IDE / Windsurf chat can roast directly" },
     { cmd: "npx pgroast 7388 --level light", desc: "Roast one patch locally (idea, thread & 2,547 precedents — no account or Postgres needed)" },
     { cmd: "npx pgroast page ./pgroast-out/cf-7388/roast.json", desc: "Render a self-contained HTML report locally (zero LLM calls)" },
     { cmd: "npx pgroast 7388 --level medium --flavour edge-case-hunter", desc: "Code-aware roast: idea scrutiny + C/H/SQL diffs + git apply + meson compile + targeted tests" },
@@ -358,7 +359,7 @@ export function renderDocsTab(params: {
           <div class="viz-kicker">Step-by-Step Tutorial</div>
           <h2>Roast One Postgres Patch in 5 Minutes</h2>
           <div class="dim" style="font-size:12.5px;margin-top:3px;">
-            <strong>No Bun, no Backoffice, no account, and nothing leaves your machine.</strong> You only need <strong>Node.js &ge; 18 (<code class="mono">npx</code>)</strong> and one logged-in AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, or <code class="mono">agy</code>).
+            <strong>No Bun, no Backoffice, no account, and nothing leaves your machine.</strong> You only need <strong>Node.js &ge; 18 (<code class="mono">npx</code>)</strong> and either one logged-in AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, <code class="mono">agy</code>, <code class="mono">opencode</code>, or <code class="mono">cursor</code>) or <code class="mono">npx pgroast prepare</code> inside Cursor IDE.
           </div>
         </div>
         <span class="pill p-ok">Uses your Claude / Codex login · Zero API keys</span>
@@ -388,7 +389,7 @@ export function renderDocsTab(params: {
             <strong>Run guided setup (or check CLIs)</strong>
           </div>
           <p class="muted" style="font-size:12.5px;margin:0;line-height:1.5;">
-            Detects Node.js, your AI CLI login (<code class="mono">claude</code>, <code class="mono">codex</code>, or <code class="mono">agy</code>), and local/container Postgres — or picks zero-DB mode with no Postgres needed.
+            Detects Node.js, your AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, <code class="mono">agy</code>, <code class="mono">opencode</code>, or <code class="mono">cursor</code>), and local/container Postgres — or picks zero-DB mode with no Postgres needed.
           </p>
           <div class="qs-cmd">
             <code class="mono">npx pgroast init</code>
@@ -494,6 +495,8 @@ export function renderDocsTab(params: {
             <option value="claude" selected>claude (Claude Code CLI)</option>
             <option value="codex">codex (OpenAI Codex CLI)</option>
             <option value="agy">agy (Antigravity CLI)</option>
+            <option value="opencode">opencode (OpenCode CLI)</option>
+            <option value="cursor">cursor (Cursor CLI agent)</option>
             <option value="dual">dual (Claude + agy)</option>
           </select>
         </label>

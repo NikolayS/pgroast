@@ -345,7 +345,7 @@ export async function runContributeCycle(opts: {
   };
 
   if (targetBackends.length === 0) {
-    log("No AI backends are enabled in contribute.json. Enable claude, codex, or agy first.");
+    log("No AI backends are enabled in contribute.json. Enable claude, codex, agy, opencode, or cursor first.");
     return summary;
   }
 
@@ -535,7 +535,7 @@ Modes:
   --auto             For hourly cron: only roasts backends currently inside pre-reset window
 
 Options:
-  --backend NAME     claude, codex, or agy (default: all enabled backends in config)
+  --backend NAME     claude, codex, agy, opencode, or cursor (default: all enabled backends in config)
   --model NAME       Override model for the run (e.g. gpt-6.2-astra, opus)
   --effort LEVEL     Reasoning effort for claude/codex (low, medium, high, xhigh, max)
   --strategy S       unroasted-first | cross-model-second-opinion | ready-for-committer

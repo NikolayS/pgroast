@@ -1736,11 +1736,17 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     expect(modelsFromEnv({}, "opencode").roaster).toBe(OPENCODE_DEFAULT);
     expect(modelsFromEnv({ PGROAST_OPENCODE_MODEL: "anthropic/claude-opus-4-5" }, "opencode").roaster).toBe("anthropic/claude-opus-4-5");
 
-    // Auto-picks opencode or cursor when installed on PATH
+    // Auto-picks opencode or cursor when installed on PATH, and prefers cursor inside Cursor IDE even if claude is also installed
     expect(pickBackend(undefined, {}, (b) => (b === "opencode" ? "/usr/local/bin/opencode" : null))).toBe("opencode");
     expect(pickBackend("opencode", {}, () => null)).toBe("opencode");
     expect(pickBackend(undefined, {}, (b) => (b === "agent" ? "/usr/local/bin/agent" : null))).toBe("cursor");
     expect(pickBackend(undefined, {}, (b) => (b === "cursor-agent" ? "/usr/local/bin/cursor-agent" : null))).toBe("cursor");
+    expect(
+      pickBackend(undefined, { CURSOR_TRACE_ID: "trace-1" }, (b) =>
+        b === "claude" ? "/usr/local/bin/claude" : b === "agent" ? "/usr/local/bin/agent" : null,
+      ),
+    ).toBe("cursor");
+    expect(() => pickBackend(undefined, { CURSOR_TRACE_ID: "trace-1" }, () => null)).toThrow(/pgroast prepare/);
     expect(pickBackend("cursor", {}, () => null)).toBe("cursor");
 
     // OpenCode args + JSONL stream parser + no-tools guard
