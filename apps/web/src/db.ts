@@ -711,12 +711,19 @@ export class WebDatabase {
 
   private async linkContributorAlias(aliasId: number, canonicalId: number): Promise<void> {
     if (aliasId === canonicalId) return;
-    const canonRows = (await this.sql.unsafe(
-      `SELECT id, handle, name, avatar_url FROM ${this.t("contributors")} WHERE id = $1`,
-      [canonicalId],
-    )) as Array<{ id: number; handle: string; name: string; avatar_url: string }>;
+    const [canonRows, aliasRows] = await Promise.all([
+      this.sql.unsafe(
+        `SELECT id, handle, name, avatar_url FROM ${this.t("contributors")} WHERE id = $1`,
+        [canonicalId],
+      ) as Promise<Array<{ id: number; handle: string; name: string; avatar_url: string }>>,
+      this.sql.unsafe(
+        `SELECT id, handle FROM ${this.t("contributors")} WHERE id = $1`,
+        [aliasId],
+      ) as Promise<Array<{ id: number; handle: string }>>,
+    ]);
     const canon = canonRows[0];
-    if (!canon) return;
+    const alias = aliasRows[0];
+    if (!canon || !alias) return;
     await this.sql.unsafe(
       `UPDATE ${this.t("contributors")} SET canonical_id = $1 WHERE id = $2 OR canonical_id = $2`,
       [canonicalId, aliasId],
@@ -727,8 +734,8 @@ export class WebDatabase {
            contributor_handle = $2,
            contributor_name = CASE WHEN $3 != '' THEN $3 ELSE contributor_name END,
            contributor_avatar = CASE WHEN $4 != '' THEN $4 ELSE contributor_avatar END
-       WHERE contributor_id = $5`,
-      [canon.id, canon.handle, canon.name, canon.avatar_url || "", aliasId],
+       WHERE contributor_id = $5 OR LOWER(contributor_handle) = LOWER($6)`,
+      [canon.id, canon.handle, canon.name, canon.avatar_url || "", aliasId, alias.handle],
     );
   }
 
