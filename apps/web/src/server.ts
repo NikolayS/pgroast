@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { BRIEF_SCRIPT_SHA256, renderBriefMarkdown, renderInteractiveBriefHtml } from "./brief.ts";
 import { loadWebConfig, WEB_ROOT, type WebConfig } from "./config.ts";
+import { readBuildInfo } from "../../../src/build-info.ts";
 import { WebDatabase, type PublicEntryRecord } from "./db.ts";
 import {
   getHackerProfileBySlug,
@@ -27,14 +28,8 @@ function parsePositivePgInt(raw: unknown): number | null {
   return n;
 }
 
-const ROOT_PKG_VERSION: string = (() => {
-  try {
-    const pkg = JSON.parse(readFileSync(join(WEB_ROOT, "..", "..", "package.json"), "utf8")) as { version?: string };
-    return pkg.version || "0.3.0";
-  } catch {
-    return "0.3.0";
-  }
-})();
+const BUILD_INFO = readBuildInfo(join(WEB_ROOT, "..", ".."));
+const ROOT_PKG_VERSION: string = BUILD_INFO.version;
 
 const BOT_UA_RE = /\b(?:bot|crawl|spider|slurp|mediapartners|facebookexternalhit|twitterbot|telegrambot|slackbot|whatsapp|curl|wget|python-requests|go-http-client|headless|uptime|pingdom|datadog)\b/i;
 
@@ -772,6 +767,8 @@ export async function createWebHandler(opts?: {
       ok: true,
       app: "pgroast-web",
       version: ROOT_PKG_VERSION,
+      buildDate: BUILD_INFO.buildDate,
+      gitSha: BUILD_INFO.gitSha,
       database: { version: pgMajor, database: pgInfo.database },
       counts,
       views,
@@ -1642,6 +1639,8 @@ export async function createWebHandler(opts?: {
             ok: true,
             app: "pgroast-web",
             version: ROOT_PKG_VERSION,
+            buildDate: BUILD_INFO.buildDate,
+            gitSha: BUILD_INFO.gitSha,
             database: { version: pgMajor, database: pgInfo.database },
             counts,
             views,

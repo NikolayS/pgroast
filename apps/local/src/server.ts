@@ -43,6 +43,7 @@ import { getActiveSkills } from "./services/skills.ts";
 import { exportFrozenStaticSnapshot } from "./services/snapshot.ts";
 import { buildStatsReport } from "./services/stats.ts";
 import { applyBackofficeUpdate, checkForBackofficeUpdate } from "./services/updater.ts";
+import { readBuildInfo } from "../../../src/build-info.ts";
 import {
   buildShortlistAndTop50,
   renderShortlistDigestMarkdown,
@@ -50,14 +51,8 @@ import {
 } from "./services/shortlist.ts";
 import type { DraftAttachment, RoastJson } from "./types.ts";
 
-const ROOT_PKG_VERSION: string = (() => {
-  try {
-    const pkg = JSON.parse(readFileSync(join(APP_ROOT, "..", "..", "package.json"), "utf8")) as { version?: string };
-    return pkg.version || "0.3.0";
-  } catch {
-    return "0.3.0";
-  }
-})();
+const BUILD_INFO = readBuildInfo(join(APP_ROOT, "..", ".."));
+const ROOT_PKG_VERSION: string = BUILD_INFO.version;
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -233,6 +228,8 @@ export async function createAppHandler(opts?: {
           ok: true,
           app: "pgroast-app",
           version: ROOT_PKG_VERSION,
+          buildDate: BUILD_INFO.buildDate,
+          gitSha: BUILD_INFO.gitSha,
           host: "127.0.0.1",
           port: activePort,
           database: pgInfo,

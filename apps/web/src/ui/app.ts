@@ -169,6 +169,8 @@ interface PageViewsInfo {
 
 interface HealthInfo {
   version?: string;
+  buildDate?: string;
+  gitSha?: string;
   database: { version: string; database: string };
   counts: { briefs: number; entries: number; opinions: number };
   views?: { total: number; last24h: number; last7d: number };
@@ -1036,9 +1038,21 @@ function renderFooterDbInfo(): void {
   const f = document.getElementById("footer-db-info");
   if (!f || !health) return;
   const ver = health.version ? `v${health.version}` : "";
-  const verLink = ver
-    ? `<a class="footer-ver mono" href="https://github.com/NikolayS/pgroast/releases/tag/${encodeURIComponent(ver)}" target="_blank" rel="noopener">${esc(ver)}</a> · `
-    : "";
+  const buildParts: string[] = [];
+  if (ver) {
+    buildParts.push(
+      `<a class="footer-ver mono" href="https://github.com/NikolayS/pgroast/releases/tag/${encodeURIComponent(ver)}" target="_blank" rel="noopener">${esc(ver)}</a>`,
+    );
+  }
+  if (health.buildDate) {
+    buildParts.push(`<span class="mono">${esc(health.buildDate)}</span>`);
+  }
+  if (health.gitSha) {
+    buildParts.push(
+      `<a class="footer-ver mono" href="https://github.com/NikolayS/pgroast/commit/${encodeURIComponent(health.gitSha)}" target="_blank" rel="noopener" title="Commit ${esc(health.gitSha)} on GitHub">${esc(health.gitSha)}</a>`,
+    );
+  }
+  const verLink = buildParts.length ? `${buildParts.join(" · ")} · ` : "";
   const viewTotal = safeInt(state.views?.total ?? health.views?.total ?? 0);
   const viewsPart = ` · <a class="footer-ver" href="/stats#site-traffic" id="footer-views-link">${viewTotal} view${viewTotal === 1 ? "" : "s"}</a>`;
   f.innerHTML = `${verLink}${esc(health.database.version || "PostgreSQL")} · ${safeInt(health.counts.entries)} entries · ${safeInt(health.counts.opinions)} roasts${viewsPart}`;

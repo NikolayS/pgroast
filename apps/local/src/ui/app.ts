@@ -919,6 +919,8 @@ function updateSidebarIdentity(): void {
 async function loadHealth(): Promise<void> {
   const data = await api<{
     version?: string;
+    buildDate?: string;
+    gitSha?: string;
     entriesCount: number;
     verdictStats: Record<string, number>;
     cfAuth: CfAuthStatus;
@@ -931,7 +933,16 @@ async function loadHealth(): Promise<void> {
   const verEl = document.getElementById("sidebar-version");
   if (verEl && data.version) {
     const tag = `v${data.version}`;
-    verEl.innerHTML = `<a href="https://github.com/NikolayS/pgroast/releases/tag/${encodeURIComponent(tag)}" target="_blank" rel="noopener" title="Release notes on GitHub">pgroast ${esc(tag)}</a>`;
+    const parts = [
+      `<a href="https://github.com/NikolayS/pgroast/releases/tag/${encodeURIComponent(tag)}" target="_blank" rel="noopener" title="Release notes on GitHub">pgroast ${esc(tag)}</a>`,
+    ];
+    if (data.buildDate) parts.push(`<span class="mono">${esc(data.buildDate)}</span>`);
+    if (data.gitSha) {
+      parts.push(
+        `<a class="mono" href="https://github.com/NikolayS/pgroast/commit/${encodeURIComponent(data.gitSha)}" target="_blank" rel="noopener" title="Commit ${esc(data.gitSha)} on GitHub">${esc(data.gitSha)}</a>`,
+      );
+    }
+    verEl.innerHTML = parts.join(" · ");
   }
   state.stats = data.verdictStats;
   state.cfAuth = data.cfAuth;
