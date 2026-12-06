@@ -81,12 +81,13 @@ const ARCHETYPE_LABELS: Record<string, string> = {
 };
 
 export function buildQuotaAgentPrompt(origin: string): string {
+  const hubFlag = origin.replace(/\/$/, "") === "https://pgroast.dev" ? "" : ` --hub ${origin}`;
   return [
-    "Set up PgRoast weekly quota auto-contribute on this machine so unused weekly OAuth quota (Claude, Codex, or Antigravity) roasts open Postgres CommitFest patches right before reset:",
+    "Set up PgRoast weekly quota auto-contribute on this machine so unused weekly OAuth quota (Claude, Codex, Antigravity, OpenCode, or Cursor) roasts open Postgres CommitFest patches right before reset:",
     "",
     "1. Run `npx pgroast@latest doctor` (requires Node.js >= 18; no Bun or repo clone needed) to see which AI CLIs are signed in.",
     `2. Initialize the auto-contribute config pointing at ${origin}:`,
-    `   npx pgroast@latest contribute --init --hub ${origin}`,
+    `   npx pgroast@latest contribute --init${hubFlag}`,
     "3. Ask me for:",
     "   - Which AI CLIs to enable (claude, codex, agy, opencode, cursor) and each subscription's weekly reset day/hour (UTC)",
     "   - How many hours before reset to start (default: 18) and max patches per window (default: 5)",
@@ -483,7 +484,7 @@ export function renderContributeTab(params: {
             <button type="button" class="btn btn-ghost btn-sm" id="contrib-goto-docs-btn">Full CLI docs →</button>
           </div>
           <pre class="agent-prompt-pre mono"># 1. Generate ~/.pgroast/contribute.json for installed CLIs
-npx pgroast@latest contribute --init --hub ${esc(origin)}
+npx pgroast@latest contribute --init${origin.replace(/\/$/, "") === "https://pgroast.dev" ? "" : ` --hub ${esc(origin)}`}
 
 # 2. Check live CommitFest progress + reset countdown
 npx pgroast@latest contribute --status

@@ -231,9 +231,9 @@ const ALL_FEATURES: FeatureDocItem[] = [
     category: "cli",
     categoryLabel: "CLI (npx pgroast@latest)",
     title: "CLI Publish & Weekly Quota Auto-Contribute",
-    summary: "Publish any local `roast.json` directly to the Public App (`npx pgroast@latest publish`) or automate weekly quota remainder roasting (`npx pgroast@latest contribute --init|--status|--dry-run|--once|--auto`).",
+    summary: "Connect CLI via GitHub/Google OAuth (`npx pgroast@latest login` / `logout` / `whoami`), publish any local roast (`npx pgroast@latest publish`), or automate weekly quota roasting (`npx pgroast@latest contribute`).",
     status: "live",
-    cliSnippet: "npx pgroast@latest publish ./out/cf-5879/roast.json",
+    cliSnippet: "npx pgroast@latest publish ./pgroast-out/cf-5879",
   },
   {
     id: "cli-doctor-db",
@@ -242,7 +242,7 @@ const ALL_FEATURES: FeatureDocItem[] = [
     title: "Environment Doctor, Precedent DB Loader & Static HTML Cards",
     summary: "Check installed AI CLIs and subscription logins (`doctor`), load the 2,547-row precedent index into local Postgres (`init-db`), and render standalone HTML cards (`page`).",
     status: "live",
-    cliSnippet: "npx pgroast@latest doctor && npx pgroast@latest init-db",
+    cliSnippet: "npx pgroast@latest init && npx pgroast@latest doctor",
   },
 
   // Privacy & Safety
