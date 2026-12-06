@@ -3386,6 +3386,7 @@ function renderConnectTab(): string {
     return renderConnectSkeleton();
   }
   const oauth = state.health?.oauth;
+  const hubFlag = window.location.origin === "https://pgroast.dev" ? "" : ` --hub ${window.location.origin}`;
   const backofficeHref = getLocalBackofficeUrl();
   const agentPrompt = buildBackofficeInstallPrompt();
   const manualShellCmd = BACKOFFICE_MANUAL_COMMANDS;
@@ -3478,22 +3479,22 @@ function renderConnectTab(): string {
           <strong>1. Publish an existing local roast</strong> (0 AI tokens burned — opens browser automatically on first run, no token copy-paste):
         </div>
         <div class="cli-bar" style="margin-bottom:10px;">
-          <code class="mono cli-bar-cmd">npx pgroast publish out/cf-7388 --hub ${esc(window.location.origin)}</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast publish out/cf-7388 --hub ${esc(window.location.origin)}">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast publish out/cf-7388${esc(hubFlag)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast publish out/cf-7388${esc(hubFlag)}">Copy</button>
         </div>
         <div class="muted" style="font-size:12.5px;margin-bottom:6px;">
           <strong>2. Or log in once</strong> (saves <code class="mono">~/.pgroast/auth.json</code> automatically):
         </div>
         <div class="cli-bar" style="margin-bottom:10px;">
-          <code class="mono cli-bar-cmd">npx pgroast login --hub ${esc(window.location.origin)}</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast login --hub ${esc(window.location.origin)}">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast login${esc(hubFlag)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast login${esc(hubFlag)}">Copy</button>
         </div>
         <div class="muted" style="font-size:12.5px;margin-bottom:6px;">
           <strong>3. Or roast &amp; publish a new patch in one step:</strong>
         </div>
         <div class="cli-bar" style="margin-bottom:12px;">
-          <code class="mono cli-bar-cmd">npx pgroast 7388 --level light --publish --hub ${esc(window.location.origin)}</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast 7388 --level light --publish --hub ${esc(window.location.origin)}">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast 7388 --level light --publish${esc(hubFlag)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast 7388 --level light --publish${esc(hubFlag)}">Copy</button>
         </div>
         <div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;margin-bottom:8px;">
           <strong>Using Personal Backoffice or a remote SSH box?</strong> Sign in below to get a copy-paste login command &amp; Backoffice token:
@@ -3508,10 +3509,10 @@ function renderConnectTab(): string {
           <strong>From CLI (works locally &amp; over SSH):</strong> save your publish token once, then publish any roast:
         </div>
         <div class="cli-bar" style="margin-bottom:10px;">
-          <code class="mono cli-bar-cmd">npx pgroast login --hub ${esc(window.location.origin)} --token pgroast_pub_YOUR_TOKEN</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast login --hub ${esc(window.location.origin)} --token pgroast_pub_YOUR_TOKEN">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast login${esc(hubFlag)} --token pgroast_pub_YOUR_TOKEN</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast login${esc(hubFlag)} --token pgroast_pub_YOUR_TOKEN">Copy</button>
         </div>
-        <div class="muted" style="font-size:12px;margin-bottom:10px;">Ask the hub admin for a publish-only token (issued via <code class="mono">bun run web:mint-token</code>) or invite code (<code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --invite CODE</code>).</div>
+        <div class="muted" style="font-size:12px;margin-bottom:10px;">Ask the hub admin for a publish-only token (issued via <code class="mono">bun run web:mint-token</code>) or invite code (<code class="mono">npx pgroast login${esc(hubFlag)} --invite CODE</code>).</div>
         `
         }
         ${

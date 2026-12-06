@@ -63,6 +63,12 @@ export function formatCloudflareAccessError(hubBase: string): string {
 export const DEFAULT_HUB_URL = "https://pgroast.dev";
 export const AUTH_FILE_PATH = join(homedir(), ".pgroast", "auth.json");
 
+function normalizeHubUrl(raw?: string): string {
+  const s = (raw || "").trim().replace(/\/$/, "");
+  if (!s || /^https?:\/\/pgroast\.postgres\.ai(?:\/|$)/i.test(s)) return DEFAULT_HUB_URL;
+  return s;
+}
+
 export interface SavedAuth {
   hubUrl: string;
   token: string;
@@ -82,7 +88,7 @@ export function loadSavedAuth(authFilePath: string = AUTH_FILE_PATH): SavedAuth 
     const cfAccessClientSecret = typeof raw.cfAccessClientSecret === "string" ? raw.cfAccessClientSecret.trim() : "";
     if (!token && !(cfAccessClientId && cfAccessClientSecret)) return null;
     return {
-      hubUrl: typeof raw.hubUrl === "string" && raw.hubUrl.trim() ? raw.hubUrl.trim() : DEFAULT_HUB_URL,
+      hubUrl: normalizeHubUrl(typeof raw.hubUrl === "string" ? raw.hubUrl : ""),
       token,
       handle: typeof raw.handle === "string" && raw.handle.trim() ? raw.handle.trim() : undefined,
       name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : undefined,
@@ -145,7 +151,7 @@ export function resolvePublishToken(
       if (existsSync(contribPath)) {
         const cfg = JSON.parse(readFileSync(contribPath, "utf8")) as { publishToken?: string; hubUrl?: string };
         if (cfg.publishToken?.trim()) {
-          return { token: cfg.publishToken.trim(), source: contribPath, hubUrl: cfg.hubUrl };
+          return { token: cfg.publishToken.trim(), source: contribPath, hubUrl: normalizeHubUrl(cfg.hubUrl) };
         }
       }
     } catch {
@@ -593,10 +599,7 @@ export async function ensurePublishAuth(opts: {
   const authPath = opts.authFilePath ?? AUTH_FILE_PATH;
   const resolved = resolvePublishToken(opts.explicitToken, authPath);
   const envHub = authPath === AUTH_FILE_PATH ? process.env.PGROAST_PUBLIC_HUB_URL : "";
-  const rawSavedHub = resolved.hubUrl && /pgroast\.postgres\.ai/i.test(resolved.hubUrl) ? "" : resolved.hubUrl;
-  const hubBase = (opts.hubUrl || envHub || rawSavedHub || DEFAULT_HUB_URL)
-    .trim()
-    .replace(/\/$/, "");
+  const hubBase = normalizeHubUrl(opts.hubUrl || envHub || resolved.hubUrl || DEFAULT_HUB_URL);
   const inviteCode = (opts.inviteCode ?? (authPath === AUTH_FILE_PATH ? process.env.PGROAST_INVITE_CODE : "") ?? "").trim();
 
   if (!opts.forceNew && resolved.token) {
@@ -720,7 +723,7 @@ Options:
 export async function publishMain(argv: string[]): Promise<number> {
   let target = "";
   const resolved = resolvePublishToken();
-  let hubUrl = process.env.PGROAST_PUBLIC_HUB_URL || resolved.hubUrl || DEFAULT_HUB_URL;
+  let hubUrl = normalizeHubUrl(process.env.PGROAST_PUBLIC_HUB_URL || resolved.hubUrl || DEFAULT_HUB_URL);
   let token = resolved.token;
   let cfIdOverride: number | undefined;
   let dryRun = false;

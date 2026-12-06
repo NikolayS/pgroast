@@ -6,6 +6,7 @@
 
 export function buildBackofficeInstallPrompt(origin = "https://pgroast.dev"): string {
   const cleanOrigin = (origin || "https://pgroast.dev").replace(/\/$/, "");
+  const hubFlag = cleanOrigin === "https://pgroast.dev" ? "" : ` --hub ${cleanOrigin}`;
   return [
     `Set up PgRoast CLI on this machine to roast Postgres CommitFest patches and publish to ${cleanOrigin}:`,
     "",
@@ -20,10 +21,9 @@ export function buildBackofficeInstallPrompt(origin = "https://pgroast.dev"): st
     "3. Run `npx pgroast doctor` to verify my AI CLI works.",
     "4. Run a fast Light roast locally (nothing is published yet):",
     "   `npx pgroast 7388 --level light` (add `--backend cursor` if using Cursor CLI).",
-    `5. To publish sanitized roasts to ${cleanOrigin} (works on remote SSH machines without a local browser):`,
-    `   - Ask me for my publish token (starts with \`pgroast_pub_\`) or invite code, then run:`,
-    `     \`npx pgroast login --hub ${cleanOrigin} --token <MY_TOKEN>\``,
-    `   - Publish the roast: \`npx pgroast publish ./out/cf-7388 --hub ${cleanOrigin}\` (or add \`--publish --hub ${cleanOrigin}\` to future roasts).`,
+    `5. Publish the roast to ${cleanOrigin}:`,
+    `   - Local machine (zero copy-paste): run \`npx pgroast publish ./out/cf-7388${hubFlag}\` — it opens my browser for GitHub/Google sign-in on first run and saves \`~/.pgroast/auth.json\` automatically (or add \`--publish${hubFlag}\` to future roasts).`,
+    `   - Remote SSH / headless box: tell me to open ${cleanOrigin}/auth/cli in my local browser and paste the \`npx pgroast login${hubFlag} --token ...\` command shown there.`,
     "",
     "(Only if I explicitly ask for the optional local Backoffice web UI at http://127.0.0.1:3432: clone https://github.com/NikolayS/pgroast.git, install Bun >= 1.3.5 + Postgres, set `PGROAST_PUBLIC_HUB_URL=" + cleanOrigin + "`, and run `bun run app:local`.)",
   ].join("\n");
@@ -35,13 +35,12 @@ export const BACKOFFICE_MANUAL_COMMANDS = [
   "npx pgroast doctor",
   "npx pgroast 7388 --level light",
   "",
-  "# Save your publish token once (works over SSH too) and publish to https://pgroast.dev:",
-  "npx pgroast login --hub https://pgroast.dev --token pgroast_pub_YOUR_TOKEN",
-  "npx pgroast publish ./out/cf-7388 --hub https://pgroast.dev",
+  "# Publish to https://pgroast.dev (default hub — opens browser automatically on first run):",
+  "npx pgroast publish ./out/cf-7388",
   "",
   "# Optional: use Cursor CLI instead of Claude Code:",
   "# curl https://cursor.com/install -fsS | bash && agent login",
-  "# npx pgroast 7388 --level light --backend cursor --publish --hub https://pgroast.dev",
+  "# npx pgroast 7388 --level light --backend cursor --publish",
   "",
   "# Optional full local Backoffice web UI (needs Bun + Postgres):",
   "git clone https://github.com/NikolayS/pgroast.git && cd pgroast",

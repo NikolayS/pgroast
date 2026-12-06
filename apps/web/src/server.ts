@@ -165,10 +165,11 @@ function renderOAuthResultHtml(opts: {
   publicOrigin?: string;
 }): string {
   const origin = (opts.publicOrigin || "https://pgroast.dev").replace(/\/$/, "");
+  const hubFlag = origin === "https://pgroast.dev" ? "" : ` --hub ${origin}`;
   const tok = opts.token || "";
-  const loginCmd = `npx pgroast login --hub ${origin} --token ${tok}`;
-  const publishExistingCmd = `npx pgroast publish out/cf-<ID> --hub ${origin}`;
-  const roastAndPublishCmd = `npx pgroast <ID> --level light --publish --hub ${origin}`;
+  const loginCmd = `npx pgroast login${hubFlag} --token ${tok}`;
+  const publishExistingCmd = `npx pgroast publish out/cf-<ID>${hubFlag}`;
+  const roastAndPublishCmd = `npx pgroast <ID> --level light --publish${hubFlag}`;
   const title = opts.ok ? `Publish token issued — PgRoast` : `Sign-in failed — PgRoast`;
   const body = opts.ok
     ? `
@@ -213,7 +214,7 @@ function renderOAuthResultHtml(opts: {
         <a class="btn primary" href="${escAttr(opts.localWorkbenchUrl)}/" target="_blank" rel="noopener">Open Personal Backoffice ↗</a>
         <a class="btn" href="/">Back to Public App</a>
       </div>
-      <p class="hint">Tip: on a local machine, running <code class="mono">npx pgroast publish out/cf-&lt;ID&gt; --hub ${escAttr(origin)}</code> or <code class="mono">npx pgroast login --hub ${escAttr(origin)}</code> opens your browser and saves this token automatically — no copy-paste needed. This token can only publish sanitized roasts; it never reads private data or posts to pgsql-hackers.</p>
+      <p class="hint">Tip: on a local machine, running <code class="mono">npx pgroast publish out/cf-&lt;ID&gt;${escAttr(hubFlag)}</code> or <code class="mono">npx pgroast login${escAttr(hubFlag)}</code> opens your browser and saves this token automatically — no copy-paste needed. This token can only publish sanitized roasts; it never reads private data or posts to pgsql-hackers.</p>
     `
     : `
       <div class="badge err">${escAttr(opts.provider.toUpperCase())} sign-in error</div>
@@ -1040,7 +1041,8 @@ export async function createWebHandler(opts?: {
       }
 
       if (method === "GET" && path === "/join.txt") {
-        const origin = resolveRequestOrigin(req, cfg);
+        const origin = resolveRequestOrigin(req, cfg).replace(/\/$/, "");
+        const joinHubFlag = origin === "https://pgroast.dev" ? "" : ` --hub ${origin}`;
         const cached = await cachedTextGet(
           req,
           `${origin}|/join.txt`,
@@ -1104,19 +1106,17 @@ export async function createWebHandler(opts?: {
               `## Step 3: Publish sanitized roasts to ${origin} (opt-in)`,
               "",
               "```bash",
-              "# Save your publish-only token once (works locally & over remote SSH, no browser needed):",
-              `npx pgroast login --hub ${origin} --token pgroast_pub_YOUR_TOKEN`,
-              "# Or with a team invite code:",
-              `npx pgroast login --hub ${origin} --handle YOUR_HANDLE --invite YOUR_INVITE_CODE`,
-              "",
-              "# Publish an already-finished local roast:",
-              `npx pgroast publish ./out/cf-<CF_PATCH_ID> --hub ${origin}`,
+              "# Publish an already-finished local roast (opens browser for GitHub/Google sign-in on first run — no copy-paste, 0 AI tokens):",
+              `npx pgroast publish ./out/cf-<CF_PATCH_ID>${joinHubFlag}`,
               "",
               "# Or roast and publish in one step:",
-              `npx pgroast <CF_PATCH_ID> --level light --publish --hub ${origin}`,
+              `npx pgroast <CF_PATCH_ID> --level light --publish${joinHubFlag}`,
               "",
               "# Or donate spare weekly OAuth quota automatically before reset:",
-              `npx pgroast contribute --once --publish --hub ${origin}`,
+              `npx pgroast contribute --once --publish${joinHubFlag}`,
+              "",
+              `# Remote SSH / headless box? Open ${origin}/auth/cli in your local browser and run the login command shown there:`,
+              `npx pgroast login${joinHubFlag} --token pgroast_pub_YOUR_TOKEN`,
               "```",
               "",
               ...(cfLines.length > 0 ? ["## Live CommitFest Queue", "", ...cfLines, ""] : []),
@@ -1755,10 +1755,11 @@ export async function createWebHandler(opts?: {
         const ghOk = Boolean(cfg.githubClientId && cfg.githubClientSecret);
         const goOk = Boolean(cfg.googleClientId && cfg.googleClientSecret);
         const origin = resolveRequestOrigin(req, cfg).replace(/\/$/, "");
+        const hubFlag = origin === "https://pgroast.dev" ? "" : ` --hub ${origin}`;
         const fromCli = Boolean(cli.cliPort && cli.cliState);
         const qs = fromCli ? `?cli_port=${cli.cliPort}&cli_state=${encodeURIComponent(cli.cliState!)}` : "";
-        const autoLoginCmd = `npx pgroast login --hub ${origin}`;
-        const autoPubCmd = `npx pgroast publish out/cf-<ID> --hub ${origin}`;
+        const autoLoginCmd = `npx pgroast login${hubFlag}`;
+        const autoPubCmd = `npx pgroast publish out/cf-<ID>${hubFlag}`;
         const subtitle = fromCli
           ? "Click GitHub or Google below — your terminal receives the publish-only token automatically (no copy-paste needed). Nothing is ever posted to pgsql-hackers or CommitFest."
           : "Issues a publish-only token for PgRoast CLI and Personal Backoffice (~/.pgroast/auth.json). Nothing is ever posted to pgsql-hackers or CommitFest.";
