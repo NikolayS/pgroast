@@ -1720,8 +1720,11 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
   test("Cursor CLI backend driver, JSON parser, backend auto-detection, and pgroast.dev default hub", async () => {
     const {
       CURSOR_DEFAULT,
+      OPENCODE_DEFAULT,
       cursorArgs,
+      opencodeArgs,
       parseCursorJson,
+      parseOpenCodeStream,
       pickBackend,
       modelsFromEnv,
     } = await import("../src/roast/llm.ts");
@@ -1730,11 +1733,32 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     expect(DEFAULT_HUB_URL).toBe("https://pgroast.dev");
     expect(modelsFromEnv({}, "cursor").roaster).toBe(CURSOR_DEFAULT);
     expect(modelsFromEnv({ PGROAST_CURSOR_MODEL: "claude-4-opus" }, "cursor").roaster).toBe("claude-4-opus");
+    expect(modelsFromEnv({}, "opencode").roaster).toBe(OPENCODE_DEFAULT);
+    expect(modelsFromEnv({ PGROAST_OPENCODE_MODEL: "anthropic/claude-opus-4-5" }, "opencode").roaster).toBe("anthropic/claude-opus-4-5");
 
-    // Auto-picks cursor when only cursor-agent or agent is on PATH
+    // Auto-picks opencode or cursor when installed on PATH
+    expect(pickBackend(undefined, {}, (b) => (b === "opencode" ? "/usr/local/bin/opencode" : null))).toBe("opencode");
+    expect(pickBackend("opencode", {}, () => null)).toBe("opencode");
     expect(pickBackend(undefined, {}, (b) => (b === "agent" ? "/usr/local/bin/agent" : null))).toBe("cursor");
     expect(pickBackend(undefined, {}, (b) => (b === "cursor-agent" ? "/usr/local/bin/cursor-agent" : null))).toBe("cursor");
     expect(pickBackend("cursor", {}, () => null)).toBe("cursor");
+
+    // OpenCode args + JSONL stream parser + no-tools guard
+    expect(opencodeArgs(OPENCODE_DEFAULT, "hi")).toEqual(["run", "--format", "json", "hi"]);
+    expect(opencodeArgs("anthropic/claude-opus-4-5", "hi")).toEqual(["run", "--format", "json", "--model", "anthropic/claude-opus-4-5", "hi"]);
+    const ocOk = parseOpenCodeStream(
+      [
+        JSON.stringify({ type: "step_start", timestamp: 1000, part: { type: "step-start" } }),
+        JSON.stringify({ type: "text", timestamp: 1200, part: { type: "text", text: '{"ok":true}' } }),
+        JSON.stringify({ type: "step_finish", timestamp: 1500, part: { type: "step-finish", cost: 0.01, tokens: { input: 50, output: 5 } } }),
+      ].join("\n"),
+    );
+    expect(ocOk.text).toBe('{"ok":true}');
+    expect(ocOk.durationMs).toBe(500);
+    expect(ocOk.costUsd).toBe(0.01);
+    expect(() =>
+      parseOpenCodeStream(JSON.stringify({ type: "tool_use", timestamp: 1000, part: { type: "tool", tool: "bash" } })),
+    ).toThrow(/used a tool/);
 
     // Args use read-only ask mode + JSON output + workspace isolation
     const defArgs = cursorArgs(CURSOR_DEFAULT, "/tmp/empty", "hello");

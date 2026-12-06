@@ -35,7 +35,8 @@ import { renderCompactMarkdown, renderMarkdown, renderSummary } from "./roast/re
 import type { Roast } from "./roast/schema.ts";
 import { loadProposal } from "./thread/load.ts";
 
-export type QuotaBackend = "claude" | "codex" | "agy";
+export type QuotaBackend = "claude" | "codex" | "agy" | "opencode" | "cursor";
+const ALL_QUOTA_BACKENDS: readonly QuotaBackend[] = ["claude", "codex", "agy", "opencode", "cursor"];
 export type UtcDayName = "Sun" | "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat";
 export type ContributeStrategy = "unroasted-first" | "cross-model-second-opinion" | "ready-for-committer";
 
@@ -138,6 +139,8 @@ export function defaultContributeConfig(hubUrl = process.env.PGROAST_PUBLIC_HUB_
       claude: { enabled: true, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
       codex: { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
       agy: { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
+      opencode: { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
+      cursor: { enabled: false, resetDayUtc: "Mon", resetHourUtc: 0, windowHoursBeforeReset: 18, maxPatchesPerWindow: 5 },
     },
   };
 }
@@ -190,10 +193,12 @@ export function loadContributeConfig(configPath = getDefaultConfigPath()): Contr
   if (!existsSync(configPath)) return defaults;
   try {
     const raw = JSON.parse(readFileSync(configPath, "utf8")) as Partial<ContributeConfig>;
+    const rawHub = (raw.hubUrl || defaults.hubUrl).trim().replace(/\/$/, "");
+    const safeHub = /pgroast\.postgres\.ai/i.test(rawHub) ? DEFAULT_HUB_URL : rawHub;
     const merged: ContributeConfig = {
       ...defaults,
       ...raw,
-      hubUrl: (raw.hubUrl || defaults.hubUrl).trim().replace(/\/$/, ""),
+      hubUrl: safeHub,
       roastLevel: normalizeRoastLevel(raw.roastLevel),
       roastFlavour:
         raw.roastFlavour === "auto-by-subsystem"
@@ -204,6 +209,8 @@ export function loadContributeConfig(configPath = getDefaultConfigPath()): Contr
         claude: { ...defaults.backends.claude, ...(raw.backends?.claude || {}) },
         codex: { ...defaults.backends.codex, ...(raw.backends?.codex || {}) },
         agy: { ...defaults.backends.agy, ...(raw.backends?.agy || {}) },
+        opencode: { ...defaults.backends.opencode, ...(raw.backends?.opencode || {}) },
+        cursor: { ...defaults.backends.cursor, ...(raw.backends?.cursor || {}) },
       },
     };
     return merged;
@@ -327,7 +334,7 @@ export async function runContributeCycle(opts: {
 
   const targetBackends: QuotaBackend[] = opts.onlyBackend
     ? [opts.onlyBackend]
-    : (["claude", "codex", "agy"] as QuotaBackend[]).filter((b) => cfg.backends[b]?.enabled);
+    : ALL_QUOTA_BACKENDS.filter((b) => cfg.backends[b]?.enabled);
 
   const summary = {
     processed: 0,
@@ -579,11 +586,11 @@ export async function contributeMain(argv: string[]): Promise<number> {
     else if (tok === "--effort") effortOverride = (rest.shift() || "").trim().toLowerCase();
     else if (tok === "--backend") {
       const b = (rest.shift() || "").toLowerCase();
-      if (b !== "claude" && b !== "codex" && b !== "agy") {
-        console.error(`pgroast contribute: --backend must be claude, codex, or agy`);
+      if (!(ALL_QUOTA_BACKENDS as readonly string[]).includes(b)) {
+        console.error(`pgroast contribute: --backend must be claude, codex, agy, opencode, or cursor`);
         return 2;
       }
-      onlyBackend = b;
+      onlyBackend = b as QuotaBackend;
     } else if (tok === "--strategy") {
       const s = (rest.shift() || "").toLowerCase();
       if (s !== "unroasted-first" && s !== "cross-model-second-opinion" && s !== "ready-for-committer") {
@@ -627,22 +634,26 @@ export async function contributeMain(argv: string[]): Promise<number> {
     if (topicsOverride) cfg.topics = topicsOverride;
     if (publishOverride !== undefined) cfg.autoPublish = publishOverride;
 
-    const [cRes, xRes, aRes] = await Promise.all([
+    const [cRes, xRes, aRes, oRes, cuRes] = await Promise.all([
       checkBackend("claude", { skipCompletion: true }),
       checkBackend("codex", { skipCompletion: true }),
       checkBackend("agy", { skipCompletion: true }),
+      checkBackend("opencode", { skipCompletion: true }),
+      checkBackend("cursor", { skipCompletion: true }),
     ]);
     cfg.backends.claude.enabled = cRes.found;
     cfg.backends.codex.enabled = xRes.found;
     cfg.backends.agy.enabled = aRes.found;
-    if (!cfg.backends.claude.enabled && !cfg.backends.codex.enabled && !cfg.backends.agy.enabled) {
+    cfg.backends.opencode.enabled = oRes.found;
+    cfg.backends.cursor.enabled = cuRes.found;
+    if (!ALL_QUOTA_BACKENDS.some((b) => cfg.backends[b].enabled)) {
       cfg.backends.claude.enabled = true;
     }
     saveContributeConfig(cfg, configPath);
     console.log(`Wrote ${configPath}`);
     console.log(`Hub: ${cfg.hubUrl}`);
     console.log(
-      `Enabled backends: ${(["claude", "codex", "agy"] as QuotaBackend[]).filter((b) => cfg.backends[b].enabled).join(", ") || "none"}`,
+      `Enabled backends: ${ALL_QUOTA_BACKENDS.filter((b) => cfg.backends[b].enabled).join(", ") || "none"}`,
     );
     console.log("");
     console.log("Next steps:");
@@ -700,7 +711,7 @@ export async function contributeMain(argv: string[]): Promise<number> {
     }
 
     console.log("Local Weekly Reset Schedules:");
-    for (const b of ["claude", "codex", "agy"] as QuotaBackend[]) {
+    for (const b of ALL_QUOTA_BACKENDS) {
       const sched = cfg.backends[b];
       const win = computeResetWindowStatus(sched);
       const used = st.windows[b]?.[win.windowKey] ?? 0;
@@ -724,6 +735,8 @@ export async function contributeMain(argv: string[]): Promise<number> {
   if (modelOverride) {
     const b = onlyBackend || "codex";
     if (b === "codex") process.env.PGROAST_CODEX_MODEL = modelOverride;
+    else if (b === "opencode") process.env.PGROAST_OPENCODE_MODEL = modelOverride;
+    else if (b === "cursor") process.env.PGROAST_CURSOR_MODEL = modelOverride;
     else if (b === "agy") {
       process.env.PGROAST_AGY_MODEL = modelOverride;
       process.env.PGROAST_AGY_CRITIC_MODEL = modelOverride;

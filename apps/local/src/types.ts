@@ -23,7 +23,7 @@ export interface AppSettings {
   hetznerSshHost: string;
   hetznerRemoteRepo: string;
   claudeConfigDir: string;
-  defaultBackend: "auto" | "claude" | "agy" | "codex" | "dual";
+  defaultBackend: "auto" | "claude" | "agy" | "codex" | "opencode" | "cursor" | "dual";
   defaultClaudeModel: string;
   defaultAgyModel: string;
   interestedTopics: string;

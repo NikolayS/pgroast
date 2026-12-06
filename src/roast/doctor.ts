@@ -15,6 +15,7 @@ import {
   cursorDriver,
   modelsFromEnv,
   onPath,
+  opencodeDriver,
   resolveCursorBin,
   runCli,
   type SingleBackendName,
@@ -44,9 +45,11 @@ export async function checkBackend(name: SingleBackendName, opts: { skipCompleti
       ? codexDriver(cwd)
       : name === "agy"
         ? agyDriver(cwd)
-        : name === "cursor"
-          ? cursorDriver(cwd)
-          : claudeDriver();
+        : name === "opencode"
+          ? opencodeDriver(cwd)
+          : name === "cursor"
+            ? cursorDriver(cwd)
+            : claudeDriver();
   const path = name === "cursor" ? resolveCursorBin() : onPath(driver.bin);
   const res: DoctorResult = { backend: name, found: !!path, path, version: null, model: "", completion: "skipped", error: null, hint: null, wallMs: 0 };
   if (!path) {
@@ -55,9 +58,11 @@ export async function checkBackend(name: SingleBackendName, opts: { skipCompleti
         ? "install Claude Code, then run `claude` and sign in"
         : name === "codex"
           ? "install Codex CLI, then run `codex login`"
-          : name === "cursor"
-            ? "install Cursor CLI (`curl https://cursor.com/install -fsS | bash`), then run `agent login`"
-            : "install Antigravity CLI (`agy`), then sign in";
+          : name === "opencode"
+            ? "install OpenCode (`curl -fsSL https://opencode.ai/install | bash`), then run `opencode auth login`"
+            : name === "cursor"
+              ? "install Cursor CLI (`curl https://cursor.com/install -fsS | bash`), then run `agent login`"
+              : "install Antigravity CLI (`agy`), then sign in";
     return res;
   }
   try {

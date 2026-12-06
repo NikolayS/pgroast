@@ -20,9 +20,11 @@ function resolveBunBin(): string {
 function resolveEffectiveBackend(
   requested: string | undefined,
   settings: AppSettings,
-): "claude" | "agy" | "codex" | "dual" {
+): "claude" | "agy" | "codex" | "opencode" | "cursor" | "dual" {
   const raw = (requested || settings.defaultBackend || "auto").toLowerCase();
-  if (raw === "claude" || raw === "agy" || raw === "codex" || raw === "dual") return raw;
+  if (raw === "claude" || raw === "agy" || raw === "codex" || raw === "opencode" || raw === "cursor" || raw === "dual") {
+    return raw;
+  }
   const ai = detectAvailableAiBackends(settings);
   if (ai.recommendedDefault !== "none") return ai.recommendedDefault;
   return "claude";
@@ -877,7 +879,7 @@ echo "=== Build & test complete (PGPORT=${pgPort}) ==="
 
   async startContributeJob(params: {
     mode: "once" | "auto" | "dry-run";
-    backend?: "claude" | "codex" | "agy";
+    backend?: "claude" | "codex" | "agy" | "opencode" | "cursor";
     model?: string;
     effort?: string;
     publish?: boolean;
@@ -933,7 +935,7 @@ echo "=== Build & test complete (PGPORT=${pgPort}) ==="
 
   async startBulkRoastJob(params: {
     mode: "queue" | "batch";
-    backend?: "claude" | "codex" | "agy" | "dual";
+    backend?: "claude" | "codex" | "agy" | "opencode" | "cursor" | "dual";
     model?: string;
     effort?: string;
     strategy?: "unroasted-first" | "ready-for-committer" | "cross-model-second-opinion";
@@ -982,6 +984,8 @@ echo "=== Build & test complete (PGPORT=${pgPort}) ==="
       extraEnv.PGROAST_AGY_MODEL = model;
       extraEnv.PGROAST_AGY_CRITIC_MODEL = model;
     }
+    if (backend === "opencode" && model) extraEnv.PGROAST_OPENCODE_MODEL = model;
+    if (backend === "cursor" && model) extraEnv.PGROAST_CURSOR_MODEL = model;
 
     const modelSpecLabel = model ? `${backend === "codex" ? "openai" : backend === "claude" ? "anthropic" : backend === "agy" ? "google" : backend}/${model}${effort ? `:${effort}` : ""}` : `${flavour}/${level}`;
 

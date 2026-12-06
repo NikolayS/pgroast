@@ -106,7 +106,7 @@ export function renderUsage(useColor = Boolean(process.stdout.isTTY && !process.
     `                        perf-hawk, storage-skeptic, index-specialist, production-dba`,
     `  ${cmd("--focus TEXT")}          Extra steering prompt / specific areas to scrutinize deeply ${d("(alias: --steer)")}`,
     `  ${cmd("--focus-file PATH")}     Load steering instructions from a text/markdown file`,
-    `  ${cmd("--backend NAME")}        claude, codex, agy, cursor, or dual ${d("(default: PGROAST_BACKEND or auto)")}`,
+    `  ${cmd("--backend NAME")}        claude, codex, agy, opencode, cursor, or dual ${d("(default: PGROAST_BACKEND or auto)")}`,
     `  ${cmd("--model NAME")}          Override model ${d("(e.g. opus, gpt-6.2-astra, gemini-4-neon-high)")}`,
     `  ${cmd("--effort LEVEL")}        Reasoning effort for claude/codex ${d("(low, medium, high, xhigh, max)")}`,
     `  ${cmd("--pg-repo PATH")}        Local postgres.git path for Medium/Dark apply, build & tests`,
@@ -453,6 +453,7 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
   const modelEnv: Record<string, string | undefined> = { ...process.env };
   if (args.model) {
     if (backendName === "codex") modelEnv.PGROAST_CODEX_MODEL = args.model;
+    else if (backendName === "opencode") modelEnv.PGROAST_OPENCODE_MODEL = args.model;
     else if (backendName === "cursor") modelEnv.PGROAST_CURSOR_MODEL = args.model;
     else if (backendName === "agy") {
       modelEnv.PGROAST_AGY_MODEL = args.model;

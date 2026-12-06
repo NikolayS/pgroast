@@ -403,9 +403,11 @@ export async function probeEnvironment(env: Record<string, string | undefined> =
         ? env.PGROAST_CLAUDE_BIN || "claude"
         : name === "codex"
           ? env.PGROAST_CODEX_BIN || "codex"
-          : name === "cursor"
-            ? resolveCursorBin(env) || env.PGROAST_CURSOR_BIN || "agent"
-            : env.PGROAST_AGY_BIN || "agy";
+          : name === "opencode"
+            ? env.PGROAST_OPENCODE_BIN || "opencode"
+            : name === "cursor"
+              ? resolveCursorBin(env) || env.PGROAST_CURSOR_BIN || "agent"
+              : env.PGROAST_AGY_BIN || "agy";
     const foundPath = name === "cursor" ? resolveCursorBin(env) : onPath(bin);
     let version: string | null = null;
     if (foundPath) {
@@ -420,11 +422,13 @@ export async function probeEnvironment(env: Record<string, string | undefined> =
     ? "claude"
     : foundNames.includes("cursor")
       ? "cursor"
-      : foundNames.includes("agy")
-        ? "agy"
-        : foundNames.includes("codex")
-          ? "codex"
-          : null;
+      : foundNames.includes("opencode")
+        ? "opencode"
+        : foundNames.includes("agy")
+          ? "agy"
+          : foundNames.includes("codex")
+            ? "codex"
+            : null;
 
   // 2. Detect Postgres client tools & container runtimes
   const psqlBin = findPostgresBin("psql");
@@ -689,7 +693,7 @@ export function buildAgentOnboardingPrompt(probe?: EnvironmentProbe): string {
     "Set up PgRoast (`npx pgroast`) on this machine and run my first Postgres patch roast:",
     "",
     ...detectedLines,
-    "1. Run `npx pgroast init --json` to inspect my OS, AI CLIs (cursor / claude / codex / agy), and local Postgres setup (Homebrew, Postgres.app, Linux service, Docker/Podman container, or zero-DB mode). Do NOT clone pgroast.git and do NOT force Claude login if Cursor CLI (`agent`) or another backend is preferred.",
+    "1. Run `npx pgroast init --json` to inspect my OS, AI CLIs (claude / codex / agy / opencode / cursor), and local Postgres setup (Homebrew, Postgres.app, Linux service, Docker/Podman container, or zero-DB mode). Do NOT clone pgroast.git and do NOT force Claude login if Cursor (`agent`), OpenCode (`opencode`), Codex, or Antigravity is preferred.",
     "2. Honor my existing Postgres setup if one is running (or pick zero-DB mode if none is running — PgRoast ships all 2,547 precedents bundled and needs zero Postgres for Light roasts). Save config with `npx pgroast init --yes` (or `--zero-db --yes` / `--backend cursor`).",
     "3. Run `npx pgroast doctor` to verify my AI CLI login (for Cursor CLI: `curl https://cursor.com/install -fsS | bash && agent login`).",
     "4. Run a fast Light roast on an open CommitFest patch (for example `npx pgroast 7388 --level light`, or `--level medium` if a local `postgres.git` + meson/ninja are ready). To publish to https://pgroast.dev, sign in once with `npx pgroast login --hub https://pgroast.dev --token <TOKEN>` (ideal for remote SSH machines) or add `--publish`.",
@@ -753,7 +757,7 @@ export function renderInitHelp(): string {
     "  --zero-db            Use bundled 2,547 precedents + local JSON cache (no Postgres needed)",
     "  --dsn URL            Use an explicit Postgres URL or libpq DSN",
     "  --init-db            Load the 2,547-row precedent dump into the chosen Postgres database",
-    "  --backend NAME       Default AI CLI backend (claude, codex, agy, cursor, dual)",
+    "  --backend NAME       Default AI CLI backend (claude, codex, agy, opencode, cursor, dual)",
     "  --pg-repo PATH       Path to local postgres.git clone for Medium/Dark roasts",
     "  --json               Output structured JSON probe",
     "  --agent              Output a ready-to-paste AI agent setup prompt",
@@ -770,7 +774,7 @@ function renderProbeSummary(probe: EnvironmentProbe): string {
     `  AI CLIs:      ${
       foundClis.length
         ? foundClis.map((c) => `${c.name}${c.version ? ` (${c.version})` : ""}`).join(", ")
-        : "none found on PATH (install cursor `agent`, claude, codex, or agy)"
+        : "none found on PATH (install claude, codex, agy, opencode, or cursor `agent`)"
     }`,
   );
   const pgReachable = probe.postgresCandidates.filter((p) => p.reachable);

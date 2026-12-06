@@ -599,7 +599,7 @@ export function parseBugsArgs(argv: string[]): BugsTriageOptions | "help" {
     else if (flag === "--dry-run") o.dryRun = true;
     else if (flag === "--backend") {
       const b = val(flag, inline).toLowerCase();
-      if (b !== "claude" && b !== "codex" && b !== "agy" && b !== "cursor" && b !== "dual") {
+      if (b !== "claude" && b !== "codex" && b !== "agy" && b !== "opencode" && b !== "cursor" && b !== "dual") {
         throw new Error("--backend must be claude, codex, agy, or dual");
       }
       o.backend = b;

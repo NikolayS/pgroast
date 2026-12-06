@@ -9,10 +9,11 @@ export function buildBackofficeInstallPrompt(origin = "https://pgroast.dev"): st
   return [
     `Set up PgRoast CLI on this machine to roast Postgres CommitFest patches and publish to ${cleanOrigin}:`,
     "",
-    "IMPORTANT: Do NOT clone pgroast.git, do NOT install Bun or Postgres, and do NOT force Claude login if Cursor CLI (`agent`), Codex (`codex`), or Antigravity (`agy`) is already installed or preferred.",
+    "IMPORTANT: Do NOT clone pgroast.git, do NOT install Bun or Postgres, and do NOT force Claude login if Cursor (`agent`), OpenCode (`opencode`), Codex (`codex`), or Antigravity (`agy`) is already installed or preferred.",
     "",
-    "1. Check what AI CLIs are installed (`npx pgroast init --json`). Supported backends: `cursor` (Cursor CLI `agent` / `cursor-agent`), `claude`, `codex`, `agy`.",
+    "1. Check what AI CLIs are installed (`npx pgroast init --json`). Supported backends: `claude`, `codex`, `agy`, `opencode`, `cursor` (Cursor CLI `agent` / `cursor-agent`).",
     "   - If I use Cursor and `agent` is not installed yet, ask me before running `curl https://cursor.com/install -fsS | bash && agent login`.",
+    "   - If I use OpenCode and `opencode` is not installed yet, ask me before running `curl -fsSL https://opencode.ai/install | bash && opencode auth login`.",
     "2. Configure fast CLI-only zero-DB mode (bundled 2,547 precedents, no local Postgres required):",
     "   `npx pgroast init --zero-db --yes` (add `--backend cursor` if using Cursor CLI).",
     "3. Run `npx pgroast doctor` to verify my AI CLI works.",

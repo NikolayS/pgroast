@@ -31,10 +31,10 @@ export interface LlmBackend {
   resolvedModels?(): Partial<Models>;
 }
 
-export type SingleBackendName = "claude" | "codex" | "agy" | "cursor";
+export type SingleBackendName = "claude" | "codex" | "agy" | "opencode" | "cursor";
 export type BackendName = SingleBackendName | "dual";
-export const CLI_BACKENDS: readonly SingleBackendName[] = ["claude", "codex", "agy", "cursor"];
-export const BACKENDS: readonly BackendName[] = ["claude", "codex", "agy", "cursor", "dual"];
+export const CLI_BACKENDS: readonly SingleBackendName[] = ["claude", "codex", "agy", "opencode", "cursor"];
+export const BACKENDS: readonly BackendName[] = ["claude", "codex", "agy", "opencode", "cursor", "dual"];
 
 export const DEFAULT_ROASTER_MODEL = "opus";
 export const DEFAULT_CRITIC_MODEL = "opus";
@@ -42,6 +42,8 @@ export const DEFAULT_AGY_MODEL = "gemini-4-neon-high";
 export const DEFAULT_AGY_CRITIC_MODEL = "gemini-4-neon-xhigh";
 /** Shown where a model name is needed and the Codex CLI's configured default is used. */
 export const CODEX_DEFAULT = "codex-default";
+/** Shown where a model name is needed and the OpenCode CLI's configured default is used. */
+export const OPENCODE_DEFAULT = "opencode-default";
 /** Shown where a model name is needed and the Cursor CLI's configured default is used. */
 export const CURSOR_DEFAULT = "cursor-default";
 
@@ -109,6 +111,10 @@ export function modelsFromEnv(env: Env = process.env, backend: BackendName = "cl
     const roaster = assertAllowedAgyModel(env.PGROAST_AGY_MODEL?.trim() || DEFAULT_AGY_MODEL);
     const critic = assertAllowedAgyModel(env.PGROAST_AGY_CRITIC_MODEL?.trim() || roaster);
     return { roaster, critic, synth: critic, brief: roaster };
+  }
+  if (backend === "opencode") {
+    const m = env.PGROAST_OPENCODE_MODEL?.trim() || OPENCODE_DEFAULT;
+    return { roaster: m, critic: m, synth: m, brief: m };
   }
   if (backend === "cursor") {
     const m = env.PGROAST_CURSOR_MODEL?.trim() || CURSOR_DEFAULT;
@@ -223,19 +229,22 @@ export function resolveCursorBin(env: Env = process.env, which: (b: string) => s
   return which("cursor-agent") ?? which("agent");
 }
 
-/** --backend / PGROAST_BACKEND, else claude when installed, else codex, else agy, else cursor. */
+/** --backend / PGROAST_BACKEND, else claude when installed, else codex, else agy, else opencode, else cursor. */
 export function pickBackend(flag: string | undefined, env: Env = process.env, which: (b: string) => string | null = onPath): BackendName {
   const want = (flag ?? env.PGROAST_BACKEND ?? "").trim().toLowerCase();
   if (want) {
-    if (!(BACKENDS as readonly string[]).includes(want)) throw new Error(`unknown backend "${want}": use claude, codex, agy, cursor, or dual`);
+    if (!(BACKENDS as readonly string[]).includes(want)) {
+      throw new Error(`unknown backend "${want}": use claude, codex, agy, opencode, cursor, or dual`);
+    }
     return want as BackendName;
   }
   if (which("claude")) return "claude";
   if (which("codex")) return "codex";
   if (which("agy")) return "agy";
+  if (which("opencode")) return "opencode";
   if (resolveCursorBin(env, which)) return "cursor";
   throw new Error(
-    "none of the claude, codex, agy, or cursor (`agent` / `cursor-agent`) CLIs is on PATH: install one and sign in (run `pgroast doctor`)",
+    "none of the claude, codex, agy, opencode, or cursor (`agent` / `cursor-agent`) CLIs is on PATH: install one and sign in (run `pgroast doctor`)",
   );
 }
 
@@ -640,6 +649,93 @@ export function agyDriver(_cwd: string, bin = process.env.PGROAST_AGY_BIN ?? "ag
   };
 }
 
+/** Combined prompt for OpenCode CLI (`opencode run --format json`). */
+export function opencodePrompt(system: string, prompt: string): string {
+  return `${system}\n\n---\n\nYou have no tools in this task and need none: do not run commands, read files, search the web, or call any tool. Answer from the text below only.\n\n${prompt}`;
+}
+
+/** Flags for OpenCode headless CLI (`opencode run --format json`). */
+export function opencodeArgs(model: string, combinedPrompt: string): string[] {
+  const cleanModel = model.trim();
+  return [
+    "run",
+    "--format",
+    "json",
+    ...(cleanModel && cleanModel !== OPENCODE_DEFAULT ? ["--model", cleanModel] : []),
+    combinedPrompt,
+  ];
+}
+
+/**
+ * Parse JSONL stream from `opencode run --format json`.
+ * Rejects if any `tool_use` event occurred (preserves the no-tools invariant) and extracts
+ * concatenated `type === "text"` (`part.text`) + optional cost/tokens from `step_finish`.
+ */
+export function parseOpenCodeStream(stdout: string): RawReply {
+  const trimmed = stdout.trim();
+  if (!trimmed) throw new Error("empty output from opencode");
+  const textParts: string[] = [];
+  let costUsd: number | null = null;
+  let usage: unknown = null;
+  let model = "";
+  let sawEvent = false;
+  let firstTs = 0;
+  let lastTs = 0;
+  for (const line of trimmed.split("\n")) {
+    const l = line.trim();
+    if (!l.startsWith("{")) continue;
+    let ev: Record<string, unknown>;
+    try {
+      ev = JSON.parse(l) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    sawEvent = true;
+    const ts = typeof ev.timestamp === "number" ? ev.timestamp : 0;
+    if (ts > 0) {
+      if (!firstTs) firstTs = ts;
+      lastTs = ts;
+    }
+    const type = String(ev.type ?? "");
+    const part = (ev.part && typeof ev.part === "object" ? ev.part : {}) as Record<string, unknown>;
+    if (typeof ev.model === "string" && ev.model.trim()) model = ev.model.trim();
+    else if (typeof part.model === "string" && part.model.trim()) model = part.model.trim();
+
+    if (type === "error" || part.type === "error") {
+      const detail = String(ev.error ?? ev.message ?? part.error ?? part.text ?? "unknown").slice(0, 400);
+      throw new Error(`opencode reported an error: ${detail}`);
+    }
+    if (type === "tool_use" || part.type === "tool") {
+      const toolName = String(part.tool ?? ev.tool ?? "unknown");
+      throw new Error(`opencode used a tool (${toolName}); refusing to use its output`);
+    }
+    if (type === "text" || part.type === "text") {
+      const chunk = typeof part.text === "string" ? part.text : typeof ev.text === "string" ? ev.text : "";
+      if (chunk) textParts.push(chunk);
+    } else if (type === "step_finish" || part.type === "step-finish") {
+      if (typeof part.cost === "number") costUsd = (costUsd ?? 0) + part.cost;
+      if (part.tokens) usage = part.tokens;
+    }
+  }
+  if (!sawEvent) throw new Error("no JSON events in the opencode output; cannot confirm that no tool was used");
+  const text = textParts.join("").trim();
+  if (!text) throw new Error("no text output in the opencode stream");
+  const durationMs = firstTs && lastTs >= firstTs ? lastTs - firstTs : 0;
+  return { text, costUsd, model: model || OPENCODE_DEFAULT, durationMs, usage };
+}
+
+export function opencodeDriver(_cwd: string, bin = process.env.PGROAST_OPENCODE_BIN ?? "opencode"): CliDriver {
+  return {
+    name: "opencode",
+    bin,
+    checkModel: () => undefined,
+    argv: (a, prompt) => opencodeArgs(a.model, opencodePrompt(a.system, prompt ?? a.prompt)),
+    stdin: () => "",
+    parse: parseOpenCodeStream,
+    loginHint: "install OpenCode (`curl -fsSL https://opencode.ai/install | bash`) and run `opencode auth login`, then try again",
+  };
+}
+
 /** Combined prompt for Cursor headless CLI (`agent -p` / `cursor-agent -p`). */
 export function cursorPrompt(system: string, prompt: string): string {
   return `${system}\n\n---\n\nYou have no tools in this task and need none: do not run commands, read files, search the web, or call any tool. Answer from the text below only.\n\n${prompt}`;
@@ -798,9 +894,11 @@ export class CliBackend implements LlmBackend {
         ? codexDriver(this.cwd)
         : b === "agy"
           ? agyDriver(this.cwd)
-          : b === "cursor"
-            ? cursorDriver(this.cwd)
-            : claudeDriver();
+          : b === "opencode"
+            ? opencodeDriver(this.cwd)
+            : b === "cursor"
+              ? cursorDriver(this.cwd)
+              : claudeDriver();
   }
 
   stats() {

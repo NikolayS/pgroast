@@ -1083,6 +1083,8 @@ export async function createAppHandler(opts?: {
               claude: { ...cur.backends.claude, ...(body.backends?.claude || {}) },
               codex: { ...cur.backends.codex, ...(body.backends?.codex || {}) },
               agy: { ...cur.backends.agy, ...(body.backends?.agy || {}) },
+              opencode: { ...cur.backends.opencode, ...(body.backends?.opencode || {}) },
+              cursor: { ...cur.backends.cursor, ...(body.backends?.cursor || {}) },
             },
           };
           saveContributeConfig(nextCfg);
@@ -1097,7 +1099,9 @@ export async function createAppHandler(opts?: {
           const body = await readBody<{ backend?: QuotaBackend }>(req);
           const cfg = loadContributeConfig();
           const backend: QuotaBackend =
-            body.backend === "codex" || body.backend === "agy" ? body.backend : "claude";
+            body.backend === "codex" || body.backend === "agy" || body.backend === "opencode" || body.backend === "cursor"
+              ? body.backend
+              : "claude";
           const next = await fetchNextPatchFromHub({
             hubUrl: cfg.hubUrl,
             backend,

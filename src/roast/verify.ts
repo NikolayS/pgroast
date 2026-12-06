@@ -121,12 +121,22 @@ function runCmd(
   };
 }
 
-function resolveBaseRef(pgRepo: string): string {
+function resolveBaseRef(pgRepo: string): { ref: string; sha: string } {
+  let best: { ref: string; sha: string; ts: number } | null = null;
   for (const ref of ["upstream/master", "origin/master", "master", "HEAD"]) {
-    const r = runCmd("git", ["-C", pgRepo, "rev-parse", "--verify", "--quiet", ref], { timeoutMs: 5_000 });
-    if (r.status === 0) return ref;
+    const r = runCmd("git", ["-C", pgRepo, "show", "-s", "--format=%h %ct", ref], { timeoutMs: 5_000 });
+    if (r.status !== 0) continue;
+    const [sha = "", tsRaw = "0"] = r.stdout.trim().split(/\s+/);
+    const ts = Number(tsRaw) || 0;
+    if (!best || ts > best.ts) {
+      best = { ref, sha, ts };
+    }
   }
-  return "HEAD";
+  return best ? { ref: best.ref, sha: best.sha } : { ref: "HEAD", sha: "" };
+}
+
+function isBackbranchPatchName(name: string): boolean {
+  return /(?:^|[-_.])(?:REL_?\d+|PG(?:1[0-9])|backbranch|backport)(?:$|[-_.])/i.test(name);
 }
 
 function acquirePoolSlot(log: (m: string) => void): { slotDir: string; lockDir: string } | null {
@@ -338,11 +348,20 @@ export async function runPatchVerification(opts: {
     return { ...base, evidenceBadges: buildEvidenceBadges(base) };
   }
 
-  const rawPatchFiles = latestPatches.filter((pp) => Boolean(pp.rawText && pp.rawText.includes("diff --git")));
-  if (rawPatchFiles.length === 0) {
+  const allRawPatchFiles = latestPatches.filter((pp) => Boolean(pp.rawText && pp.rawText.includes("diff --git")));
+  if (allRawPatchFiles.length === 0) {
     base.gitApply = "no_patch";
     base.applyDetail = "No unified diff (.patch/.diff) attachment found in latest thread message.";
     return { ...base, evidenceBadges: buildEvidenceBadges(base) };
+  }
+  const masterOnlyPatches = allRawPatchFiles.filter((pp) => !isBackbranchPatchName(pp.attachment.name));
+  const rawPatchFiles = masterOnlyPatches.length > 0 ? masterOnlyPatches : allRawPatchFiles;
+  if (rawPatchFiles.length < allRawPatchFiles.length) {
+    const skipped = allRawPatchFiles
+      .filter((pp) => isBackbranchPatchName(pp.attachment.name))
+      .map((pp) => pp.attachment.name)
+      .join(", ");
+    log(`verify: skipping backbranch patch(es) for master build: ${skipped}`);
   }
 
   const pgRepo = detectLocalPgRepo(opts.pgRepo);
@@ -351,8 +370,10 @@ export async function runPatchVerification(opts: {
     return { ...base, evidenceBadges: buildEvidenceBadges(base) };
   }
   base.pgRepoUsed = pgRepo;
-  const baseRef = resolveBaseRef(pgRepo);
-  base.baseRef = baseRef;
+  const resolvedBase = resolveBaseRef(pgRepo);
+  const baseRef = resolvedBase.ref;
+  const baseLabel = resolvedBase.sha ? `${baseRef} (${resolvedBase.sha})` : baseRef;
+  base.baseRef = baseLabel;
 
   const mesonCheck = runCmd("which", ["meson"], { timeoutMs: 5_000 });
   const hasMeson = mesonCheck.status === 0;
@@ -369,21 +390,36 @@ export async function runPatchVerification(opts: {
   const tmpPatchDir = mkdtempSync(join(tmpdir(), "pgroast-patch-"));
 
   try {
-    // 1. Ensure pooled worktree exists and is cleanly reset to baseRef (keeping build/ for fast incremental compiles!)
-    if (!existsSync(join(slotDir, ".git"))) {
-      log(`verify: initializing reusable worktree slot at ${slotDir} (${baseRef})...`);
+    // 1. Ensure pooled isolated git worktree exists and is cleanly reset to newest master baseRef
+    //    (preserving build/ for fast incremental compiles without touching the primary checkout!)
+    let needCreate = !existsSync(join(slotDir, ".git"));
+    if (!needCreate) {
+      const rst = runCmd("git", ["-C", slotDir, "reset", "--hard", baseRef], { timeoutMs: 30_000 });
+      if (rst.status !== 0) {
+        log(`verify: worktree slot reset failed, pruning and recreating ${slotDir}...`);
+        runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
+        rmSync(slotDir, { recursive: true, force: true });
+        needCreate = true;
+      } else {
+        runCmd("git", ["-C", slotDir, "clean", "-fdx", "-e", "build", "-e", "inst"], { timeoutMs: 30_000 });
+      }
+    }
+    if (needCreate) {
+      log(`verify: creating isolated git worktree at ${slotDir} @ ${baseLabel}...`);
+      runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
       const wtAdd = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", slotDir, baseRef], { timeoutMs: 60_000 });
       if (wtAdd.status !== 0) {
         base.applyDetail = `Could not create worktree: ${(wtAdd.stderr || wtAdd.stdout).trim().slice(0, 300)}`;
+        log(`verify: worktree creation FAILED: ${base.applyDetail}`);
         return { ...base, evidenceBadges: buildEvidenceBadges(base) };
       }
     } else {
-      runCmd("git", ["-C", slotDir, "reset", "--hard", baseRef], { timeoutMs: 30_000 });
-      runCmd("git", ["-C", slotDir, "clean", "-fdx", "-e", "build", "-e", "inst"], { timeoutMs: 30_000 });
+      log(`verify: reusing isolated git worktree ${slotDir} @ ${baseLabel}`);
     }
 
-    // 2. Apply all latest patch attachments in filename order
+    // 2. Apply all latest master patch attachments in filename order
     let applyFailed = false;
+    let alreadyApplied = false;
     const applyErrors: string[] = [];
     for (let i = 0; i < rawPatchFiles.length; i++) {
       const pf = rawPatchFiles[i]!;
@@ -395,8 +431,15 @@ export async function runPatchVerification(opts: {
         ap = runCmd("git", ["-C", slotDir, "apply", "--recount", pFile], { timeoutMs: 20_000 });
       }
       if (ap.status !== 0) {
+        const rev = runCmd("git", ["-C", slotDir, "apply", "--reverse", "--check", pFile], { timeoutMs: 10_000 });
+        if (rev.status === 0) {
+          alreadyApplied = true;
+          applyErrors.push(`${pf.attachment.name}: patch appears ALREADY APPLIED / committed on ${baseLabel}`);
+        } else {
+          const reason = (ap.stderr || ap.stdout).trim().split("\n").slice(0, 3).join(" | ").slice(0, 450);
+          applyErrors.push(`${pf.attachment.name}: ${reason}`);
+        }
         applyFailed = true;
-        applyErrors.push(`${pf.attachment.name}: ${(ap.stderr || ap.stdout).trim().slice(0, 450)}`);
         break;
       }
     }
@@ -404,14 +447,18 @@ export async function runPatchVerification(opts: {
     if (applyFailed) {
       base.gitApply = "conflict";
       base.applyDetail = applyErrors.join("\n");
-      log(`verify: git apply CONFLICT (${rawPatchFiles.length} patch file(s))`);
+      log(
+        alreadyApplied
+          ? `verify: ALREADY APPLIED on ${baseLabel} (${applyErrors[0]})`
+          : `verify: git apply CONFLICT on ${baseLabel} (${applyErrors[0]})`,
+      );
       return { ...base, evidenceBadges: buildEvidenceBadges(base) };
     }
 
     base.gitApply = "clean";
-    base.applyDetail = `Applied ${rawPatchFiles.length} patch file(s) cleanly onto ${baseRef}.`;
+    base.applyDetail = `Applied ${rawPatchFiles.length} patch file(s) cleanly onto ${baseLabel}.`;
     base.surroundingContext = extractSurroundingSourceContext(slotDir, touchedFiles);
-    log(`verify: git apply clean (${rawPatchFiles.length} patch file(s))`);
+    log(`verify: git apply clean (${rawPatchFiles.length} patch file(s)) on ${baseLabel}`);
 
     if (!hasMeson) {
       base.compileDetail = "meson not found on PATH; skipped build/test.";

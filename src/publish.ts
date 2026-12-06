@@ -167,14 +167,16 @@ const SECRET_AND_PATH_RULES: Array<{ name: string; re: RegExp }> = [
 export function formatCanonicalModelSpec(backend: string, models?: Record<string, string>): string {
   const b = (backend || "claude").toLowerCase().trim();
   const primary = (models?.critic || models?.synth || models?.roaster || "").trim();
-  if (!primary || primary === "codex-default" || primary === "cursor-default") {
+  if (!primary || primary === "codex-default" || primary === "opencode-default" || primary === "cursor-default") {
     return b === "codex"
       ? "openai/codex-default"
       : b === "agy"
         ? "google/gemini"
-        : b === "cursor"
-          ? "cursor/default"
-          : b;
+        : b === "opencode"
+          ? "opencode/default"
+          : b === "cursor"
+            ? "cursor/default"
+            : b;
   }
   const normalizeSingle = (raw: string, fallbackBackend: string): string => {
     const s = raw.trim();

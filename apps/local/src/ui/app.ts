@@ -137,7 +137,7 @@ interface AppState {
   doctorChecks: DoctorCheckItem[];
   auditLogs: AuditLogRecord[];
   aiSummary: {
-    available: Array<"claude" | "codex" | "agy">;
+    available: Array<"claude" | "codex" | "agy" | "opencode" | "cursor">;
     dualReady: boolean;
     recommendedDefault: string;
   } | null;
@@ -188,7 +188,7 @@ interface AppState {
 
   bulkRoast: {
     mode: "queue" | "batch";
-    backend: "codex" | "claude" | "agy" | "dual";
+    backend: "codex" | "claude" | "agy" | "opencode" | "cursor" | "dual";
     model: string;
     effort: string;
     strategy: "unroasted-first" | "ready-for-committer" | "cross-model-second-opinion";
@@ -2389,6 +2389,8 @@ function renderWorkbenchView(): string {
                 <option value="claude" ${defBackend === "claude" ? "selected" : ""}>claude (Claude Code CLI)</option>
                 <option value="codex" ${defBackend === "codex" ? "selected" : ""}>codex (OpenAI Codex CLI)</option>
                 <option value="agy" ${defBackend === "agy" ? "selected" : ""}>agy (Antigravity CLI)</option>
+                <option value="opencode" ${defBackend === "opencode" ? "selected" : ""}>opencode (OpenCode CLI)</option>
+                <option value="cursor" ${defBackend === "cursor" ? "selected" : ""}>cursor (Cursor CLI agent)</option>
                 <option value="dual" ${defBackend === "dual" ? "selected" : ""}>dual (Claude + agy cross-family${dualReady ? "" : " — needs both"})</option>
               </select>
             </div>
@@ -3368,6 +3370,8 @@ function renderJobsView(): string {
             <option value="codex" ${b.backend === "codex" ? "selected" : ""}>codex (OpenAI Codex CLI)</option>
             <option value="claude" ${b.backend === "claude" ? "selected" : ""}>claude (Claude Code CLI)</option>
             <option value="agy" ${b.backend === "agy" ? "selected" : ""}>agy (Antigravity CLI)</option>
+            <option value="opencode" ${b.backend === "opencode" ? "selected" : ""}>opencode (OpenCode CLI)</option>
+            <option value="cursor" ${b.backend === "cursor" ? "selected" : ""}>cursor (Cursor CLI agent)</option>
             ${b.mode === "batch" ? `<option value="dual" ${b.backend === "dual" ? "selected" : ""}>dual (Claude + agy)</option>` : ""}
           </select>
         </div>
@@ -3632,6 +3636,8 @@ function renderSettingsView(): string {
                 <option value="claude" ${s.defaultBackend === "claude" ? "selected" : ""}>claude (single AI)</option>
                 <option value="codex" ${s.defaultBackend === "codex" ? "selected" : ""}>codex (single AI)</option>
                 <option value="agy" ${s.defaultBackend === "agy" ? "selected" : ""}>agy (single AI)</option>
+                <option value="opencode" ${s.defaultBackend === "opencode" ? "selected" : ""}>opencode (single AI)</option>
+                <option value="cursor" ${s.defaultBackend === "cursor" ? "selected" : ""}>cursor (single AI)</option>
                 <option value="dual" ${s.defaultBackend === "dual" ? "selected" : ""}>dual (Claude + agy cross-family${ai?.dualReady ? "" : " — needs both"})</option>
               </select>
             </div>

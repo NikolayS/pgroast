@@ -172,7 +172,13 @@ interface HealthInfo {
   database: { version: string; database: string };
   counts: { briefs: number; entries: number; opinions: number };
   views?: { total: number; last24h: number; last7d: number };
-  oauth: { githubConfigured: boolean; googleConfigured: boolean; devTokenMintEnabled: boolean };
+  oauth: {
+    githubConfigured: boolean;
+    googleConfigured: boolean;
+    devTokenMintEnabled: boolean;
+    inviteConfigured?: boolean;
+    openCliRegisterEnabled?: boolean;
+  };
   localWorkbenchUrl: string;
 }
 
@@ -3475,13 +3481,14 @@ function renderConnectTab(): string {
             }
           </div>
         `
-            : !oauth?.githubConfigured && !oauth?.googleConfigured
+            : !oauth?.githubConfigured && !oauth?.googleConfigured && (oauth?.openCliRegisterEnabled || oauth?.inviteConfigured)
               ? `
           <div style="border-top:1px solid var(--border);padding-top:12px;">
-            <div class="muted" style="font-size:12px;margin-bottom:8px;"><strong>Need a token for Personal Backoffice?</strong> Claim an unclaimed handle below (existing handles are protected):</div>
+            <div class="muted" style="font-size:12px;margin-bottom:8px;"><strong>Create a Publish Token</strong> ${oauth?.inviteConfigured && !oauth?.openCliRegisterEnabled ? "(requires team invite code)" : "(existing handles are protected)"}:</div>
             <div style="display:flex;flex-direction:column;gap:8px;">
               <input id="cli-reg-handle" type="text" placeholder="Handle (e.g. your GitHub login)" />
               <input id="cli-reg-name" type="text" placeholder="Display name (optional)" />
+              ${oauth?.inviteConfigured && !oauth?.openCliRegisterEnabled ? `<input id="cli-reg-invite" type="password" placeholder="Team invite code" autocomplete="off" />` : ""}
               <button type="button" class="btn btn-primary btn-lg" id="cli-reg-mint-btn">Create Publish Token</button>
             </div>
             ${state.devMintError ? `<div class="sheet-callout sheet-callout-warn" style="margin-top:10px;font-size:12px;">${esc(state.devMintError)}</div>` : ""}
@@ -3494,14 +3501,16 @@ function renderConnectTab(): string {
                   <button type="button" class="btn btn-secondary btn-sm" id="dev-copy-token-btn">Copy token</button>
                 </div>
                 <code class="mono" style="word-break:break-all;font-size:12px;">${esc(state.mintedToken)}</code>
-                <div class="dim" style="font-size:11px;margin-top:6px;">Paste in Backoffice → Settings, or save for CLI with <code class="mono">npx pgroast login --token ${esc(state.mintedToken.slice(0, 18))}…</code></div>
+                <div class="dim" style="font-size:11px;margin-top:6px;">Paste in Backoffice → Settings, or save for CLI with <code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --token ${esc(state.mintedToken.slice(0, 18))}…</code></div>
               </div>
             `
                 : ""
             }
           </div>
         `
-              : `<div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;">Sign in above to mint a publish-only token for Personal Backoffice, or use <code class="mono">npx pgroast login</code> from your terminal.</div>`
+              : !oauth?.githubConfigured && !oauth?.googleConfigured
+                ? `<div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;">Self-service token creation is currently invite-only on this hub. Ask the hub admin for a <code class="mono">pgroast_pub_…</code> token, then save it once with <code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --token &lt;TOKEN&gt;</code>.</div>`
+                : `<div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;">Sign in above to mint a publish-only token for Personal Backoffice, or use <code class="mono">npx pgroast login</code> from your terminal.</div>`
         }
       </div>
     </div>
@@ -4628,6 +4637,7 @@ function render(): void {
   document.getElementById("cli-reg-mint-btn")?.addEventListener("click", async () => {
     const handle = (document.getElementById("cli-reg-handle") as HTMLInputElement | null)?.value.trim() || "";
     const name = (document.getElementById("cli-reg-name") as HTMLInputElement | null)?.value.trim() || "";
+    const inviteCode = (document.getElementById("cli-reg-invite") as HTMLInputElement | null)?.value.trim() || "";
     if (!handle) {
       state.devMintError = "Please enter a handle first.";
       render();
@@ -4637,7 +4647,7 @@ function render(): void {
     try {
       const res = await api<{ token: string; contributor: { handle: string } }>("/api/v1/auth/cli-register", {
         method: "POST",
-        body: JSON.stringify({ handle, name: name || handle }),
+        body: JSON.stringify({ handle, name: name || handle, ...(inviteCode ? { inviteCode } : {}) }),
       });
       state.mintedToken = res.token;
       state.mintedHandle = res.contributor.handle;

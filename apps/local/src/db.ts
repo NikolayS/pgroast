@@ -497,6 +497,12 @@ export class AppDatabase {
       await this.sql.unsafe(stmt);
     }
 
+    // Auto-migrate retired pgroast.postgres.ai hub URL to pgroast.dev
+    await this.sql.unsafe(
+      `UPDATE ${this.t("settings")} SET value = 'https://pgroast.dev', updated_at = $1 WHERE key = 'publicHubUrl' AND value ILIKE '%pgroast.postgres.ai%'`,
+      [nowIso()],
+    );
+
     const verRows = await this.sql.unsafe("SELECT version() AS ver");
     this.pgVersionCache = String(verRows[0]?.ver || "");
   }
