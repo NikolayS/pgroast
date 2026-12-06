@@ -71,7 +71,7 @@ export function getDefaultSettings(): AppSettings {
     defaultClaudeModel: "opus",
     defaultAgyModel: "",
     interestedTopics: "",
-    publicHubUrl: process.env.PGROAST_PUBLIC_HUB_URL || "https://pgroast.postgres.ai",
+    publicHubUrl: process.env.PGROAST_PUBLIC_HUB_URL || "https://pgroast.dev",
     authProvider: "",
     authHandle: "",
     authName: "",

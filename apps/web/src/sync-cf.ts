@@ -15,7 +15,7 @@ import { WebDatabase } from "./db.ts";
 
 async function fetchHtml(url: string): Promise<string> {
   const res = await fetch(url, {
-    headers: { "User-Agent": "pgroast-web/0.5 (+https://pgroast.postgres.ai)" },
+    headers: { "User-Agent": "pgroast-web/0.5 (+https://pgroast.dev)" },
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);

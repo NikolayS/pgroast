@@ -1137,7 +1137,7 @@ async function loadDiffForEntry(cfId: number): Promise<void> {
 }
 
 function getPublicAppUrl(cfId?: number | null): string {
-  const base = (state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.postgres.ai").replace(/\/$/, "");
+  const base = (state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev").replace(/\/$/, "");
   return cfId && cfId > 0 ? `${base}/patch/${cfId}` : `${base}/`;
 }
 
@@ -3442,7 +3442,7 @@ function renderJobsView(): string {
           ? `
         <label class="inline-row" style="cursor:pointer;margin:8px 0 10px;font-size:12px;">
           <input type="checkbox" id="bulk-publish" ${b.publish ? "checked" : ""} />
-          <span>Auto-publish sanitized roasts to <code>${esc(state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.postgres.ai")}</code> (uses your saved Backoffice publish token; confidentiality gate enforced)</span>
+          <span>Auto-publish sanitized roasts to <code>${esc(state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev")}</code> (uses your saved Backoffice publish token; confidentiality gate enforced)</span>
         </label>
       `
           : `<div class="muted" style="font-size:11.5px;margin:6px 0 10px;">Saves local files under your Roast Data Dir and auto-imports finished entries into this Backoffice database when done.</div>`
@@ -3482,7 +3482,7 @@ function renderJobsView(): string {
               ? `<tr><td colspan="7" class="empty-state">No jobs have been run yet. Launch a Roast, Build &amp; Test, or AI Review from any entry.</td></tr>`
               : state.jobs
                   .map((j) => {
-                    const hubBase = (state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.postgres.ai").replace(/\/$/, "");
+                    const hubBase = (state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev").replace(/\/$/, "");
                     let parsedResult: {
                       cfIds?: number[];
                       items?: Array<{ cfId: number; title?: string; verdict?: string; published?: boolean; publicUrl?: string }>;
@@ -3714,11 +3714,11 @@ function renderSettingsView(): string {
             </div>
           </div>
           <p class="muted" style="margin-top:0;font-size:12px;">
-            Trust flows strictly <strong>local → public</strong>: push sanitized roasts or interactive CommitFest briefs to your Public App (e.g. <code>https://pgroast.postgres.ai</code>), and pull teammates' roasts. Your local Work Items, cookies, and skills never leave this machine.
+            Trust flows strictly <strong>local → public</strong>: push sanitized roasts or interactive CommitFest briefs to your Public App (e.g. <code>https://pgroast.dev</code>), and pull teammates' roasts. Your local Work Items, cookies, and skills never leave this machine.
           </p>
           <div class="form-field">
             <label>Public Companion URL</label>
-            <input type="text" id="hub-url-input" value="${esc(state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.postgres.ai")}" placeholder="https://pgroast.postgres.ai" />
+            <input type="text" id="hub-url-input" value="${esc(state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev")}" placeholder="https://pgroast.dev" />
           </div>
           <div class="form-field">
             <label>Publish-Only Token (stored AES-256-GCM encrypted in local PostgreSQL)</label>
@@ -4123,7 +4123,7 @@ function bindViewEvents(): void {
     }
   });
   document.getElementById("sl-publish-brief-btn")?.addEventListener("click", () => {
-    const hubUrl = state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.postgres.ai";
+    const hubUrl = state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev";
     const today = new Date().toISOString().slice(0, 10);
     showConfirmModal({
       title: `Publish Sanitized CommitFest Brief to ${hubUrl}`,
@@ -4216,7 +4216,7 @@ function bindViewEvents(): void {
     };
     const rawFlavour = (latestRun?.roast_flavour || roast?.roast_flavour || state.roastFlavour || "default").toLowerCase();
     const defaultFlavour = legacyMap[rawFlavour] || rawFlavour;
-    const hubUrl = state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.postgres.ai";
+    const hubUrl = state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev";
     showConfirmModal({
       title: `Publish Sanitized Roast for CF #${entry.cf_id} to ${hubUrl}`,
       bodyHtml: `
@@ -5624,7 +5624,7 @@ function bindViewEvents(): void {
       });
       const topicsRaw = (document.getElementById("contrib-topics") as HTMLInputElement | null)?.value || "";
       const payload = {
-        hubUrl: state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.postgres.ai",
+        hubUrl: state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev",
         strategy: (document.getElementById("contrib-strategy") as HTMLSelectElement | null)?.value || "unroasted-first",
         roastLevel: (document.getElementById("contrib-level") as HTMLSelectElement | null)?.value || "medium",
         roastFlavour: (document.getElementById("contrib-flavour") as HTMLSelectElement | null)?.value || "auto-by-subsystem",

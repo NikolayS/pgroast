@@ -214,7 +214,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
        WHERE ${cWhere.replace(/\bcommitted_at\b/g, "c.committed_at").replace(/\bpg_major\b/g, "c.pg_major")}
        GROUP BY p.id
        ORDER BY total DESC
-       LIMIT 25`,
+       LIMIT 50`,
       wf.params,
     ) as Promise<
       Array<{ slug: string; name: string; role: string; email_count: number; total: number; for_others: number }>
@@ -226,7 +226,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
        WHERE ${ccWhere} AND cc.credit_kind IN ('author', 'co_author')
        GROUP BY p.id
        ORDER BY count DESC
-       LIMIT 25`,
+       LIMIT 50`,
       wf.params,
     ) as Promise<Array<{ slug: string; name: string; role: string; email_count: number; count: number }>>,
     db.sql.unsafe(
@@ -236,7 +236,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
        WHERE ${ccWhere} AND cc.credit_kind = 'reviewer'
        GROUP BY p.id
        ORDER BY count DESC
-       LIMIT 25`,
+       LIMIT 50`,
       wf.params,
     ) as Promise<Array<{ slug: string; name: string; role: string; email_count: number; count: number }>>,
     db.sql.unsafe(
@@ -246,7 +246,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
        WHERE ${ccWhere} AND cc.credit_kind = 'reporter'
        GROUP BY p.id
        ORDER BY count DESC
-       LIMIT 25`,
+       LIMIT 50`,
       wf.params,
     ) as Promise<Array<{ slug: string; name: string; role: string; email_count: number; count: number }>>,
     db.sql.unsafe(
@@ -267,7 +267,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
        WHERE ${ccWhere} AND p.first_seen_at >= $${wf.params.length + 1} AND p.first_seen_at != ''
        GROUP BY p.id
        ORDER BY total_activity DESC
-       LIMIT 25`,
+       LIMIT 50`,
       [...wf.params, wf.startIso],
     ) as Promise<
       Array<{
@@ -773,7 +773,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
        JOIN ${db.t("people")} p ON p.id = r.person_id
        GROUP BY p.id
        ORDER BY count DESC, p.canonical_name ASC
-       LIMIT 25`,
+       LIMIT 50`,
     ) as Promise<Array<{ slug: string; name: string; role: string; email_count: number; count: number }>>,
     db.sql.unsafe(
       `WITH cve_auth AS (
@@ -790,7 +790,7 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
        JOIN ${db.t("people")} p ON p.id = a.person_id
        GROUP BY p.id
        ORDER BY count DESC, p.canonical_name ASC
-       LIMIT 25`,
+       LIMIT 50`,
     ) as Promise<Array<{ slug: string; name: string; role: string; email_count: number; count: number }>>,
   ]);
 
@@ -1082,6 +1082,180 @@ export async function getHackersOverview(db: WebDatabase, rawWindow?: string | n
       }),
     },
   };
+}
+
+export type HackerLeaderboardKind =
+  | "authors"
+  | "reviewers"
+  | "committers"
+  | "reporters"
+  | "cve_reporters"
+  | "cve_authors"
+  | "rising";
+
+const VALID_LEADERBOARD_KINDS = new Set<string>([
+  "authors",
+  "reviewers",
+  "committers",
+  "reporters",
+  "cve_reporters",
+  "cve_authors",
+  "rising",
+]);
+
+export function parseHackerLeaderboardKind(raw: string | null | undefined): HackerLeaderboardKind | null {
+  const clean = (raw || "").trim().toLowerCase();
+  return VALID_LEADERBOARD_KINDS.has(clean) ? (clean as HackerLeaderboardKind) : null;
+}
+
+export async function getHackersLeaderboardFull(
+  db: WebDatabase,
+  rawWindow: string | null | undefined,
+  kind: HackerLeaderboardKind,
+  limit = 5000,
+) {
+  const win = parseHackerWindow(rawWindow);
+  const syncMeta = await getHackerSyncMeta(db);
+  const wf = resolveWindowFilter(win, syncMeta.last_commit_at || "");
+  const cWhere = wf.whereSql;
+  const ccWhere = wf.whereSql.replace(/\bcommitted_at\b/g, "cc.committed_at").replace(/\bpg_major\b/g, "cc.pg_major");
+  const cap = Math.max(1, Math.min(5000, Math.floor(limit || 5000)));
+
+  if (kind === "committers") {
+    const rows = (await db.sql.unsafe(
+      `SELECT
+         p.slug, p.canonical_name AS name, p.pg_role AS role, p.email_count,
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE c.author_person_id IS NOT NULL AND c.author_person_id != c.committer_person_id)::int AS for_others
+       FROM ${db.t("pg_commits")} c
+       JOIN ${db.t("people")} p ON p.id = c.committer_person_id
+       WHERE ${cWhere.replace(/\bcommitted_at\b/g, "c.committed_at").replace(/\bpg_major\b/g, "c.pg_major")}
+       GROUP BY p.id
+       ORDER BY total DESC, p.canonical_name ASC
+       LIMIT $${wf.params.length + 1}`,
+      [...wf.params, cap],
+    )) as Array<{ slug: string; name: string; role: string; email_count: number; total: number; for_others: number }>;
+    const mapped = rows.map((r) => ({
+      slug: r.slug,
+      name: r.name,
+      role: r.role,
+      emailCount: Number(r.email_count || 0),
+      total: Number(r.total || 0),
+      forOthers: Number(r.for_others || 0),
+      own: Math.max(0, Number(r.total || 0) - Number(r.for_others || 0)),
+    }));
+    return { window: win, kind, total: mapped.length, rows: mapped };
+  }
+
+  if (kind === "rising") {
+    const rows = (await db.sql.unsafe(
+      `WITH latest AS (
+         SELECT COALESCE(MAX(LEFT(committed_at, 10)::date), CURRENT_DATE) AS d
+         FROM ${db.t("pg_commits")}
+       )
+       SELECT
+         p.slug, p.canonical_name AS name, p.pg_role AS role, p.email_count, p.first_seen_at,
+         COUNT(*) FILTER (WHERE cc.credit_kind IN ('author', 'co_author'))::int AS authored,
+         COUNT(*) FILTER (WHERE cc.credit_kind = 'reviewer')::int AS reviewed,
+         COUNT(*) FILTER (WHERE cc.credit_kind = 'reporter')::int AS reported,
+         COUNT(*) FILTER (WHERE LEFT(cc.committed_at, 10)::date >= (SELECT d - 30 FROM latest))::int AS recent_30d,
+         COUNT(*) FILTER (WHERE LEFT(cc.committed_at, 10)::date >= (SELECT d - 60 FROM latest) AND LEFT(cc.committed_at, 10)::date < (SELECT d - 30 FROM latest))::int AS prior_30d,
+         COUNT(*)::int AS total_activity
+       FROM ${db.t("commit_credits")} cc
+       JOIN ${db.t("people")} p ON p.id = cc.person_id
+       WHERE ${ccWhere} AND p.first_seen_at >= $${wf.params.length + 1} AND p.first_seen_at != ''
+       GROUP BY p.id
+       ORDER BY total_activity DESC, p.canonical_name ASC
+       LIMIT $${wf.params.length + 2}`,
+      [...wf.params, wf.startIso, cap],
+    )) as Array<{
+      slug: string;
+      name: string;
+      role: string;
+      email_count: number;
+      first_seen_at: string;
+      authored: number;
+      reviewed: number;
+      reported: number;
+      recent_30d: number;
+      prior_30d: number;
+      total_activity: number;
+    }>;
+    const mapped = rows.map((r) => {
+      const recent30d = Number(r.recent_30d || 0);
+      const prior30d = Number(r.prior_30d || 0);
+      return {
+        slug: r.slug,
+        name: r.name,
+        role: r.role,
+        emailCount: Number(r.email_count || 0),
+        firstSeen: (r.first_seen_at || "").slice(0, 10),
+        authored: Number(r.authored || 0),
+        reviewed: Number(r.reviewed || 0),
+        reported: Number(r.reported || 0),
+        recent30d,
+        prior30d,
+        delta30d: recent30d - prior30d,
+        totalActivity: Number(r.total_activity || 0),
+      };
+    });
+    return { window: win, kind, total: mapped.length, rows: mapped };
+  }
+
+  if (kind === "cve_reporters" || kind === "cve_authors") {
+    const kindCond = kind === "cve_reporters" ? "cc.credit_kind = 'reporter'" : "cc.credit_kind IN ('author', 'co_author')";
+    const rows = (await db.sql.unsafe(
+      `WITH cve_rows AS (
+         SELECT DISTINCT j.cve, cc.person_id
+         FROM ${db.t("pg_commits")} c
+         CROSS JOIN LATERAL jsonb_array_elements_text(
+           CASE WHEN c.cve_ids_json LIKE '[%' THEN c.cve_ids_json::jsonb ELSE '[]'::jsonb END
+         ) AS j(cve)
+         JOIN ${db.t("commit_credits")} cc ON cc.commit_sha = c.sha AND ${kindCond}
+         WHERE c.committed_at >= '2026-01-01'
+       )
+       SELECT p.slug, p.canonical_name AS name, p.pg_role AS role, p.email_count, COUNT(*)::int AS count
+       FROM cve_rows r
+       JOIN ${db.t("people")} p ON p.id = r.person_id
+       GROUP BY p.id
+       ORDER BY count DESC, p.canonical_name ASC
+       LIMIT $1`,
+      [cap],
+    )) as Array<{ slug: string; name: string; role: string; email_count: number; count: number }>;
+    const mapped = rows.map((r) => ({
+      slug: r.slug,
+      name: r.name,
+      role: r.role,
+      emailCount: Number(r.email_count || 0),
+      count: Number(r.count || 0),
+    }));
+    return { window: win, kind, total: mapped.length, rows: mapped };
+  }
+
+  const creditCond =
+    kind === "authors"
+      ? "cc.credit_kind IN ('author', 'co_author')"
+      : kind === "reviewers"
+        ? "cc.credit_kind = 'reviewer'"
+        : "cc.credit_kind = 'reporter'";
+  const rows = (await db.sql.unsafe(
+    `SELECT p.slug, p.canonical_name AS name, p.pg_role AS role, p.email_count, COUNT(*)::int AS count
+     FROM ${db.t("commit_credits")} cc
+     JOIN ${db.t("people")} p ON p.id = cc.person_id
+     WHERE ${ccWhere} AND ${creditCond}
+     GROUP BY p.id
+     ORDER BY count DESC, p.canonical_name ASC
+     LIMIT $${wf.params.length + 1}`,
+    [...wf.params, cap],
+  )) as Array<{ slug: string; name: string; role: string; email_count: number; count: number }>;
+  const mapped = rows.map((r) => ({
+    slug: r.slug,
+    name: r.name,
+    role: r.role,
+    emailCount: Number(r.email_count || 0),
+    count: Number(r.count || 0),
+  }));
+  return { window: win, kind, total: mapped.length, rows: mapped };
 }
 
 export async function searchHackers(

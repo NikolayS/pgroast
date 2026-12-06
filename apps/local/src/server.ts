@@ -169,7 +169,7 @@ export async function createAppHandler(opts?: {
         const fetchSite = (req.headers.get("sec-fetch-site") || "").toLowerCase();
         const fetchMode = (req.headers.get("sec-fetch-mode") || "").toLowerCase();
         const fetchDest = (req.headers.get("sec-fetch-dest") || "").toLowerCase();
-        // Top-level browser navigations (e.g. clicking a handoff link from pgroast.postgres.ai)
+        // Top-level browser navigations (e.g. clicking a handoff link from pgroast.dev)
         // cannot be read by the referring origin due to Same-Origin Policy + frame-ancestors 'none'.
         const isTopLevelNav = fetchMode === "navigate" && fetchDest === "document";
         const canInjectMetaToken =
@@ -1065,7 +1065,7 @@ export async function createAppHandler(opts?: {
           const cur = loadContributeConfig();
           const nextCfg: ContributeConfig = {
             ...cur,
-            hubUrl: (body.hubUrl || cur.hubUrl || "https://pgroast.postgres.ai").trim().replace(/\/$/, ""),
+            hubUrl: (body.hubUrl || cur.hubUrl || "https://pgroast.dev").trim().replace(/\/$/, ""),
             autoPublish: body.autoPublish !== undefined ? Boolean(body.autoPublish) : cur.autoPublish,
             strategy:
               body.strategy === "cross-model-second-opinion" || body.strategy === "ready-for-committer"

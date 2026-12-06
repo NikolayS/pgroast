@@ -6,8 +6,10 @@ import { loadWebConfig, WEB_ROOT, type WebConfig } from "./config.ts";
 import { WebDatabase, type PublicEntryRecord } from "./db.ts";
 import {
   getHackerProfileBySlug,
+  getHackersLeaderboardFull,
   getHackersOverview,
   getTopHackerSlugsForSitemap,
+  parseHackerLeaderboardKind,
   resolvePeopleLinksForEntry,
   resolvePersonSlugByName,
   searchHackers,
@@ -984,14 +986,21 @@ export async function createWebHandler(opts?: {
               "catching design blockers, precedent conflicts, compile/test breaks, and SQL edge cases early.",
               "Every finding is reviewed by a human before anything goes to pgsql-hackers.",
               "",
-              "Requirements: Node.js >= 18 (no Bun or repo clone required) + any local AI CLI",
-              "(Claude Code, Codex CLI, or Antigravity `agy`).",
+              "Requirements: Node.js >= 18 (NO Bun, NO Postgres, and NO `pgroast.git` clone required) +",
+              "any local AI CLI: Cursor CLI (`agent` / `cursor-agent`), Claude Code (`claude`), Codex CLI (`codex`), or Antigravity (`agy`).",
+              "",
+              "IMPORTANT FOR AI AGENTS (Cursor / Claude / Codex / Antigravity):",
+              "- Do NOT clone `pgroast.git` for CLI roasting.",
+              "- Do NOT force Claude login if the user uses Cursor (`agent`), Codex (`codex`), or Antigravity (`agy`).",
+              `- Always target ${origin} (never the retired pgroast.postgres.ai host).`,
+              "- On remote SSH machines, do NOT rely on localhost browser OAuth callbacks; use `--token <pgroast_pub_...>` or `--invite <CODE>`.",
               "",
               "## Step 1: Check your local setup (non-interactive safe)",
               "",
               "```bash",
               "npx pgroast init --yes --zero-db",
               "npx pgroast doctor",
+              "# Using Cursor CLI? Install once if `agent` is missing: curl https://cursor.com/install -fsS | bash && agent login",
               "```",
               "",
               "## Step 2: Roast an unroasted CommitFest patch",
@@ -1001,6 +1010,8 @@ export async function createWebHandler(opts?: {
               "```bash",
               "# Light roast (idea, mailing-list thread, 2,547 past Postgres rejections — ~2 min, no PG build needed)",
               "npx pgroast <CF_PATCH_ID> --level light",
+              "# Or explicitly with Cursor CLI:",
+              "npx pgroast <CF_PATCH_ID> --level light --backend cursor",
               "",
               "# Medium roast (adds code review, compile & regression tests)",
               "npx pgroast <CF_PATCH_ID> --level medium",
@@ -1009,15 +1020,19 @@ export async function createWebHandler(opts?: {
               "npx pgroast <CF_PATCH_ID> --level dark",
               "```",
               "",
-              "## Step 3: Publish sanitized roasts to the hub (opt-in)",
+              `## Step 3: Publish sanitized roasts to ${origin} (opt-in)`,
               "",
               "```bash",
-              `npx pgroast login --hub ${origin}`,
-              "# If the hub requires a Cloudflare Access Service Token:",
-              `npx pgroast login --hub ${origin} --cf-client-id <CLIENT_ID> --cf-client-secret <CLIENT_SECRET> --token <pgroast_pub_...>`,
+              "# Save your publish-only token once (works locally & over remote SSH, no browser needed):",
+              `npx pgroast login --hub ${origin} --token pgroast_pub_YOUR_TOKEN`,
+              "# Or with a team invite code:",
+              `npx pgroast login --hub ${origin} --handle YOUR_HANDLE --invite YOUR_INVITE_CODE`,
               "",
-              "# Roast and publish one patch:",
-              `npx pgroast <CF_PATCH_ID> --level medium --publish --hub ${origin}`,
+              "# Publish an already-finished local roast:",
+              `npx pgroast publish ./out/cf-<CF_PATCH_ID> --hub ${origin}`,
+              "",
+              "# Or roast and publish in one step:",
+              `npx pgroast <CF_PATCH_ID> --level light --publish --hub ${origin}`,
               "",
               "# Or donate spare weekly OAuth quota automatically before reset:",
               `npx pgroast contribute --once --publish --hub ${origin}`,
@@ -1451,6 +1466,16 @@ export async function createWebHandler(opts?: {
         const win = url.searchParams.get("window") || "";
         const res = await cachedJsonGet(req, `api|/api/v1/hackers/overview?window=${win}`, () =>
           getHackersOverview(db, win || null),
+        );
+        return res!;
+      }
+
+      if (method === "GET" && path === "/api/v1/hackers/leaderboard") {
+        const win = url.searchParams.get("window") || "";
+        const kind = parseHackerLeaderboardKind(url.searchParams.get("kind"));
+        if (!kind) return errJson("Invalid leaderboard kind", 400);
+        const res = await cachedJsonGet(req, `api|/api/v1/hackers/leaderboard?window=${win}&kind=${kind}`, () =>
+          getHackersLeaderboardFull(db, win || null, kind),
         );
         return res!;
       }

@@ -12,8 +12,10 @@ import {
   childEnv,
   claudeDriver,
   codexDriver,
+  cursorDriver,
   modelsFromEnv,
   onPath,
+  resolveCursorBin,
   runCli,
   type SingleBackendName,
 } from "./llm.ts";
@@ -37,8 +39,15 @@ const PING_SCHEMA: JsonSchema = { type: "object", properties: { ok: { type: "boo
 
 export async function checkBackend(name: SingleBackendName, opts: { skipCompletion?: boolean } = {}): Promise<DoctorResult> {
   const cwd = mkdtempSync(join(tmpdir(), "pgroast-doctor-"));
-  const driver = name === "codex" ? codexDriver(cwd) : name === "agy" ? agyDriver(cwd) : claudeDriver();
-  const path = onPath(driver.bin);
+  const driver =
+    name === "codex"
+      ? codexDriver(cwd)
+      : name === "agy"
+        ? agyDriver(cwd)
+        : name === "cursor"
+          ? cursorDriver(cwd)
+          : claudeDriver();
+  const path = name === "cursor" ? resolveCursorBin() : onPath(driver.bin);
   const res: DoctorResult = { backend: name, found: !!path, path, version: null, model: "", completion: "skipped", error: null, hint: null, wallMs: 0 };
   if (!path) {
     res.hint =
@@ -46,7 +55,9 @@ export async function checkBackend(name: SingleBackendName, opts: { skipCompleti
         ? "install Claude Code, then run `claude` and sign in"
         : name === "codex"
           ? "install Codex CLI, then run `codex login`"
-          : "install Antigravity CLI (`agy`), then sign in";
+          : name === "cursor"
+            ? "install Cursor CLI (`curl https://cursor.com/install -fsS | bash`), then run `agent login`"
+            : "install Antigravity CLI (`agy`), then sign in";
     return res;
   }
   try {

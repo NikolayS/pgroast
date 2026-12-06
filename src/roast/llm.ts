@@ -31,10 +31,10 @@ export interface LlmBackend {
   resolvedModels?(): Partial<Models>;
 }
 
-export type SingleBackendName = "claude" | "codex" | "agy";
+export type SingleBackendName = "claude" | "codex" | "agy" | "cursor";
 export type BackendName = SingleBackendName | "dual";
-export const CLI_BACKENDS: readonly SingleBackendName[] = ["claude", "codex", "agy"];
-export const BACKENDS: readonly BackendName[] = ["claude", "codex", "agy", "dual"];
+export const CLI_BACKENDS: readonly SingleBackendName[] = ["claude", "codex", "agy", "cursor"];
+export const BACKENDS: readonly BackendName[] = ["claude", "codex", "agy", "cursor", "dual"];
 
 export const DEFAULT_ROASTER_MODEL = "opus";
 export const DEFAULT_CRITIC_MODEL = "opus";
@@ -42,6 +42,8 @@ export const DEFAULT_AGY_MODEL = "gemini-4-neon-high";
 export const DEFAULT_AGY_CRITIC_MODEL = "gemini-4-neon-xhigh";
 /** Shown where a model name is needed and the Codex CLI's configured default is used. */
 export const CODEX_DEFAULT = "codex-default";
+/** Shown where a model name is needed and the Cursor CLI's configured default is used. */
+export const CURSOR_DEFAULT = "cursor-default";
 
 /** Only Opus, Mythos and Fable (the same underlying model as Mythos) are allowed on the claude backend. */
 export function assertAllowedModel(model: string): string {
@@ -107,6 +109,10 @@ export function modelsFromEnv(env: Env = process.env, backend: BackendName = "cl
     const roaster = assertAllowedAgyModel(env.PGROAST_AGY_MODEL?.trim() || DEFAULT_AGY_MODEL);
     const critic = assertAllowedAgyModel(env.PGROAST_AGY_CRITIC_MODEL?.trim() || roaster);
     return { roaster, critic, synth: critic, brief: roaster };
+  }
+  if (backend === "cursor") {
+    const m = env.PGROAST_CURSOR_MODEL?.trim() || CURSOR_DEFAULT;
+    return { roaster: m, critic: m, synth: m, brief: m };
   }
   if (backend === "dual") {
     const claude = modelsFromEnv(env, "claude");
@@ -211,17 +217,26 @@ export function onPath(bin: string): string | null {
   return null;
 }
 
-/** --backend / PGROAST_BACKEND, else claude when installed, else codex, else agy. */
+/** Resolve the Cursor headless agent CLI binary (`PGROAST_CURSOR_BIN`, `cursor-agent`, or `agent`). */
+export function resolveCursorBin(env: Env = process.env, which: (b: string) => string | null = onPath): string | null {
+  if (env.PGROAST_CURSOR_BIN?.trim()) return which(env.PGROAST_CURSOR_BIN.trim());
+  return which("cursor-agent") ?? which("agent");
+}
+
+/** --backend / PGROAST_BACKEND, else claude when installed, else codex, else agy, else cursor. */
 export function pickBackend(flag: string | undefined, env: Env = process.env, which: (b: string) => string | null = onPath): BackendName {
   const want = (flag ?? env.PGROAST_BACKEND ?? "").trim().toLowerCase();
   if (want) {
-    if (!(BACKENDS as readonly string[]).includes(want)) throw new Error(`unknown backend "${want}": use claude, codex, agy, or dual`);
+    if (!(BACKENDS as readonly string[]).includes(want)) throw new Error(`unknown backend "${want}": use claude, codex, agy, cursor, or dual`);
     return want as BackendName;
   }
   if (which("claude")) return "claude";
   if (which("codex")) return "codex";
   if (which("agy")) return "agy";
-  throw new Error("none of the claude, codex, or agy CLIs is on PATH: install Claude Code, Codex CLI, or Antigravity CLI and sign in (run `pgroast doctor`)");
+  if (resolveCursorBin(env, which)) return "cursor";
+  throw new Error(
+    "none of the claude, codex, agy, or cursor (`agent` / `cursor-agent`) CLIs is on PATH: install one and sign in (run `pgroast doctor`)",
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -625,6 +640,83 @@ export function agyDriver(_cwd: string, bin = process.env.PGROAST_AGY_BIN ?? "ag
   };
 }
 
+/** Combined prompt for Cursor headless CLI (`agent -p` / `cursor-agent -p`). */
+export function cursorPrompt(system: string, prompt: string): string {
+  return `${system}\n\n---\n\nYou have no tools in this task and need none: do not run commands, read files, search the web, or call any tool. Answer from the text below only.\n\n${prompt}`;
+}
+
+/** Flags for Cursor headless CLI (`agent` / `cursor-agent`) in read-only ask + JSON print mode. */
+export function cursorArgs(model: string, cwd: string, combinedPrompt: string): string[] {
+  const cleanModel = model.trim();
+  return [
+    "-p",
+    "--mode",
+    "ask",
+    "--output-format",
+    "json",
+    "--workspace",
+    cwd,
+    ...(cleanModel && cleanModel !== CURSOR_DEFAULT ? ["--model", cleanModel] : []),
+    combinedPrompt,
+  ];
+}
+
+/**
+ * Parse JSON output from `agent -p --output-format json` (`{ type: "result", subtype: "success", is_error: false, result, duration_ms, usage }`).
+ */
+export function parseCursorJson(stdout: string): RawReply {
+  const trimmed = stdout.trim();
+  if (!trimmed) throw new Error("empty output from cursor agent");
+  let ev: Record<string, unknown> | null = null;
+  try {
+    ev = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    // Handle NDJSON / prefixed log lines by looking for the final result object
+    for (const line of trimmed.split("\n").reverse()) {
+      const l = line.trim();
+      if (!l.startsWith("{")) continue;
+      try {
+        const parsed = JSON.parse(l) as Record<string, unknown>;
+        if (parsed.type === "result" || typeof parsed.result === "string") {
+          ev = parsed;
+          break;
+        }
+      } catch {
+        // continue
+      }
+    }
+    if (!ev) {
+      try {
+        ev = extractJson(trimmed) as Record<string, unknown>;
+      } catch {
+        throw new Error("no JSON object found in the cursor agent output");
+      }
+    }
+  }
+  if (ev.is_error === true || (typeof ev.subtype === "string" && ev.subtype !== "success" && ev.subtype !== "")) {
+    const detail = String(ev.error ?? ev.message ?? ev.result ?? "unknown").slice(0, 400);
+    throw new Error(`cursor agent returned error (${String(ev.subtype || "error")}): ${detail}`);
+  }
+  const text = typeof ev.result === "string" ? ev.result : typeof ev.response === "string" ? ev.response : "";
+  if (!text.trim()) throw new Error("empty result in the cursor agent output");
+  const durationMs = typeof ev.duration_ms === "number" ? Math.round(ev.duration_ms) : 0;
+  const model = typeof ev.model === "string" && ev.model.trim() ? ev.model.trim() : CURSOR_DEFAULT;
+  return { text, costUsd: null, model, durationMs, usage: ev.usage ?? null };
+}
+
+export function cursorDriver(cwd: string, bin?: string): CliDriver {
+  const resolved = bin ?? process.env.PGROAST_CURSOR_BIN ?? (onPath("cursor-agent") ? "cursor-agent" : "agent");
+  return {
+    name: "cursor",
+    bin: resolved,
+    checkModel: () => undefined,
+    argv: (a, prompt) => cursorArgs(a.model, cwd, cursorPrompt(a.system, prompt ?? a.prompt)),
+    stdin: () => "",
+    parse: parseCursorJson,
+    loginHint: "install Cursor CLI (`curl https://cursor.com/install -fsS | bash`) and run `agent login`, then try again",
+  };
+}
+
 export interface CliBackendOptions {
   backend?: SingleBackendName;
   transcriptDir: string;
@@ -701,7 +793,14 @@ export class CliBackend implements LlmBackend {
     // An empty directory: nothing for a session to pick up, even if a tool slipped through.
     this.cwd = mkdtempSync(join(tmpdir(), "pgroast-llm-"));
     const b = opts.backend ?? "claude";
-    this.driver = b === "codex" ? codexDriver(this.cwd) : b === "agy" ? agyDriver(this.cwd) : claudeDriver();
+    this.driver =
+      b === "codex"
+        ? codexDriver(this.cwd)
+        : b === "agy"
+          ? agyDriver(this.cwd)
+          : b === "cursor"
+            ? cursorDriver(this.cwd)
+            : claudeDriver();
   }
 
   stats() {

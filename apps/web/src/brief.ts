@@ -193,7 +193,7 @@ function renderSvgDonut(segments: Array<{ label: string; value: number; color: s
 export function renderInteractiveBriefHtml(
   brief: PublishedBriefRecord,
   localWorkbenchUrl = "http://127.0.0.1:3432",
-  publicOrigin = "https://pgroast.postgres.ai",
+  publicOrigin = "https://pgroast.dev",
 ): string {
   const stats = JSON.parse(brief.stats_json || "{}") as BriefStats;
   const shortlist = JSON.parse(brief.shortlist_json || "[]") as BriefShortlistItem[];
@@ -541,7 +541,7 @@ tr:last-child td{border-bottom:none}
 </html>`;
 }
 
-export function renderBriefMarkdown(brief: PublishedBriefRecord, publicOrigin = "https://pgroast.postgres.ai"): string {
+export function renderBriefMarkdown(brief: PublishedBriefRecord, publicOrigin = "https://pgroast.dev"): string {
   const shortlist = JSON.parse(brief.shortlist_json || "[]") as BriefShortlistItem[];
   const closing = JSON.parse(brief.closing_json || "[]") as BriefClosingItem[];
   const base = safeHttpUrl(publicOrigin).replace(/\/$/, "");

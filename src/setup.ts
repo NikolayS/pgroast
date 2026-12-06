@@ -22,7 +22,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { gunzipSync } from "node:zlib";
 import { parseDsn } from "./corpus/db.ts";
-import { CLI_BACKENDS, onPath, type BackendName, type SingleBackendName } from "./roast/llm.ts";
+import { CLI_BACKENDS, onPath, resolveCursorBin, type BackendName, type SingleBackendName } from "./roast/llm.ts";
 import { detectLocalPgRepo } from "./roast/verify.ts";
 import { DEFAULT_HUB_URL, resolvePublishToken } from "./publish.ts";
 import { REPO_ROOT } from "./thread/fetch.ts";
@@ -403,11 +403,13 @@ export async function probeEnvironment(env: Record<string, string | undefined> =
         ? env.PGROAST_CLAUDE_BIN || "claude"
         : name === "codex"
           ? env.PGROAST_CODEX_BIN || "codex"
-          : env.PGROAST_AGY_BIN || "agy";
-    const foundPath = onPath(bin);
+          : name === "cursor"
+            ? resolveCursorBin(env) || env.PGROAST_CURSOR_BIN || "agent"
+            : env.PGROAST_AGY_BIN || "agy";
+    const foundPath = name === "cursor" ? resolveCursorBin(env) : onPath(bin);
     let version: string | null = null;
     if (foundPath) {
-      const r = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 4_000 });
+      const r = spawnSync(foundPath, ["--version"], { encoding: "utf8", timeout: 4_000 });
       if (r.status === 0) version = (r.stdout || r.stderr || "").trim().split("\n")[0] || null;
     }
     return { name, found: Boolean(foundPath), path: foundPath, version };
@@ -416,11 +418,13 @@ export async function probeEnvironment(env: Record<string, string | undefined> =
   const foundNames = aiClis.filter((c) => c.found).map((c) => c.name);
   const recommendedBackend: BackendName | null = foundNames.includes("claude")
     ? "claude"
-    : foundNames.includes("agy")
-      ? "agy"
-      : foundNames.includes("codex")
-        ? "codex"
-        : null;
+    : foundNames.includes("cursor")
+      ? "cursor"
+      : foundNames.includes("agy")
+        ? "agy"
+        : foundNames.includes("codex")
+          ? "codex"
+          : null;
 
   // 2. Detect Postgres client tools & container runtimes
   const psqlBin = findPostgresBin("psql");
@@ -685,10 +689,10 @@ export function buildAgentOnboardingPrompt(probe?: EnvironmentProbe): string {
     "Set up PgRoast (`npx pgroast`) on this machine and run my first Postgres patch roast:",
     "",
     ...detectedLines,
-    "1. Run `npx pgroast init --json` to inspect my OS, AI CLIs (claude / codex / agy), and local Postgres setup (Homebrew, Postgres.app, Linux service, Docker/Podman container, or zero-DB mode).",
-    "2. Honor my existing Postgres setup if one is running (or pick zero-DB mode if none is running — PgRoast ships all 2,547 precedents bundled and needs zero Postgres for Light roasts). Save config with `npx pgroast init --yes` (or `--zero-db` / `--dsn <url>`).",
-    "3. Run `npx pgroast doctor` to verify my AI CLI login.",
-    "4. Run a fast Light roast on an open CommitFest patch (for example `npx pgroast 7388 --level light`, or `--level medium` if a local `postgres.git` + meson/ninja are ready) and show me the verdict and top findings.",
+    "1. Run `npx pgroast init --json` to inspect my OS, AI CLIs (cursor / claude / codex / agy), and local Postgres setup (Homebrew, Postgres.app, Linux service, Docker/Podman container, or zero-DB mode). Do NOT clone pgroast.git and do NOT force Claude login if Cursor CLI (`agent`) or another backend is preferred.",
+    "2. Honor my existing Postgres setup if one is running (or pick zero-DB mode if none is running — PgRoast ships all 2,547 precedents bundled and needs zero Postgres for Light roasts). Save config with `npx pgroast init --yes` (or `--zero-db --yes` / `--backend cursor`).",
+    "3. Run `npx pgroast doctor` to verify my AI CLI login (for Cursor CLI: `curl https://cursor.com/install -fsS | bash && agent login`).",
+    "4. Run a fast Light roast on an open CommitFest patch (for example `npx pgroast 7388 --level light`, or `--level medium` if a local `postgres.git` + meson/ninja are ready). To publish to https://pgroast.dev, sign in once with `npx pgroast login --hub https://pgroast.dev --token <TOKEN>` (ideal for remote SSH machines) or add `--publish`.",
   ].join("\n");
 }
 
@@ -749,7 +753,7 @@ export function renderInitHelp(): string {
     "  --zero-db            Use bundled 2,547 precedents + local JSON cache (no Postgres needed)",
     "  --dsn URL            Use an explicit Postgres URL or libpq DSN",
     "  --init-db            Load the 2,547-row precedent dump into the chosen Postgres database",
-    "  --backend NAME       Default AI CLI backend (claude, codex, agy, dual)",
+    "  --backend NAME       Default AI CLI backend (claude, codex, agy, cursor, dual)",
     "  --pg-repo PATH       Path to local postgres.git clone for Medium/Dark roasts",
     "  --json               Output structured JSON probe",
     "  --agent              Output a ready-to-paste AI agent setup prompt",
@@ -766,7 +770,7 @@ function renderProbeSummary(probe: EnvironmentProbe): string {
     `  AI CLIs:      ${
       foundClis.length
         ? foundClis.map((c) => `${c.name}${c.version ? ` (${c.version})` : ""}`).join(", ")
-        : "none found on PATH (install claude, codex, or agy)"
+        : "none found on PATH (install cursor `agent`, claude, codex, or agy)"
     }`,
   );
   const pgReachable = probe.postgresCandidates.filter((p) => p.reachable);
@@ -1018,6 +1022,6 @@ export async function initMain(argv: string[]): Promise<number> {
   console.log("Ready! Run your first roast:");
   console.log(`  npx pgroast 7388 --level ${nextLevel}`);
   console.log("");
-  console.log("Tip: add --focus \"Check WAL & lock ordering\" to steer scrutiny, or --publish to share on https://pgroast.postgres.ai.");
+  console.log("Tip: add --focus \"Check WAL & lock ordering\" to steer scrutiny, or --publish to share on https://pgroast.dev.");
   return 0;
 }

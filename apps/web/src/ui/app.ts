@@ -3415,12 +3415,29 @@ function renderConnectTab(): string {
           <h3>Publish-Only Token (CLI &amp; Backoffice → Public)</h3>
         </div>
         <div class="muted" style="font-size:12.5px;margin-bottom:8px;">
-          <strong>From CLI (no manual token needed):</strong> run with <code class="mono">--publish</code> and <code class="mono">pgroast</code> signs you in automatically on first run:
+          ${
+            oauth?.githubConfigured || oauth?.googleConfigured
+              ? `<strong>From CLI:</strong> run with <code class="mono">--publish</code> (or paste a token on remote SSH machines):`
+              : `<strong>From CLI (works locally &amp; over SSH):</strong> save your publish token once, then publish any roast:`
+          }
         </div>
-        <div class="cli-bar" style="margin-bottom:12px;">
-          <code class="mono cli-bar-cmd">npx pgroast 7388 --level light --publish</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast 7388 --level light --publish">Copy</button>
+        <div class="cli-bar" style="margin-bottom:10px;">
+          <code class="mono cli-bar-cmd">${
+            oauth?.githubConfigured || oauth?.googleConfigured
+              ? `npx pgroast 7388 --level light --publish --hub ${esc(window.location.origin)}`
+              : `npx pgroast login --hub ${esc(window.location.origin)} --token pgroast_pub_YOUR_TOKEN`
+          }</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="${
+            oauth?.githubConfigured || oauth?.googleConfigured
+              ? `npx pgroast 7388 --level light --publish --hub ${esc(window.location.origin)}`
+              : `npx pgroast login --hub ${esc(window.location.origin)} --token pgroast_pub_YOUR_TOKEN`
+          }">Copy</button>
         </div>
+        ${
+          !(oauth?.githubConfigured || oauth?.googleConfigured)
+            ? `<div class="muted" style="font-size:12px;margin-bottom:10px;">Ask the hub admin for a publish-only token (issued via <code class="mono">bun run web:mint-token</code>) or invite code (<code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --invite CODE</code>).</div>`
+            : ""
+        }
         ${
           oauth?.githubConfigured || oauth?.googleConfigured
             ? `

@@ -1,7 +1,7 @@
 // pgroast publish <roast.json|dir> [--hub URL] [--token TOK] [--dry-run]
 //
 // Publishes a sanitized opinion from a finished local roast.json to a pgroast Public App
-// (e.g. https://pgroast.postgres.ai). Runs the Public-Confidentiality Hard Gate locally
+// (e.g. https://pgroast.dev). Runs the Public-Confidentiality Hard Gate locally
 // before sending anything over HTTP. Never posts to pgsql-hackers or CommitFest.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -60,7 +60,7 @@ export function formatCloudflareAccessError(hubBase: string): string {
   ].join("\n");
 }
 
-export const DEFAULT_HUB_URL = "https://pgroast.postgres.ai";
+export const DEFAULT_HUB_URL = "https://pgroast.dev";
 export const AUTH_FILE_PATH = join(homedir(), ".pgroast", "auth.json");
 
 export interface SavedAuth {
@@ -167,8 +167,14 @@ const SECRET_AND_PATH_RULES: Array<{ name: string; re: RegExp }> = [
 export function formatCanonicalModelSpec(backend: string, models?: Record<string, string>): string {
   const b = (backend || "claude").toLowerCase().trim();
   const primary = (models?.critic || models?.synth || models?.roaster || "").trim();
-  if (!primary || primary === "codex-default") {
-    return b === "codex" ? "openai/codex-default" : b === "agy" ? "google/gemini" : b;
+  if (!primary || primary === "codex-default" || primary === "cursor-default") {
+    return b === "codex"
+      ? "openai/codex-default"
+      : b === "agy"
+        ? "google/gemini"
+        : b === "cursor"
+          ? "cursor/default"
+          : b;
   }
   const normalizeSingle = (raw: string, fallbackBackend: string): string => {
     const s = raw.trim();
@@ -573,6 +579,7 @@ export async function ensurePublishAuth(opts: {
   explicitToken?: string;
   handleOverride?: string;
   nameOverride?: string;
+  inviteCode?: string;
   forceNew?: boolean;
   authFilePath?: string;
   log?: (m: string) => void;
@@ -582,9 +589,12 @@ export async function ensurePublishAuth(opts: {
   const fn = opts.fetchFn ?? fetch;
   const authPath = opts.authFilePath ?? AUTH_FILE_PATH;
   const resolved = resolvePublishToken(opts.explicitToken, authPath);
-  const hubBase = (opts.hubUrl || (authPath === AUTH_FILE_PATH ? process.env.PGROAST_PUBLIC_HUB_URL : "") || resolved.hubUrl || DEFAULT_HUB_URL)
+  const envHub = authPath === AUTH_FILE_PATH ? process.env.PGROAST_PUBLIC_HUB_URL : "";
+  const rawSavedHub = resolved.hubUrl && /pgroast\.postgres\.ai/i.test(resolved.hubUrl) ? "" : resolved.hubUrl;
+  const hubBase = (opts.hubUrl || envHub || rawSavedHub || DEFAULT_HUB_URL)
     .trim()
     .replace(/\/$/, "");
+  const inviteCode = (opts.inviteCode ?? (authPath === AUTH_FILE_PATH ? process.env.PGROAST_INVITE_CODE : "") ?? "").trim();
 
   if (!opts.forceNew && resolved.token) {
     let originOk = true;
@@ -622,11 +632,19 @@ export async function ensurePublishAuth(opts: {
     // continue to cli-register attempt
   }
 
-  if (oauthAvailable && process.stdout.isTTY && !opts.handleOverride) {
+  const isRemoteSsh = Boolean(process.env.SSH_CONNECTION || process.env.SSH_CLIENT || process.env.SSH_TTY);
+  if (oauthAvailable && process.stdout.isTTY && !isRemoteSsh && !opts.handleOverride && !inviteCode) {
     const res = await runBrowserCliLogin(hubBase, log);
     saveAuth({ hubUrl: hubBase, token: res.token, handle: res.handle }, authPath);
     log(`Signed in as @${res.handle || "contributor"} (saved in ${authPath}).`);
     return { token: res.token, hubUrl: hubBase, handle: res.handle, newlyLoggedIn: true };
+  }
+  if (oauthAvailable && isRemoteSsh && !opts.handleOverride && !inviteCode) {
+    throw new Error(
+      `Remote SSH session detected — browser localhost callback cannot reach this machine.\n` +
+        `Get a publish token in your local browser (${hubBase}/connect) or ask the hub admin, then run:\n` +
+        `  npx pgroast login --hub ${hubBase} --token <pgroast_pub_...>`,
+    );
   }
 
   // Zero-friction automatic CLI handle registration (no manual token copying!)
@@ -638,8 +656,13 @@ export async function ensurePublishAuth(opts: {
   const tryRegister = async (handle: string) =>
     fn(`${hubBase}/api/v1/auth/cli-register`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", ...cfHeaders },
-      body: JSON.stringify({ handle, name: displayName, avatarUrl }),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...(inviteCode ? { "x-invite-secret": inviteCode } : {}),
+        ...cfHeaders,
+      },
+      body: JSON.stringify({ handle, name: displayName, avatarUrl, ...(inviteCode ? { inviteCode } : {}) }),
       signal: AbortSignal.timeout(15_000),
     });
 
@@ -659,8 +682,12 @@ export async function ensurePublishAuth(opts: {
     // non-JSON
   }
   if (!regRes.ok || !regBody.token) {
+    const hint =
+      regRes.status === 403
+        ? `Ask the ${hubBase} admin for a publish token (or invite code), then run:\n  npx pgroast login --hub ${hubBase} --token <pgroast_pub_...>`
+        : `Try: npx pgroast login --hub ${hubBase} --handle <your-handle>`;
     throw new Error(
-      `Could not sign in to ${hubBase} (HTTP ${regRes.status}): ${regBody.error || "registration failed"}. Try: npx pgroast login --handle <your-handle>`,
+      `Could not sign in to ${hubBase} (HTTP ${regRes.status}): ${regBody.error || "registration failed"}. ${hint}`,
     );
   }
   const finalHandle = regBody.contributor?.handle || baseHandle;
@@ -762,17 +789,16 @@ export async function publishMain(argv: string[]): Promise<number> {
   return 0;
 }
 
-const LOGIN_USAGE = `Usage: pgroast login [--handle NAME] [--name "Full Name"] [--hub URL]
+const LOGIN_USAGE = `Usage: pgroast login [--handle NAME] [--name "Full Name"] [--invite CODE] [--hub URL]
        pgroast login --token <pgroast_pub_...> [--hub URL]
        pgroast login --cf-client-id <ID> --cf-client-secret <SECRET> [--token <pgroast_pub_...>]
        pgroast login --logout
        pgroast whoami
 
-  Signs in automatically (browser OAuth when configured on the hub, or instant CLI handle
-  registration) and saves your publish-only token (and optional Cloudflare Access Service
-  Token) in ~/.pgroast/auth.json (mode 0600).
-  You can also just pass --publish on any roast (\`npx pgroast 7388 --level light --publish\`)
-  and pgroast will sign you in automatically on the first run.`;
+  Signs in to ${DEFAULT_HUB_URL} (with a publish-only token, invite code, or browser OAuth)
+  and saves credentials in ~/.pgroast/auth.json (mode 0600).
+  On remote SSH machines, pass --token <pgroast_pub_...> or --invite <CODE> so no local
+  browser callback is required.`;
 
 export async function loginMain(argv: string[], mode: "login" | "whoami" = "login"): Promise<number> {
   if (mode === "whoami") {
@@ -799,6 +825,7 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
   let hubUrl = process.env.PGROAST_PUBLIC_HUB_URL || DEFAULT_HUB_URL;
   let handleOverride = "";
   let nameOverride = "";
+  let inviteCode = "";
   let cfClientId = "";
   let cfClientSecret = "";
   let logout = false;
@@ -816,6 +843,8 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
       handleOverride = rest.shift() || "";
     } else if (tok === "--name") {
       nameOverride = rest.shift() || "";
+    } else if (tok === "--invite") {
+      inviteCode = rest.shift() || "";
     } else if (tok === "--cf-client-id") {
       cfClientId = rest.shift() || "";
     } else if (tok === "--cf-client-secret") {
@@ -856,7 +885,8 @@ export async function loginMain(argv: string[], mode: "login" | "whoami" = "logi
         hubUrl,
         handleOverride: handleOverride || undefined,
         nameOverride: nameOverride || undefined,
-        forceNew: Boolean(handleOverride || nameOverride),
+        inviteCode: inviteCode || undefined,
+        forceNew: Boolean(handleOverride || nameOverride || inviteCode),
       });
       return 0;
     } catch (err) {

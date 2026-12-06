@@ -1716,4 +1716,84 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     expect(isCloudflareAccessResponse(new Response('{"ok":true}', { status: 200 }))).toBe(false);
     expect(formatCloudflareAccessError("https://pgroast.postgres.ai")).toContain("--cf-client-id");
   });
+
+  test("Cursor CLI backend driver, JSON parser, backend auto-detection, and pgroast.dev default hub", async () => {
+    const {
+      CURSOR_DEFAULT,
+      cursorArgs,
+      parseCursorJson,
+      pickBackend,
+      modelsFromEnv,
+    } = await import("../src/roast/llm.ts");
+    const { DEFAULT_HUB_URL, ensurePublishAuth } = await import("../src/publish.ts");
+
+    expect(DEFAULT_HUB_URL).toBe("https://pgroast.dev");
+    expect(modelsFromEnv({}, "cursor").roaster).toBe(CURSOR_DEFAULT);
+    expect(modelsFromEnv({ PGROAST_CURSOR_MODEL: "claude-4-opus" }, "cursor").roaster).toBe("claude-4-opus");
+
+    // Auto-picks cursor when only cursor-agent or agent is on PATH
+    expect(pickBackend(undefined, {}, (b) => (b === "agent" ? "/usr/local/bin/agent" : null))).toBe("cursor");
+    expect(pickBackend(undefined, {}, (b) => (b === "cursor-agent" ? "/usr/local/bin/cursor-agent" : null))).toBe("cursor");
+    expect(pickBackend("cursor", {}, () => null)).toBe("cursor");
+
+    // Args use read-only ask mode + JSON output + workspace isolation
+    const defArgs = cursorArgs(CURSOR_DEFAULT, "/tmp/empty", "hello");
+    expect(defArgs).toContain("--mode");
+    expect(defArgs).toContain("ask");
+    expect(defArgs).toContain("--output-format");
+    expect(defArgs).toContain("json");
+    expect(defArgs).not.toContain("--model");
+    expect(cursorArgs("claude-4-opus", "/tmp/empty", "hello")).toContain("--model");
+
+    // JSON parser handles single JSON result and rejects error payloads
+    const ok = parseCursorJson(
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        duration_ms: 420,
+        result: '{"ok":true}',
+        usage: { inputTokens: 10, outputTokens: 5 },
+      }),
+    );
+    expect(ok.text).toBe('{"ok":true}');
+    expect(ok.durationMs).toBe(420);
+    expect(() =>
+      parseCursorJson(JSON.stringify({ type: "result", subtype: "error", is_error: true, result: "not logged in" })),
+    ).toThrow(/cursor agent returned error/);
+
+    // Invite code flows through header + body on cli-register
+    const tmpDir = mkdtempSync(join(tmpdir(), "pgroast-inv-"));
+    try {
+      let seenInviteHeader = "";
+      let seenInviteBody = "";
+      const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith("/api/v1/health")) {
+          return new Response(JSON.stringify({ ok: true, oauth: { githubConfigured: false, googleConfigured: false } }), { status: 200 });
+        }
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        seenInviteHeader = hdrs["x-invite-secret"] || "";
+        const body = JSON.parse(String(init?.body || "{}")) as { inviteCode?: string };
+        seenInviteBody = body.inviteCode || "";
+        return new Response(
+          JSON.stringify({ token: "pgroast_pub_invite_test_123456", contributor: { handle: "kirk", name: "Kirk" } }),
+          { status: 201 },
+        );
+      }) as typeof fetch;
+      const res = await ensurePublishAuth({
+        hubUrl: "https://pgroast.dev",
+        handleOverride: "kirk",
+        inviteCode: "team-secret-42",
+        authFilePath: join(tmpDir, "auth.json"),
+        fetchFn: fakeFetch,
+        log: () => undefined,
+      });
+      expect(res.token).toBe("pgroast_pub_invite_test_123456");
+      expect(seenInviteHeader).toBe("team-secret-42");
+      expect(seenInviteBody).toBe("team-secret-42");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

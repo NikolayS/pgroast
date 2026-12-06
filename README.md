@@ -17,7 +17,7 @@ npx pgroast init
 `npx pgroast init` inspects your machine and honors however you run Postgres — **zero-DB bundled mode** (all 2,547 historical precedents built in, no Postgres needed), **Homebrew**, **Postgres.app**, **Linux native**, **Docker / Podman containers**, **Windows / WSL**, or any custom DSN — and saves `~/.pgroast/config.json`.
 
 - Zero prompts: `npx pgroast init --yes` (or `--zero-db --yes`, or `--dsn postgres://... --yes`)
-- Roast right away (no setup needed for Light): `npx pgroast 7388 --level light` (add `--publish` to share on `pgroast.postgres.ai` with automatic first-run sign-in; if a hub is behind Cloudflare Access, pass `CF_ACCESS_CLIENT_ID` + `CF_ACCESS_CLIENT_SECRET` or `CF_ACCESS_JWT`)
+- Roast right away (no setup needed for Light): `npx pgroast 7388 --level light` (add `--publish` to share on `pgroast.dev` with automatic first-run sign-in; if a hub is behind Cloudflare Access, pass `CF_ACCESS_CLIENT_ID` + `CF_ACCESS_CLIENT_SECRET` or `CF_ACCESS_JWT`)
 
 **Or paste one line into your AI coding agent** (Claude Code, Codex, Cursor, Windsurf, or Antigravity):
 
@@ -25,7 +25,7 @@ npx pgroast init
 Run `npx pgroast init --json`, configure PgRoast for my local Postgres setup (Homebrew, Postgres.app, Linux, Docker/Podman, Windows/WSL, or zero-DB mode), and roast CommitFest patch 7388.
 ```
 
-Live public hub: **[https://pgroast.postgres.ai](https://pgroast.postgres.ai)** · [About roasting](https://pgroast.postgres.ai/about) · [5-Min Tutorial & API Docs](https://pgroast.postgres.ai/docs)
+Live public hub: **[https://pgroast.dev](https://pgroast.dev)** · [About roasting](https://pgroast.dev/about) · [5-Min Tutorial & API Docs](https://pgroast.dev/docs)
 
 ### Optional: Install Personal Backoffice (full local web UI)
 
@@ -39,7 +39,7 @@ Install and configure the PgRoast Personal Backoffice on this machine:
 3. Run `npx pgroast init --json` to detect local Postgres setups:
    - If a local or containerized Postgres is already running, reuse it and write `.env` with matching `PGROAST_DSN` and `PGROAST_DATABASE_URL`.
    - Otherwise start the bundled Postgres 19 container (`docker compose -f apps/local/docker-compose.yml up -d`) and copy `.env.example` to `.env`.
-4. Set `PGROAST_PUBLIC_HUB_URL=https://pgroast.postgres.ai` in `.env`.
+4. Set `PGROAST_PUBLIC_HUB_URL=https://pgroast.dev` in `.env`.
 5. Run `npx pgroast init-db` to load the 2,547-row precedent index, and `npx pgroast doctor` to verify my AI CLI login.
 6. Start the local Backoffice with `bun run app:local`, verify http://127.0.0.1:3432 responds, and show me the link plus optional settings (CommitFest login, publish token, local Postgres git clone) I can configure next.
 ```
@@ -151,7 +151,7 @@ Install and configure the PgRoast Personal Backoffice on this machine:
 3. Configure PostgreSQL:
    - If I already have local PostgreSQL 18/19 running, reuse it and write `.env` with matching `PGROAST_DSN` and `PGROAST_DATABASE_URL`.
    - Otherwise start the bundled Postgres 19 container: `docker compose -f apps/local/docker-compose.yml up -d` and copy `.env.example` to `.env`.
-4. Set `PGROAST_PUBLIC_HUB_URL=https://pgroast.postgres.ai` in `.env`.
+4. Set `PGROAST_PUBLIC_HUB_URL=https://pgroast.dev` in `.env`.
 5. Run `bun run src/cli.ts init-db` to load the 2,547-row precedent index, and `bun run src/cli.ts doctor` to verify my AI CLI login.
 6. Start the local Backoffice with `bun run app:local`, verify http://127.0.0.1:3432 responds, and show me the link plus what optional settings (CommitFest login, publish token, local Postgres git clone) I can configure next.
 ```
@@ -181,7 +181,7 @@ To update an existing checkout to the latest prerelease:
 git pull --tags && bun install && bun run app:local
 ```
 
-Inside `http://127.0.0.1:3432`, open **Settings** to point **Public Companion URL** at your shared Public App (for example `https://pgroast.postgres.ai`) and paste your publish-only token. To get a token, sign in with GitHub or Google on the Public App's **Backoffice** tab, or ask the hub admin to issue one with `bun run web:mint-token --handle <your-handle> --name "Your Name"`. Use the **Backoffice · Private ▾** switcher in the sidebar or **Public App ↗** on any patch to jump between your local workbench and the shared `/patch/<cf-id>` page.
+Inside `http://127.0.0.1:3432`, open **Settings** to point **Public Companion URL** at your shared Public App (for example `https://pgroast.dev`) and paste your publish-only token. To get a token, sign in with GitHub or Google on the Public App's **Backoffice** tab, or ask the hub admin to issue one with `bun run web:mint-token --handle <your-handle> --name "Your Name"`. Use the **Backoffice · Private ▾** switcher in the sidebar or **Public App ↗** on any patch to jump between your local workbench and the shared `/patch/<cf-id>` page.
 
 ## Get started
 

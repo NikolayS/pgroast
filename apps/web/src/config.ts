@@ -37,7 +37,7 @@ export function loadWebConfig(): WebConfig {
   const publicOrigin = (process.env.PGROAST_WEB_ORIGIN || `http://${host}:${port}`).replace(/\/$/, "");
   const isLoopbackOrigin = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(publicOrigin);
 
-  const allowedSet = new Set<string>(["pgroast.dev", "www.pgroast.dev", "pgroast.postgres.ai"]);
+  const allowedSet = new Set<string>(["pgroast.dev", "www.pgroast.dev"]);
   try {
     allowedSet.add(new URL(publicOrigin).host.toLowerCase());
   } catch {

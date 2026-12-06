@@ -4,34 +4,46 @@
  * and Patch Detail).
  */
 
-export function buildBackofficeInstallPrompt(origin = "https://pgroast.postgres.ai"): string {
-  const cleanOrigin = (origin || "https://pgroast.postgres.ai").replace(/\/$/, "");
+export function buildBackofficeInstallPrompt(origin = "https://pgroast.dev"): string {
+  const cleanOrigin = (origin || "https://pgroast.dev").replace(/\/$/, "");
   return [
-    "Set up PgRoast on this machine:",
+    `Set up PgRoast CLI on this machine to roast Postgres CommitFest patches and publish to ${cleanOrigin}:`,
     "",
-    "Option A — Fast CLI only (recommended — requires Node.js >= 18 / npx, NO Bun or Postgres required):",
-    "1. Run `npx pgroast init --json` to inspect my OS, AI CLIs (claude, codex, or agy), and local Postgres setup (Homebrew, Postgres.app, Linux, Docker/Podman, Windows/WSL, or zero-DB mode).",
-    "2. Run `npx pgroast init --yes` (or `--zero-db --yes` if no Postgres is running) and `npx pgroast doctor`.",
-    "3. Run a test roast with `npx pgroast 7388 --level light`.",
+    "IMPORTANT: Do NOT clone pgroast.git, do NOT install Bun or Postgres, and do NOT force Claude login if Cursor CLI (`agent`), Codex (`codex`), or Antigravity (`agy`) is already installed or preferred.",
     "",
-    "Option B — Full local Personal Backoffice web UI (optional, requires Bun >= 1.3.5 + Postgres):",
-    "1. If Bun is not installed yet, install it (`curl -fsSL https://bun.sh/install | bash` on macOS/Linux or `irm bun.sh/install.ps1 | iex` on Windows).",
-    "2. Clone https://github.com/NikolayS/pgroast.git (or git pull if already cloned) and run `bun install`.",
-    "3. Reuse any running local/container Postgres found by `npx pgroast init --json` and write `.env` with `PGROAST_DSN` and `PGROAST_DATABASE_URL` (or run `docker compose -f apps/local/docker-compose.yml up -d` and copy `.env.example` to `.env`).",
-    `4. Set \`PGROAST_PUBLIC_HUB_URL=${cleanOrigin}\` in \`.env\`, run \`npx pgroast init-db\`, and start \`bun run app:local\` (http://127.0.0.1:3432).`,
+    "1. Check what AI CLIs are installed (`npx pgroast init --json`). Supported backends: `cursor` (Cursor CLI `agent` / `cursor-agent`), `claude`, `codex`, `agy`.",
+    "   - If I use Cursor and `agent` is not installed yet, ask me before running `curl https://cursor.com/install -fsS | bash && agent login`.",
+    "2. Configure fast CLI-only zero-DB mode (bundled 2,547 precedents, no local Postgres required):",
+    "   `npx pgroast init --zero-db --yes` (add `--backend cursor` if using Cursor CLI).",
+    "3. Run `npx pgroast doctor` to verify my AI CLI works.",
+    "4. Run a fast Light roast locally (nothing is published yet):",
+    "   `npx pgroast 7388 --level light` (add `--backend cursor` if using Cursor CLI).",
+    `5. To publish sanitized roasts to ${cleanOrigin} (works on remote SSH machines without a local browser):`,
+    `   - Ask me for my publish token (starts with \`pgroast_pub_\`) or invite code, then run:`,
+    `     \`npx pgroast login --hub ${cleanOrigin} --token <MY_TOKEN>\``,
+    `   - Publish the roast: \`npx pgroast publish ./out/cf-7388 --hub ${cleanOrigin}\` (or add \`--publish --hub ${cleanOrigin}\` to future roasts).`,
+    "",
+    "(Only if I explicitly ask for the optional local Backoffice web UI at http://127.0.0.1:3432: clone https://github.com/NikolayS/pgroast.git, install Bun >= 1.3.5 + Postgres, set `PGROAST_PUBLIC_HUB_URL=" + cleanOrigin + "`, and run `bun run app:local`.)",
   ].join("\n");
 }
 
 export const BACKOFFICE_MANUAL_COMMANDS = [
-  "# Fast CLI only (Node.js >= 18, no Bun or Postgres needed):",
-  "npx pgroast init",
+  "# Fast CLI only (Node.js >= 18; NO git clone, NO Bun, NO Postgres needed):",
+  "npx pgroast init --zero-db --yes",
+  "npx pgroast doctor",
   "npx pgroast 7388 --level light",
+  "",
+  "# Save your publish token once (works over SSH too) and publish to https://pgroast.dev:",
+  "npx pgroast login --hub https://pgroast.dev --token pgroast_pub_YOUR_TOKEN",
+  "npx pgroast publish ./out/cf-7388 --hub https://pgroast.dev",
+  "",
+  "# Optional: use Cursor CLI instead of Claude Code:",
+  "# curl https://cursor.com/install -fsS | bash && agent login",
+  "# npx pgroast 7388 --level light --backend cursor --publish --hub https://pgroast.dev",
   "",
   "# Optional full local Backoffice web UI (needs Bun + Postgres):",
   "git clone https://github.com/NikolayS/pgroast.git && cd pgroast",
-  "bun install",
+  "bun install && cp .env.example .env",
   "docker compose -f apps/local/docker-compose.yml up -d",
-  "cp .env.example .env",
-  "npx pgroast init-db",
-  "bun run app:local",
+  "npx pgroast init-db && bun run app:local",
 ].join("\n");

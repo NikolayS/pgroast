@@ -1039,7 +1039,7 @@ echo "=== Build & test complete (PGPORT=${pgPort}) ==="
         ? params.strategy
         : "unroasted-first";
     const pubFlag = params.publish ? "--publish" : "--no-publish";
-    const hubUrl = (settings.publicHubUrl || "https://pgroast.postgres.ai").trim();
+    const hubUrl = (settings.publicHubUrl || "https://pgroast.dev").trim();
     const topicsArg =
       params.topics && params.topics.length > 0 ? params.topics.map((t) => t.replace(/[^a-zA-Z0-9._,-]/g, "")).filter(Boolean).join(",") : "";
 

@@ -48,7 +48,7 @@ async function readSafeJson<T>(res: Response): Promise<T & { error?: string }> {
 function resolveHubBase(settings: AppSettings, overrideUrl?: string): string {
   const raw = (overrideUrl || settings.publicHubUrl || "").trim().replace(/\/$/, "");
   if (!raw) {
-    throw new Error("Public Companion URL is not configured. Set it in Settings -> Public Companion Hub (e.g. https://pgroast.postgres.ai).");
+    throw new Error("Public Companion URL is not configured. Set it in Settings -> Public Companion Hub (e.g. https://pgroast.dev).");
   }
   if (!/^https?:\/\//i.test(raw)) {
     throw new Error(`Public Companion URL must start with http:// or https:// (got "${raw}").`);

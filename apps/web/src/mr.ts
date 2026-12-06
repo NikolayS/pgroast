@@ -898,7 +898,7 @@ export async function fetchLiveCommitfestPatch(cfId: number): Promise<LiveCommit
   const job = (async (): Promise<LiveCommitfestPatchMeta | null> => {
     try {
       const res = await fetch(`${CF_BASE}/patch/${cfId}/`, {
-        headers: { "User-Agent": "pgroast-web/0.3 (+https://pgroast.postgres.ai)" },
+        headers: { "User-Agent": "pgroast-web/0.5 (+https://pgroast.dev)" },
         signal: AbortSignal.timeout(8_000),
       });
       if (!res.ok) {
