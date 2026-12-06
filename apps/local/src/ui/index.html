@@ -13,11 +13,12 @@
         <button type="button" class="brand" id="brand-home-btn" title="Go to Shortlist & Triage (Home)">
           <div class="brand-logo" aria-hidden="true">
             <svg width="22" height="22" viewBox="0 0 64 64">
-              <rect width="64" height="64" rx="15" fill="#1b1714"/>
+              <rect width="64" height="64" rx="15" fill="#0f3d3e"/>
               <g transform="translate(32 32) rotate(-32)">
-                <ellipse cx="0" cy="0" rx="16.5" ry="22" fill="#b8662e"/>
-                <path d="M 0 -20 C -4.5 -8, 4.5 8, 0 20" fill="none" stroke="#1b1714" stroke-width="4" stroke-linecap="round"/>
+                <ellipse cx="0" cy="0" rx="16.5" ry="22" fill="#e59a4c"/>
+                <path d="M 0 -20 C -4.5 -8, 4.5 8, 0 20" fill="none" stroke="#0f3d3e" stroke-width="4" stroke-linecap="round"/>
               </g>
+              <circle cx="52" cy="12" r="6" fill="#34d399" stroke="#0f3d3e" stroke-width="2.5"/>
             </svg>
           </div>
           <div class="brand-text">
@@ -106,12 +107,17 @@
               <div class="identity-sub" id="sidebar-id-sub">Connect to pgroast.dev</div>
             </div>
           </div>
-          <div class="status-card" id="sidebar-status">
+          <div class="status-card" id="sidebar-status" style="cursor:pointer;" title="Click to open Settings & Environment Doctor">
             <div class="status-row">
-              <span class="dot dot-ok"></span>
-              <span id="sidebar-entry-count">Loading…</span>
+              <span class="dot dot-ok" id="sidebar-ai-dot"></span>
+              <span id="sidebar-ai-status">AI: checking…</span>
+            </div>
+            <div class="status-row">
+              <span class="dot dot-ok" id="sidebar-hub-dot"></span>
+              <span id="sidebar-hub-status">Hub: checking…</span>
             </div>
             <div class="status-row muted" id="sidebar-auth-status">CF: read-only</div>
+            <div class="status-row muted" id="sidebar-entry-count">Loading…</div>
           </div>
           <div class="footer-actions">
             <button class="btn btn-ghost btn-sm" id="open-onboarding-btn" title="Open guided setup & onboarding wizard">Setup</button>

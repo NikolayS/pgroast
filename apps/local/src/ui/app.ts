@@ -948,6 +948,30 @@ function updateSidebarIdentity(): void {
     nameEl.textContent = localName || "Not connected";
     subEl.textContent = "Connect to pgroast.dev";
   }
+  const aiDot = document.getElementById("sidebar-ai-dot");
+  const aiEl = document.getElementById("sidebar-ai-status");
+  if (aiEl && aiDot) {
+    const avail = state.aiSummary?.available || [];
+    if (avail.length > 0) {
+      aiDot.className = "dot dot-ok";
+      aiEl.textContent = `AI: ${avail.slice(0, 3).join(", ")}${avail.length > 3 ? ` +${avail.length - 3}` : ""}`;
+    } else if (state.aiSummary) {
+      aiDot.className = "dot dot-err";
+      aiEl.textContent = "AI: none detected";
+    }
+  }
+  const hubDot = document.getElementById("sidebar-hub-dot");
+  const hubEl = document.getElementById("sidebar-hub-status");
+  if (hubEl && hubDot) {
+    if (hub?.hasToken) {
+      hubDot.className = "dot dot-ok";
+      const provShort = hub.provider === "github" ? "GH" : hub.provider === "google" ? "Google" : "token";
+      hubEl.textContent = `Hub: ${hub.handle ? `@${hub.handle}` : "connected"} (${provShort})`;
+    } else {
+      hubDot.className = "dot dot-warn";
+      hubEl.textContent = "Hub: not connected";
+    }
+  }
 }
 
 async function loadHealth(): Promise<void> {
@@ -3927,42 +3951,6 @@ function renderSettingsView(): string {
       </div>
 
       <div>
-        <div class="card">
-          <div class="card-header">
-            <h3>Contributor Identity (GitHub / Google)</h3>
-            <span class="pill ${state.identity?.signedIn ? "pill-ok" : "pill-neutral"}">
-              ${
-                state.identity?.signedIn
-                  ? `${state.identity.provider === "github" ? "GitHub" : "Google"}: ${esc(state.identity.handle || state.identity.name)}`
-                  : "Not signed in"
-              }
-            </span>
-          </div>
-          <p class="muted" style="margin-top:0;font-size:12px;">
-            Recorded on every roast you run (so when teammates like Kirk or Andrey share roasts, everyone sees <strong>who</strong> ran which model) and powers the 1-click <strong>My Work</strong> filter. Uses your local <code>gh</code> or <code>gws</code> CLI session — zero passwords stored.
-          </p>
-          ${
-            state.identity?.signedIn
-              ? `
-            <div class="ob-card" style="display:flex;align-items:center;gap:10px;">
-              <div class="identity-avatar" style="width:34px;height:34px;font-size:13px;">
-                ${state.identity.avatarUrl ? `<img src="${esc(state.identity.avatarUrl)}" alt="" />` : esc((state.identity.name || state.identity.handle || "?").slice(0, 2).toUpperCase())}
-              </div>
-              <div style="flex:1;min-width:0;">
-                <div style="font-weight:600;">${esc(state.identity.name)}</div>
-                <div class="muted" style="font-size:11.5px;">${state.identity.provider === "github" ? `@${esc(state.identity.handle)} via GitHub` : `${esc(state.identity.handle)} via Google`}</div>
-              </div>
-              <button type="button" class="btn btn-ghost btn-sm" id="auth-disconnect-btn">Sign Out</button>
-            </div>
-          `
-              : ""
-          }
-          <div class="inline-row">
-            <button type="button" class="btn btn-primary btn-sm" id="auth-github-btn">Sign in with GitHub (gh)</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="auth-google-btn">Sign in with Google (gws)</button>
-          </div>
-        </div>
-
         ${(() => {
           const hub = state.hubStatus;
           const hubUrl = hub?.url || state.settings?.publicHubUrl || "https://pgroast.dev";
@@ -4056,6 +4044,42 @@ function renderSettingsView(): string {
         </div>
           `;
         })()}
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Local Profile Auto-Fill (gh / gws CLI)</h3>
+            <span class="pill ${state.identity?.signedIn ? "pill-ok" : "pill-neutral"}">
+              ${
+                state.identity?.signedIn
+                  ? `${state.identity.provider === "github" ? "GitHub" : "Google"}: ${esc(state.identity.handle || state.identity.name)}`
+                  : "Optional"
+              }
+            </span>
+          </div>
+          <p class="muted" style="margin-top:0;font-size:12px;">
+            Optional local helper: auto-fills your name, fork, and <strong>My Work</strong> filter from your local <code>gh</code> or <code>gws</code> CLI session — zero passwords stored.
+          </p>
+          ${
+            state.identity?.signedIn
+              ? `
+            <div class="ob-card" style="display:flex;align-items:center;gap:10px;">
+              <div class="identity-avatar" style="width:34px;height:34px;font-size:13px;">
+                ${state.identity.avatarUrl ? `<img src="${esc(state.identity.avatarUrl)}" alt="" />` : esc((state.identity.name || state.identity.handle || "?").slice(0, 2).toUpperCase())}
+              </div>
+              <div style="flex:1;min-width:0;">
+                <div style="font-weight:600;">${esc(state.identity.name)}</div>
+                <div class="muted" style="font-size:11.5px;">${state.identity.provider === "github" ? `@${esc(state.identity.handle)} via local gh` : `${esc(state.identity.handle)} via local gws`}</div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="auth-disconnect-btn">Clear</button>
+            </div>
+          `
+              : ""
+          }
+          <div class="inline-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="auth-github-btn">Sync from GitHub (gh)</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="auth-google-btn">Sync from Google (gws)</button>
+          </div>
+        </div>
 
         ${(() => {
           const cd = state.contributeData;
@@ -6141,21 +6165,41 @@ async function openOnboarding(step = 1): Promise<void> {
   if (!backdrop) return;
   backdrop.hidden = false;
 
-  // Ensure fresh settings + doctor checks before rendering
-  if (!state.settings || state.doctorChecks.length === 0) {
-    try {
-      const [sRes, dRes] = await Promise.all([
-        api<{ settings: AppSettings; cfAuth: CfAuthStatus; aiSummary?: AppState["aiSummary"]; skillsSummary?: AppState["skillsSummary"] }>("/api/settings"),
-        api<{ checks: DoctorCheckItem[]; aiSummary?: AppState["aiSummary"]; skillsSummary?: AppState["skillsSummary"] }>("/api/doctor"),
-      ]);
-      state.settings = sRes.settings;
-      state.cfAuth = sRes.cfAuth;
-      state.doctorChecks = dRes.checks;
-      if (dRes.aiSummary) state.aiSummary = dRes.aiSummary;
-      if (sRes.skillsSummary) state.skillsSummary = sRes.skillsSummary;
-    } catch {
-      // render with whatever we have
-    }
+  // Immediate preloader while fetching live settings, connection status & doctor checks
+  const bodyEl = document.getElementById("ob-body");
+  const stepperEl = document.getElementById("ob-stepper");
+  const footerEl = document.getElementById("ob-footer");
+  if (bodyEl) {
+    bodyEl.innerHTML = `<div class="ob-card" style="display:flex;align-items:center;gap:10px;padding:18px 14px;"><span class="update-inline-spinner"></span><span>Checking AI CLIs, Postgres, and frontoffice connection…</span></div>`;
+  }
+  if (stepperEl && !stepperEl.innerHTML.trim()) {
+    stepperEl.innerHTML = `<span class="muted" style="font-size:12px;">Loading setup wizard…</span>`;
+  }
+  if (footerEl) {
+    footerEl.innerHTML = `<div style="margin-right:auto;"><button type="button" class="btn btn-ghost btn-sm" id="ob-skip-btn">Close</button></div>`;
+    document.getElementById("ob-skip-btn")?.addEventListener("click", closeOnboarding);
+  }
+
+  try {
+    const [sRes, dRes] = await Promise.all([
+      api<{
+        settings: AppSettings;
+        cfAuth: CfAuthStatus;
+        hubStatus?: HubStatusInfo;
+        aiSummary?: AppState["aiSummary"];
+        skillsSummary?: AppState["skillsSummary"];
+      }>("/api/settings"),
+      api<{ checks: DoctorCheckItem[]; aiSummary?: AppState["aiSummary"]; skillsSummary?: AppState["skillsSummary"] }>("/api/doctor"),
+    ]);
+    state.settings = sRes.settings;
+    state.cfAuth = sRes.cfAuth;
+    if (sRes.hubStatus) state.hubStatus = sRes.hubStatus;
+    state.doctorChecks = dRes.checks;
+    if (dRes.aiSummary) state.aiSummary = dRes.aiSummary;
+    if (sRes.skillsSummary) state.skillsSummary = sRes.skillsSummary;
+    updateSidebarIdentity();
+  } catch {
+    // render with whatever we have
   }
   state.onboardingSkillsMode = state.settings?.skillsRepo?.trim() ? "custom" : "builtin";
   renderOnboarding();
@@ -6214,7 +6258,7 @@ function renderOnboarding(): void {
   const step = state.onboardingStep;
 
   const steps = [
-    { n: 1, label: "1. Your Profile" },
+    { n: 1, label: "1. Frontoffice & Profile" },
     { n: 2, label: "2. AI CLI (1 needed)" },
     { n: 3, label: "3. Skills & Repos" },
     { n: 4, label: "4. PG Login & Optional Tools" },
@@ -6231,22 +6275,40 @@ function renderOnboarding(): void {
     .join("");
 
   if (step === 1) {
+    const hub = state.hubStatus;
+    const hubUrl = hub?.url || s?.publicHubUrl || "https://pgroast.dev";
+    const hubProv = hub?.provider === "github" ? "GitHub OAuth" : hub?.provider === "google" ? "Google OAuth" : hub?.provider || "Publish token";
     body.innerHTML = `
       <p style="margin-top:0;">
-        Welcome to <strong>PgRoast</strong> — your local Postgres CommitFest &amp; <code>-hackers</code> workbench.
-        Everything stays on <code>127.0.0.1</code> in your local PostgreSQL DB. All profile fields below are optional.
+        Welcome to <strong>PgRoast Backoffice</strong> — your local Postgres CommitFest &amp; <code>-hackers</code> workbench.
+        Everything stays on <code>127.0.0.1</code> in your local Postgres DB. All profile fields below are optional.
       </p>
       <div class="ob-card">
-        <div class="inline-row" style="justify-content:space-between;">
-          <strong>Quick Sign-In (records who ran each roast)</strong>
-          <span class="pill ${state.identity?.signedIn ? "pill-ok" : "pill-neutral"}">
-            ${state.identity?.signedIn ? `${esc(state.identity.name)} (${esc(state.identity.provider)})` : "Optional"}
+        <div class="inline-row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong>Frontoffice Connection (${esc(hubUrl.replace(/^https?:\/\//, ""))})</strong>
+          <span class="pill ${hub?.hasToken ? "pill-ok" : "pill-neutral"}">
+            ${hub?.hasToken ? (hub.handle ? `Connected · @${esc(hub.handle)}` : "Connected") : "Optional"}
           </span>
         </div>
-        <div class="muted" style="font-size:11.5px;margin:4px 0 8px;">Auto-fills your name &amp; handle from your local <code>gh</code> (GitHub) or <code>gws</code> (Google) CLI login.</div>
-        <div class="inline-row">
-          <button type="button" class="btn btn-primary btn-sm" id="ob-auth-github-btn">Sign in with GitHub (gh)</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="ob-auth-google-btn">Sign in with Google (gws)</button>
+        <div class="muted" style="font-size:11.5px;margin:4px 0 8px;">
+          ${
+            hub?.hasToken
+              ? `Authorized as <strong>${hub.handle ? `@${esc(hub.handle)}` : "contributor"}</strong> via ${esc(hubProv)} (shared with <code>npx pgroast@latest</code> CLI in <code>~/.pgroast/auth.json</code>).`
+              : `Connect once to publish sanitized roasts to <code>${esc(hubUrl)}</code> — opens your browser and saves automatically for both Backoffice and <code>npx pgroast@latest</code> CLI (zero copy-paste).`
+          }
+        </div>
+        <div class="inline-row" style="gap:6px;flex-wrap:wrap;">
+          ${
+            hub?.hasToken
+              ? `
+            <button type="button" class="btn btn-secondary btn-sm" id="ob-hub-switch-btn">Switch account</button>
+            <button type="button" class="btn btn-danger btn-sm" id="ob-hub-disconnect-btn">Disconnect</button>
+          `
+              : `
+            <button type="button" class="btn btn-secondary btn-sm" id="ob-hub-github-btn">Connect with GitHub</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="ob-hub-google-btn">Connect with Google</button>
+          `
+          }
         </div>
       </div>
       <div class="form-grid">
@@ -6255,7 +6317,7 @@ function renderOnboarding(): void {
           <input type="text" id="ob-authorName" value="${esc(s?.authorName || "")}" placeholder="e.g. Jane Doe" />
         </div>
         <div class="form-field">
-          <label>PostgreSQL Community / CommitFest Username (optional)</label>
+          <label>Postgres Community / CommitFest Username (optional)</label>
           <input type="text" id="ob-cfUsername" value="${esc(s?.cfUsername || "")}" placeholder="e.g. jdoe" />
         </div>
       </div>
@@ -6277,7 +6339,7 @@ function renderOnboarding(): void {
   } else if (step === 2) {
     const avail = ai?.available || [];
     const hasOne = avail.length >= 1;
-    const cliMeta: Array<{ id: "claude" | "codex" | "agy"; title: string; desc: string; cmd: string; url?: string }> = [
+    const cliMeta: Array<{ id: "claude" | "codex" | "agy" | "opencode" | "cursor"; title: string; desc: string; cmd: string; url?: string }> = [
       {
         id: "claude",
         title: "Claude Code CLI (claude)",
@@ -6286,11 +6348,23 @@ function renderOnboarding(): void {
         url: "https://docs.anthropic.com/en/docs/claude-code/overview",
       },
       {
+        id: "cursor",
+        title: "Cursor CLI (agent / cursor-agent)",
+        desc: "Uses your Cursor subscription (or use zero-CLI `npx pgroast@latest prepare <id>` inside Cursor IDE chat).",
+        cmd: "curl https://cursor.com/install -fsS | bash && agent login",
+      },
+      {
         id: "codex",
         title: "OpenAI Codex CLI (codex)",
         desc: "Uses your Codex/ChatGPT subscription via `codex login`.",
         cmd: "npm install -g @openai/codex && codex login",
         url: "https://github.com/openai/codex",
+      },
+      {
+        id: "opencode",
+        title: "OpenCode CLI (opencode)",
+        desc: "Uses your configured OpenCode provider login (no tools allowed during roasting).",
+        cmd: "curl -fsSL https://opencode.ai/install | bash && opencode auth login",
       },
       {
         id: "agy",
@@ -6303,11 +6377,11 @@ function renderOnboarding(): void {
     body.innerHTML = `
       <div class="ob-card" style="border-color:${hasOne ? "var(--ok)" : "var(--warn)"};">
         <div class="inline-row" style="justify-content:space-between;">
-          <strong>${hasOne ? `✅ Ready — ${avail.length} AI CLI detected (${esc(avail.join(", "))})` : "Install any 1 AI CLI to run roasts & AI reviews"}</strong>
+          <strong>${hasOne ? `Ready — ${avail.length} AI CLI detected (${esc(avail.join(", "))})` : "Install any 1 of 5 supported AI CLIs to run roasts"}</strong>
           <button type="button" class="btn btn-secondary btn-sm" id="ob-recheck-ai-btn">Re-check CLIs</button>
         </div>
         <div class="muted" style="font-size:12px;margin-top:4px;">
-          Most users only need <strong>one</strong> AI CLI. Cross-family Dual mode is optional and unlocks automatically if you have both <code>claude</code> and <code>agy</code>.
+          Most users only need <strong>one</strong> AI CLI (<code>claude</code>, <code>cursor</code>, <code>codex</code>, <code>opencode</code>, or <code>agy</code>). Cross-family Dual mode unlocks automatically if you have both <code>claude</code> and <code>agy</code>.
         </div>
       </div>
 
@@ -6340,7 +6414,9 @@ function renderOnboarding(): void {
           <select id="ob-defaultBackend">
             <option value="auto" ${(s?.defaultBackend || "auto") === "auto" ? "selected" : ""}>Auto (recommended — uses first installed CLI)</option>
             <option value="claude" ${s?.defaultBackend === "claude" ? "selected" : ""}>claude (single AI)</option>
+            <option value="cursor" ${s?.defaultBackend === "cursor" ? "selected" : ""}>cursor (single AI)</option>
             <option value="codex" ${s?.defaultBackend === "codex" ? "selected" : ""}>codex (single AI)</option>
+            <option value="opencode" ${s?.defaultBackend === "opencode" ? "selected" : ""}>opencode (single AI)</option>
             <option value="agy" ${s?.defaultBackend === "agy" ? "selected" : ""}>agy (single AI)</option>
             <option value="dual" ${s?.defaultBackend === "dual" ? "selected" : ""}>dual (Claude + agy cross-family${ai?.dualReady ? "" : " — needs both"})</option>
           </select>
@@ -6443,28 +6519,58 @@ function renderOnboarding(): void {
   `;
 
   // Bind onboarding events
-  document.getElementById("ob-auth-github-btn")?.addEventListener("click", async () => {
+  const startObHubOAuth = async (provider?: "github" | "google") => {
+    const prevHandle = state.hubStatus?.handle || "";
+    const prevHadToken = Boolean(state.hubStatus?.hasToken);
     try {
-      const res = await api<{ identity: ContributorIdentity; settings: AppSettings }>("/api/auth/github/connect", { method: "POST" });
-      state.identity = res.identity;
-      state.settings = res.settings;
-      updateSidebarIdentity();
-      toast(`Signed in via GitHub as ${res.identity.name} (@${res.identity.handle})`, "ok");
-      renderOnboarding();
+      const res = await api<{ ok: boolean; authUrl: string }>("/api/hub/oauth-start", {
+        method: "POST",
+        body: JSON.stringify({ provider }),
+      });
+      window.open(res.authUrl, "_blank", "noopener");
+      toast("Browser opened — complete authorization to connect Backoffice & CLI", "info");
+      let tries = 0;
+      const poll = setInterval(async () => {
+        tries += 1;
+        if (tries > 60) {
+          clearInterval(poll);
+          return;
+        }
+        try {
+          const h = await api<{ hubStatus?: HubStatusInfo }>("/api/health");
+          if (
+            h.hubStatus?.hasToken &&
+            (!prevHadToken || (h.hubStatus.handle && h.hubStatus.handle !== prevHandle) || h.hubStatus.source === "both")
+          ) {
+            clearInterval(poll);
+            state.hubStatus = h.hubStatus;
+            updateSidebarIdentity();
+            toast(`Connected${h.hubStatus.handle ? ` as @${h.hubStatus.handle}` : ""} (synced with CLI)`, "ok");
+            renderOnboarding();
+          }
+        } catch {
+          // ignore
+        }
+      }, 2000);
     } catch (err) {
-      toastError(err, "GitHub Sign-In failed");
+      toastError(err, "Failed to start frontoffice authorization");
     }
-  });
-  document.getElementById("ob-auth-google-btn")?.addEventListener("click", async () => {
+  };
+  document.getElementById("ob-hub-github-btn")?.addEventListener("click", () => void startObHubOAuth("github"));
+  document.getElementById("ob-hub-google-btn")?.addEventListener("click", () => void startObHubOAuth("google"));
+  document.getElementById("ob-hub-switch-btn")?.addEventListener("click", () => void startObHubOAuth());
+  document.getElementById("ob-hub-disconnect-btn")?.addEventListener("click", async () => {
     try {
-      const res = await api<{ identity: ContributorIdentity; settings: AppSettings }>("/api/auth/google/connect", { method: "POST" });
-      state.identity = res.identity;
-      state.settings = res.settings;
+      const res = await api<{ hubStatus: HubStatusInfo }>("/api/hub/token", {
+        method: "POST",
+        body: JSON.stringify({ clear: true, clearCli: true }),
+      });
+      state.hubStatus = res.hubStatus;
       updateSidebarIdentity();
-      toast(`Signed in via Google as ${res.identity.handle}`, "ok");
+      toast("Disconnected Backoffice & CLI from frontoffice", "info");
       renderOnboarding();
     } catch (err) {
-      toastError(err, "Google Sign-In failed");
+      toastError(err);
     }
   });
   stepper.querySelectorAll<HTMLButtonElement>("[data-ob-goto]").forEach((btn) => {
@@ -7017,10 +7123,16 @@ function initGlobalControls(): void {
     void switchView("explorer");
   });
 
-  // Sidebar identity card -> open Settings
-  document.getElementById("sidebar-identity-card")?.addEventListener("click", () => {
-    void switchView("settings");
-  });
+  // Sidebar identity card & status card -> open Settings scrolled to Frontoffice Connection
+  const openSettingsConnection = () => {
+    void switchView("settings").then(() => {
+      setTimeout(() => {
+        document.getElementById("hub-connection-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    });
+  };
+  document.getElementById("sidebar-identity-card")?.addEventListener("click", openSettingsConnection);
+  document.getElementById("sidebar-status")?.addEventListener("click", openSettingsConnection);
 
   // "?" Guide modal explaining all views & features
   const openGuideModal = () => {
