@@ -35,6 +35,8 @@ Options:
   --out DIR          Output directory (default: out/<slug>)
   --level L          light (default) or medium (includes C/H/SQL diff hunks)
   --flavour NAME     Reviewer archetype (default: House Blend)
+  --model NAME       Optional model name to stamp in the JSON template (otherwise IDE fills in its real model)
+  --backend NAME     Optional backend label for the JSON template (default: ide)
   --focus TEXT       Optional steering focus prompt
   --offline          Use cached archive pages only
   -h, --help         Show this help`;
@@ -68,10 +70,13 @@ export function buildIdeRoastPrompt(opts: {
   precedentsText: string;
   outDirRel: string;
   backendLabel?: string;
+  modelLabel?: string;
 }): string {
   const flavSpec = ROAST_FLAVOUR_META[opts.flavour];
   const profileOverlay = buildRoastProfilePrompt(opts.level, opts.flavour, opts.focusPrompt);
   const nowIso = new Date().toISOString();
+  const modelVal = opts.modelLabel?.trim() || "<your-actual-model-id>";
+  const backendVal = opts.backendLabel?.trim() || "cursor";
   const cfBlock = opts.cfId
     ? `      "cf": { "id": ${opts.cfId}, "title": ${JSON.stringify(opts.subject)} },`
     : "";
@@ -88,6 +93,11 @@ export function buildIdeRoastPrompt(opts: {
     "- Focus on material engineering blockers: design flaws, concurrency/locking bugs, WAL/crash-safety hazards, pg_upgrade/catalog/ABI breaks, spec/compat issues, and unresolved objections from prior Postgres attempts.",
     "- Do NOT invent URLs or commit SHAs. Only cite URLs that appear verbatim in the thread or precedents below.",
     "- Do NOT include any local filesystem paths (`/Users/...`, `/home/...`), API keys, tokens, or cookies in `roast.json`.",
+    ...(!opts.modelLabel?.trim()
+      ? [
+          '- In `"models"`, replace `"<your-actual-model-id>"` with the actual model you are running as (for example `"claude-opus-4-6"`, `"grok-4.7-high"`, `"gpt-5.4"`, `"gemini-2.5-pro"`), and set `"backend"` to your editor/tool (`"cursor"`, `"windsurf"`, `"claude-desktop"`, etc.).',
+        ]
+      : []),
     "- Pick ONE verdict from:",
     "  - `NO-FUNDAMENTAL-OBJECTION` (sound design, ready or minor nits only)",
     "  - `NEEDS-COMMITTER-EYES` (worth committing soon, specific open points to verify)",
@@ -113,10 +123,10 @@ export function buildIdeRoastPrompt(opts: {
     "{",
     '  "schema_version": 2,',
     `  "generated_at": "${nowIso}",`,
-    `  "backend": "${opts.backendLabel || "cursor"}",`,
+    `  "backend": ${JSON.stringify(backendVal)},`,
     `  "roast_level": "${opts.level}",`,
     `  "roast_flavour": "${opts.flavour}",`,
-    '  "models": { "roaster": "cursor-ide", "critic": "cursor-ide", "synth": "cursor-ide", "brief": "cursor-ide" },',
+    `  "models": { "roaster": ${JSON.stringify(modelVal)}, "critic": ${JSON.stringify(modelVal)}, "synth": ${JSON.stringify(modelVal)}, "brief": ${JSON.stringify(modelVal)} },`,
     '  "input": {',
     cfBlock,
     `    "subject": ${JSON.stringify(opts.subject)},`,
@@ -149,7 +159,7 @@ export function buildIdeRoastPrompt(opts: {
     "",
     `After writing \`${opts.outDirRel}/roast.json\`, publish it to ${DEFAULT_HUB_URL} with:`,
     "```bash",
-    `npx pgroast@latest publish ${opts.outDirRel} --hub ${DEFAULT_HUB_URL}`,
+    `npx pgroast@latest publish ${opts.outDirRel}`,
     "```",
   ]
     .filter((line) => line !== "")
@@ -162,6 +172,8 @@ export async function prepareMain(argv: string[]): Promise<number> {
   let level: RoastLevel = "light";
   let flavour: RoastFlavour = "default";
   let focusPrompt = "";
+  let modelLabel = "";
+  let backendLabel = "";
   let offline = false;
 
   const rest = [...argv];
@@ -186,6 +198,10 @@ export async function prepareMain(argv: string[]): Promise<number> {
         return 2;
       }
       flavour = normalizeRoastFlavour(fl);
+    } else if (tok === "--model") {
+      modelLabel = (rest.shift() || "").trim();
+    } else if (tok === "--backend") {
+      backendLabel = (rest.shift() || "").trim();
     } else if (tok === "--focus" || tok === "--steer") {
       focusPrompt = rest.shift() || "";
     } else if (tok === "--offline") {
@@ -238,6 +254,8 @@ export async function prepareMain(argv: string[]): Promise<number> {
       materialText: mat.text,
       precedentsText,
       outDirRel: outDir,
+      ...(backendLabel ? { backendLabel } : {}),
+      ...(modelLabel ? { modelLabel } : {}),
     });
 
     const promptPath = join(outDir, "PROMPT.md");
@@ -269,7 +287,7 @@ export async function prepareMain(argv: string[]): Promise<number> {
     console.log("Next steps (works in Cursor IDE, Windsurf, or any AI chat — zero extra CLI login needed):");
     console.log(`  1. Ask your IDE agent: "Read ${promptPath} and write the JSON result to ${join(outDir, "roast.json")}"`);
     console.log(`  2. Publish to ${DEFAULT_HUB_URL}:`);
-    console.log(`     npx pgroast@latest publish "${outDir}" --hub ${DEFAULT_HUB_URL}`);
+    console.log(`     npx pgroast@latest publish "${outDir}"`);
     return 0;
   } finally {
     await closePrecedents();

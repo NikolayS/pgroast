@@ -1790,7 +1790,22 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     });
     expect(idePrompt).toContain("CF #7800");
     expect(idePrompt).toContain('"schema_version": 2');
-    expect(idePrompt).toContain("npx pgroast@latest publish ./out/cf-7800 --hub https://pgroast.dev");
+    expect(idePrompt).toContain("<your-actual-model-id>");
+    expect(idePrompt).toContain("npx pgroast@latest publish ./out/cf-7800");
+    expect(idePrompt).not.toContain("--hub https://pgroast.dev");
+    const stampedPrompt = buildIdeRoastPrompt({
+      cfId: 7800,
+      subject: "Test CF 7800 patch",
+      threadUrl: "https://www.postgresql.org/message-id/test@example.org",
+      level: "light",
+      flavour: "default",
+      materialText: "Sample thread text",
+      precedentsText: "- Prior attempt #1",
+      outDirRel: "./out/cf-7800",
+      modelLabel: "grok-4.7-high",
+    });
+    expect(stampedPrompt).toContain('"roaster": "grok-4.7-high"');
+    expect(stampedPrompt).not.toContain("<your-actual-model-id>");
 
     // loadUserConfig auto-migrates retired pgroast.postgres.ai in ~/.pgroast/config.json to https://pgroast.dev
     const { loadUserConfig } = await import("../src/setup.ts");
