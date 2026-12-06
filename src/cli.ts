@@ -29,9 +29,18 @@ import {
   type RoastFlavour,
   type RoastLevel,
 } from "./roast/flavours.ts";
-import { BACKENDS, createBackend, DryRunBackend, modelsFromEnv, pickBackend, type BackendName } from "./roast/llm.ts";
+import {
+  BACKENDS,
+  claudeModelQualityWarning,
+  createBackend,
+  DryRunBackend,
+  modelsFromEnv,
+  pickBackend,
+  type BackendName,
+} from "./roast/llm.ts";
 import { closePrecedents } from "./roast/precedents.ts";
 import { runRoast, slugFor } from "./roast/pipeline.ts";
+import { detectLocalPgRepo } from "./roast/verify.ts";
 import { renderCompactMarkdown, renderMarkdown, renderSummary } from "./roast/render.ts";
 
 export function getCliVersion(): string {
@@ -531,8 +540,37 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
   mkdirSync(outDir, { recursive: true });
   const transcriptDir = join(outDir, "llm");
   const backend = args.dryRun ? new DryRunBackend({ transcriptDir }) : createBackend(backendName, { transcriptDir, log });
+  const effectiveLevel: RoastLevel = args.roastLevel ?? "medium";
+  const resolvedPgRepo = detectLocalPgRepo(effectivePgRepo);
+  const weakModelWarnings: string[] = [];
   if (!args.dryRun) {
-    log(`backend: ${backendName} CLI (roaster: ${models.roaster}, critic: ${models.critic}, subscription login, no tools)`);
+    const baseCalls = effectiveLevel === "dark" ? 14 : effectiveLevel === "medium" ? 12 : 11;
+    const extraRounds = args.rounds ?? (effectiveLevel === "dark" ? 1 : 0);
+    const estCalls = baseCalls + extraRounds * 4;
+    const estMins = effectiveLevel === "dark" ? "5–10" : effectiveLevel === "medium" ? "3–6" : "2–4";
+    log(
+      `backend: ${backendName} CLI (roaster: ${models.roaster}, critic: ${models.critic}, subscription login, no tools)`,
+    );
+    log(`plan: level=${effectiveLevel} · est. ~${estCalls} LLM calls (~${estMins} min)`);
+    if ((effectiveLevel === "medium" || effectiveLevel === "dark") && !resolvedPgRepo && !args.skipVerify) {
+      warn(
+        `warning: --level ${effectiveLevel} requested, but no local postgres git checkout was found (--pg-repo ~/postgres). ` +
+          `${effectiveLevel === "dark" ? "Build/test and live Postgres SQL stress tests" : "git apply / compile / test checks"} will be skipped; pass --level light for faster idea-only roasts.`,
+      );
+    }
+    if (backendName === "claude" || backendName === "dual") {
+      const seen = new Set<string>();
+      for (const m of [models.roaster, models.critic]) {
+        for (const part of m.split("+")) {
+          const w = claudeModelQualityWarning(part.trim());
+          if (w && !seen.has(w)) {
+            seen.add(w);
+            weakModelWarnings.push(w);
+            warn(`warning: ${w}`);
+          }
+        }
+      }
+    }
   }
 
   const focusParts: string[] = [];
@@ -566,6 +604,9 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
     log,
   });
   await closePrecedents();
+  for (const w of weakModelWarnings) {
+    if (!roast.warnings.includes(w)) roast.warnings.unshift(w);
+  }
   roast.stats.wall_ms = Date.now() - t0;
 
   const summaryText = renderSummary(roast);

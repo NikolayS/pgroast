@@ -47,12 +47,35 @@ export const OPENCODE_DEFAULT = "opencode-default";
 /** Shown where a model name is needed and the Cursor CLI's configured default is used. */
 export const CURSOR_DEFAULT = "cursor-default";
 
-/** Only Opus, Mythos and Fable (the same underlying model as Mythos) are allowed on the claude backend. */
-export function assertAllowedModel(model: string): string {
-  if (!/(opus|mythos|fable)/i.test(model) || /(sonnet|haiku)/i.test(model)) {
-    throw new Error(`model "${model}" is not allowed: on the claude backend PG Roast runs on Opus, Mythos or Fable only`);
+/** True when a Claude model name is a weaker tier (Sonnet/Haiku) than Opus/Mythos/Fable. */
+export function isWeakClaudeModel(model: string): boolean {
+  const base = splitModelAndEffort(model).model;
+  return /(sonnet|haiku)/i.test(base) && !/(opus|mythos|fable)/i.test(base);
+}
+
+/** Warning string when a user explicitly selects a weaker Claude model (Sonnet/Haiku). */
+export function claudeModelQualityWarning(model: string): string | null {
+  const base = splitModelAndEffort(model).model;
+  if (!isWeakClaudeModel(base)) return null;
+  return `using "${base}" on the claude backend — weaker models than Opus/Mythos produce shallower Postgres design objections and more false positives. Omit --model to use Opus (recommended).`;
+}
+
+/**
+ * By default, PG Roast enforces Opus, Mythos or Fable on the claude backend.
+ * When `allowWeaker: true` (explicit user `--model` / env override), Sonnet/Haiku
+ * are permitted with a quality warning; non-Claude model strings are still rejected.
+ */
+export function assertAllowedModel(model: string, opts?: { allowWeaker?: boolean }): string {
+  const base = splitModelAndEffort(model).model;
+  if (/(opus|mythos|fable)/i.test(base) && !/(sonnet|haiku)/i.test(base)) {
+    return model;
   }
-  return model;
+  if (opts?.allowWeaker && /(sonnet|haiku)/i.test(base)) {
+    return model;
+  }
+  throw new Error(
+    `model "${model}" is not allowed: on the claude backend PG Roast defaults to Opus, Mythos or Fable (pass --model sonnet explicitly if you want a lighter model with lower review depth)`,
+  );
 }
 
 /** Allow Gemini 4 Neon, Claude Opus/Mythos/Fable, and other non-empty agy model identifiers. */
@@ -133,13 +156,13 @@ export function modelsFromEnv(env: Env = process.env, backend: BackendName = "cl
     };
   }
   const rawClaudeEffort = env.PGROAST_CLAUDE_EFFORT?.trim().toLowerCase() || "";
-  const fmtClaude = (raw: string): string => {
+  const fmtClaude = (raw: string, explicit: boolean): string => {
     const parsed = splitModelAndEffort(raw, rawClaudeEffort);
-    assertAllowedModel(parsed.model);
+    assertAllowedModel(parsed.model, { allowWeaker: explicit });
     return parsed.effort ? `${parsed.model}:${parsed.effort}` : parsed.model;
   };
-  const roaster = fmtClaude(env.PGROAST_ROASTER_MODEL || DEFAULT_ROASTER_MODEL);
-  const critic = fmtClaude(env.PGROAST_CRITIC_MODEL || DEFAULT_CRITIC_MODEL);
+  const roaster = fmtClaude(env.PGROAST_ROASTER_MODEL || DEFAULT_ROASTER_MODEL, Boolean(env.PGROAST_ROASTER_MODEL?.trim()));
+  const critic = fmtClaude(env.PGROAST_CRITIC_MODEL || DEFAULT_CRITIC_MODEL, Boolean(env.PGROAST_CRITIC_MODEL?.trim()));
   return { roaster, critic, synth: critic, brief: roaster };
 }
 
@@ -390,7 +413,7 @@ export interface CliDriver {
   checkModel(model: string): void;
   argv(args: CompleteArgs, prompt?: string): string[];
   stdin(args: CompleteArgs, prompt: string): string;
-  parse(stdout: string): RawReply;
+  parse(stdout: string, args?: CompleteArgs): RawReply;
   /** Optional custom environment builder (defaults to childEnv()). */
   env?: () => Record<string, string>;
   /** What to tell the user when a call fails because nobody is signed in. */
@@ -442,7 +465,7 @@ export function claudeArgs(model: string, system: string, effortOverride?: strin
 }
 
 /** Read the stream-json output of `claude -p`. Throws when a tool is present or used. */
-export function parseClaudeStream(stdout: string): RawReply {
+export function parseClaudeStream(stdout: string, args?: CompleteArgs): RawReply {
   let text: string | null = null;
   let costUsd: number | null = null;
   let model = "";
@@ -486,7 +509,10 @@ export function parseClaudeStream(stdout: string): RawReply {
   }
   if (!sawInit) throw new Error("no init event in the claude output; cannot confirm that tools are off");
   if (text == null) throw new Error("no result event in the claude output");
-  if (model && !/(opus|mythos|fable)/i.test(model)) throw new Error(`claude answered with model "${model}", which is not allowed`);
+  const allowWeakerReply = Boolean(args?.model && isWeakClaudeModel(args.model));
+  if (model && !/(opus|mythos|fable)/i.test(model) && !(allowWeakerReply && /(sonnet|haiku)/i.test(model))) {
+    throw new Error(`claude answered with model "${model}", which is not allowed`);
+  }
   return { text, costUsd, model, durationMs, usage };
 }
 
@@ -494,10 +520,10 @@ export function claudeDriver(bin = process.env.PGROAST_CLAUDE_BIN ?? "claude"): 
   return {
     name: "claude",
     bin,
-    checkModel: (m) => void assertAllowedModel(m),
+    checkModel: (m) => void assertAllowedModel(m, { allowWeaker: isWeakClaudeModel(m) }),
     argv: (a) => claudeArgs(a.model, a.system),
     stdin: (_a, prompt) => prompt,
-    parse: parseClaudeStream,
+    parse: (out, a) => parseClaudeStream(out, a),
     env: () => resolveClaudeEnv(),
     get loginHint() {
       return claudeLoginHint();
@@ -950,7 +976,7 @@ export class CliBackend implements LlmBackend {
     const d = this.driver;
     const r = await runCli(d.bin, d.argv(args, prompt), d.stdin(args, prompt), this.cwd, timeoutMs, d.env ? d.env() : childEnv());
     try {
-      const parsed = d.parse(r.stdout);
+      const parsed = d.parse(r.stdout, args);
       if (!parsed.model) parsed.model = args.model;
       return parsed;
     } catch (e) {

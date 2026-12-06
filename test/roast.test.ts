@@ -9,6 +9,7 @@ import {
   assertAllowedModel,
   childEnv,
   ClaudeCliBackend,
+  claudeModelQualityWarning,
   CliBackend,
   claudeArgs,
   codexArgs,
@@ -129,11 +130,20 @@ describe("models", () => {
     expect(() => assertAllowedModel("sonnet")).toThrow();
     expect(() => assertAllowedModel("claude-haiku-5-5")).toThrow();
     expect(() => assertAllowedModel("gpt-x")).toThrow();
+    // Explicit opt-in allows weaker Claude models (with warning) while still blocking non-Claude names
+    expect(assertAllowedModel("sonnet", { allowWeaker: true })).toBe("sonnet");
+    expect(assertAllowedModel("claude-haiku-5-5", { allowWeaker: true })).toBe("claude-haiku-5-5");
+    expect(() => assertAllowedModel("gpt-x", { allowWeaker: true })).toThrow();
   });
   test("defaults and env", () => {
     expect(modelsFromEnv({})).toEqual({ roaster: "opus", critic: "opus", synth: "opus", brief: "opus" });
     expect(modelsFromEnv({ PGROAST_ROASTER_MODEL: "claude-opus-5-5", PGROAST_CRITIC_MODEL: "opus" }).critic).toBe("opus");
-    expect(() => modelsFromEnv({ PGROAST_ROASTER_MODEL: "sonnet" })).toThrow();
+    // Explicit weaker Claude model opt-in is permitted (with a quality warning), non-Claude names still fail
+    expect(modelsFromEnv({ PGROAST_ROASTER_MODEL: "sonnet" }).roaster).toBe("sonnet");
+    expect(claudeModelQualityWarning("sonnet")).toContain("Opus");
+    expect(claudeModelQualityWarning("claude-haiku-5-5")).toContain("Opus");
+    expect(claudeModelQualityWarning("opus")).toBeNull();
+    expect(() => modelsFromEnv({ PGROAST_ROASTER_MODEL: "gpt-x" })).toThrow();
   });
 });
 
@@ -237,6 +247,9 @@ describe("claude CLI backend", () => {
     const toolUse = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "WebFetch" }] } });
     expect(() => parseClaudeStream([init([]), toolUse, result("{}")].join("\n"))).toThrow(/tried to call a tool/);
     expect(() => parseClaudeStream([init([], [], "claude-sonnet-5-5"), result("{}")].join("\n"))).toThrow(/not allowed/);
+    const reqArgs = (model: string): CompleteArgs => ({ label: "x", model, system: "", prompt: "", schema: CRITIC_SCHEMA });
+    expect(() => parseClaudeStream([init([], [], "claude-sonnet-5-5"), result("{}")].join("\n"), reqArgs("opus"))).toThrow(/not allowed/);
+    expect(parseClaudeStream([init([], [], "claude-sonnet-5-5"), result("{}")].join("\n"), reqArgs("sonnet")).model).toBe("claude-sonnet-5-5");
     const keyed = JSON.stringify({ type: "system", subtype: "init", tools: [], mcp_servers: [], model: "claude-opus-5-5", apiKeySource: "ANTHROPIC_API_KEY" });
     expect(() => parseClaudeStream([keyed, result("{}")].join("\n"))).toThrow(/API key/);
     expect(() => parseClaudeStream(result("{}"))).toThrow(/no init event/);
@@ -284,7 +297,7 @@ describe("claude CLI backend", () => {
       transcriptDir: mkdtempSync(join(tmpdir(), "pgroast-llm-test-")),
       runner: async () => ((called = true), { text: "{}", costUsd: 0, model: "", durationMs: 0, usage: null }),
     });
-    await expect(b.complete({ label: "x", model: "sonnet", system: "", prompt: "", schema: CRITIC_SCHEMA })).rejects.toThrow(/not allowed/);
+    await expect(b.complete({ label: "x", model: "gpt-x", system: "", prompt: "", schema: CRITIC_SCHEMA })).rejects.toThrow(/not allowed/);
     expect(called).toBe(false);
   });
 
