@@ -280,6 +280,18 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(ghHtml).toContain("/auth/copy.js");
     const tokenMatch = ghHtml.match(/pgroast_pub_[A-Za-z0-9_-]+/);
     expect(tokenMatch).not.toBeNull();
+    const meOk = await oauthApp.fetch(
+      new Request("http://127.0.0.1:3433/api/v1/auth/me", {
+        headers: { Authorization: `Bearer ${tokenMatch![0]}` },
+      }),
+    );
+    expect(meOk.status).toBe(200);
+    const meJson = (await meOk.json()) as { authenticated: boolean; contributor: { handle: string; provider: string } };
+    expect(meJson.authenticated).toBe(true);
+    expect(meJson.contributor.handle).toBe("kirk-pg");
+    expect(meJson.contributor.provider).toBe("github");
+    const meBad = await oauthApp.fetch(new Request("http://127.0.0.1:3433/api/v1/auth/me"));
+    expect(meBad.status).toBe(401);
     const copyJs = await oauthApp.fetch(new Request("http://127.0.0.1:3433/auth/copy.js"));
     expect(copyJs.status).toBe(200);
     expect(await copyJs.text()).toContain("data-copy-target");

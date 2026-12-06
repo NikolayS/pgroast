@@ -935,9 +935,18 @@ export async function createWebHandler(opts?: {
     return { ok: true, cliPort: entry.cliPort, cliState: entry.cliState };
   }
 
-  function oauthCliRedirect(cliPort: number, cliState: string, token: string, handle: string): Response {
+  function oauthCliRedirect(
+    cliPort: number,
+    cliState: string,
+    token: string,
+    handle: string,
+    provider?: string,
+    name?: string,
+  ): Response {
     const secure = cfg.publicOrigin.startsWith("https://") ? "; Secure" : "";
     const qs = new URLSearchParams({ token, state: cliState, handle });
+    if (provider) qs.set("provider", provider);
+    if (name) qs.set("name", name);
     return new Response(null, {
       status: 302,
       headers: {
@@ -1772,6 +1781,34 @@ export async function createWebHandler(opts?: {
         });
       }
 
+      if (method === "GET" && path === "/api/v1/auth/me") {
+        const rl = enforceRateLimit(`auth-me:${getClientIp(req)}`);
+        if (rl) return rl;
+        const auth = req.headers.get("authorization") || "";
+        const contributor = auth ? await db.verifyPublishToken(auth) : null;
+        if (!contributor) {
+          return errJson("Invalid or revoked publish token.", 401);
+        }
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            contributor: {
+              handle: contributor.handle,
+              name: contributor.name,
+              provider: contributor.provider,
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
+              ...securityHeaders("json"),
+            },
+          },
+        );
+      }
+
       if (method === "POST" && path === "/api/v1/auth/cli-register") {
         const rl = enforceRateLimit(`cli-reg:${getClientIp(req)}`, cliRegRateLimit);
         if (rl) return rl;
@@ -1935,7 +1972,14 @@ export async function createWebHandler(opts?: {
         });
         const minted = await db.mintPublishToken(contributor.id, "github-oauth");
         if (stateCheck.cliPort && stateCheck.cliState) {
-          return oauthCliRedirect(stateCheck.cliPort, stateCheck.cliState, minted.token, contributor.handle);
+          return oauthCliRedirect(
+            stateCheck.cliPort,
+            stateCheck.cliState,
+            minted.token,
+            contributor.handle,
+            "github",
+            contributor.name,
+          );
         }
         return oauthHtmlResponse(
           renderOAuthResultHtml({
@@ -2073,7 +2117,14 @@ export async function createWebHandler(opts?: {
         });
         const minted = await db.mintPublishToken(contributor.id, "google-oauth");
         if (stateCheck.cliPort && stateCheck.cliState) {
-          return oauthCliRedirect(stateCheck.cliPort, stateCheck.cliState, minted.token, contributor.handle);
+          return oauthCliRedirect(
+            stateCheck.cliPort,
+            stateCheck.cliState,
+            minted.token,
+            contributor.handle,
+            "google",
+            contributor.name,
+          );
         }
         return oauthHtmlResponse(
           renderOAuthResultHtml({

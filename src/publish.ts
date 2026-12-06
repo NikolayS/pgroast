@@ -74,9 +74,56 @@ export interface SavedAuth {
   token: string;
   handle?: string;
   name?: string;
+  provider?: string;
   cfAccessClientId?: string;
   cfAccessClientSecret?: string;
   savedAt: string;
+}
+
+function formatAuthMethod(provider?: string): string {
+  const p = (provider || "").trim().toLowerCase();
+  if (p === "github") return "GitHub OAuth";
+  if (p === "google") return "Google OAuth";
+  if (p === "cli" || p === "cli-register") return "CLI registration";
+  if (p === "token") return "publish token";
+  return p || "publish token";
+}
+
+async function verifySavedAuthOnHub(
+  hubBase: string,
+  token: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<
+  | { status: "valid"; handle: string; name: string; provider: string }
+  | { status: "invalid" }
+  | { status: "unknown" }
+> {
+  if (!token.trim()) return { status: "invalid" };
+  try {
+    const res = await fetchFn(`${hubBase.replace(/\/$/, "")}/api/v1/auth/me`, {
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token.trim()}`,
+        ...getCfAccessHeaders(),
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.status === 401) return { status: "invalid" };
+    if (!res.ok) return { status: "unknown" };
+    const body = (await res.json()) as {
+      authenticated?: boolean;
+      contributor?: { handle?: string; name?: string; provider?: string };
+    };
+    if (!body?.authenticated || !body.contributor) return { status: "unknown" };
+    return {
+      status: "valid",
+      handle: String(body.contributor.handle || "").trim(),
+      name: String(body.contributor.name || "").trim(),
+      provider: String(body.contributor.provider || "").trim(),
+    };
+  } catch {
+    return { status: "unknown" };
+  }
 }
 
 export function loadSavedAuth(authFilePath: string = AUTH_FILE_PATH): SavedAuth | null {
@@ -92,6 +139,7 @@ export function loadSavedAuth(authFilePath: string = AUTH_FILE_PATH): SavedAuth 
       token,
       handle: typeof raw.handle === "string" && raw.handle.trim() ? raw.handle.trim() : undefined,
       name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : undefined,
+      provider: typeof raw.provider === "string" && raw.provider.trim() ? raw.provider.trim() : undefined,
       ...(cfAccessClientId ? { cfAccessClientId } : {}),
       ...(cfAccessClientSecret ? { cfAccessClientSecret } : {}),
       savedAt: typeof raw.savedAt === "string" ? raw.savedAt : "",
@@ -107,6 +155,7 @@ export function saveAuth(
     token?: string;
     handle?: string;
     name?: string;
+    provider?: string;
     cfAccessClientId?: string;
     cfAccessClientSecret?: string;
   },
@@ -117,11 +166,16 @@ export function saveAuth(
   const existing = loadSavedAuth(authFilePath);
   const cfId = (auth.cfAccessClientId ?? existing?.cfAccessClientId ?? "").trim();
   const cfSec = (auth.cfAccessClientSecret ?? existing?.cfAccessClientSecret ?? "").trim();
+  const tokenChanged = Boolean(auth.token && existing?.token && auth.token.trim() !== existing.token.trim());
+  const nextHandle = (auth.handle ?? (tokenChanged ? undefined : existing?.handle))?.trim();
+  const nextName = (auth.name ?? (tokenChanged ? undefined : existing?.name))?.trim();
+  const nextProvider = (auth.provider ?? (tokenChanged ? undefined : existing?.provider))?.trim();
   const data: SavedAuth = {
     hubUrl: auth.hubUrl.trim().replace(/\/$/, "") || existing?.hubUrl || DEFAULT_HUB_URL,
     token: (auth.token ?? existing?.token ?? "").trim(),
-    ...((auth.handle ?? existing?.handle)?.trim() ? { handle: (auth.handle ?? existing?.handle)!.trim() } : {}),
-    ...((auth.name ?? existing?.name)?.trim() ? { name: (auth.name ?? existing?.name)!.trim() } : {}),
+    ...(nextHandle ? { handle: nextHandle } : {}),
+    ...(nextName ? { name: nextName } : {}),
+    ...(nextProvider ? { provider: nextProvider } : {}),
     ...(cfId ? { cfAccessClientId: cfId } : {}),
     ...(cfSec ? { cfAccessClientSecret: cfSec } : {}),
     savedAt: new Date().toISOString(),
@@ -527,11 +581,14 @@ function openBrowserUrl(url: string): void {
   }
 }
 
-async function runBrowserCliLogin(hubBase: string, log: (m: string) => void): Promise<{ token: string; handle: string }> {
+async function runBrowserCliLogin(
+  hubBase: string,
+  log: (m: string) => void,
+): Promise<{ token: string; handle: string; name: string; provider: string }> {
   const nonce = randomBytes(16).toString("hex");
-  let resolveAuth!: (res: { token: string; handle: string }) => void;
+  let resolveAuth!: (res: { token: string; handle: string; name: string; provider: string }) => void;
   let rejectAuth!: (err: Error) => void;
-  const done = new Promise<{ token: string; handle: string }>((res, rej) => {
+  const done = new Promise<{ token: string; handle: string; name: string; provider: string }>((res, rej) => {
     resolveAuth = res;
     rejectAuth = rej;
   });
@@ -546,12 +603,14 @@ async function runBrowserCliLogin(hubBase: string, log: (m: string) => void): Pr
     const st = (u.searchParams.get("state") || "").trim();
     const tok = (u.searchParams.get("token") || "").trim();
     const handle = (u.searchParams.get("handle") || "").trim();
+    const name = (u.searchParams.get("name") || "").trim();
+    const provider = (u.searchParams.get("provider") || "").trim();
     if (st !== nonce || !tok.startsWith("pgroast_pub_")) {
       res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Invalid login callback.");
       return;
     }
-    setTimeout(() => resolveAuth({ token: tok, handle }), 50);
+    setTimeout(() => resolveAuth({ token: tok, handle, name, provider }), 50);
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     res.end(
       `<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#0b0c0e;color:#e7e9ee;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="text-align:center;max-width:400px;padding:24px;"><h2>Signed in to PgRoast${handle ? ` as @${handle.replace(/[<>&"]/g, "")}` : ""}</h2><p style="color:#9ca3b5;">You can close this tab and return to your terminal.</p></div></body></html>`,
@@ -650,8 +709,19 @@ export async function ensurePublishAuth(opts: {
     Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
   if (oauthAvailable && !isRemoteSsh && !isCiOrNoBrowser && hasDesktopBrowser && !opts.handleOverride && !inviteCode) {
     const res = await runBrowserCliLogin(hubBase, log);
-    saveAuth({ hubUrl: hubBase, token: res.token, handle: res.handle }, authPath);
-    log(`Signed in as @${res.handle || "contributor"} (saved in ${authPath}).`);
+    saveAuth(
+      {
+        hubUrl: hubBase,
+        token: res.token,
+        handle: res.handle,
+        name: res.name || undefined,
+        provider: res.provider || undefined,
+      },
+      authPath,
+    );
+    const namePart = res.name && res.name !== res.handle ? ` (${res.name})` : "";
+    const viaPart = res.provider ? ` via ${formatAuthMethod(res.provider)}` : "";
+    log(`Signed in as @${res.handle || "contributor"}${namePart}${viaPart} (saved in ${authPath}).`);
     return { token: res.token, hubUrl: hubBase, handle: res.handle, newlyLoggedIn: true };
   }
   if (oauthAvailable && (isRemoteSsh || !hasDesktopBrowser) && !opts.handleOverride && !inviteCode) {
@@ -707,8 +777,8 @@ export async function ensurePublishAuth(opts: {
   }
   const finalHandle = regBody.contributor?.handle || baseHandle;
   const finalName = regBody.contributor?.name || displayName;
-  saveAuth({ hubUrl: hubBase, token: regBody.token, handle: finalHandle, name: finalName }, authPath);
-  log(`Signed in as @${finalHandle} (${finalName}) — saved in ${authPath}`);
+  saveAuth({ hubUrl: hubBase, token: regBody.token, handle: finalHandle, name: finalName, provider: "cli" }, authPath);
+  log(`Signed in as @${finalHandle} (${finalName}) via CLI registration — saved in ${authPath}`);
   return { token: regBody.token, hubUrl: hubBase, handle: finalHandle, newlyLoggedIn: true };
 }
 
@@ -821,7 +891,7 @@ export async function publishMain(argv: string[]): Promise<number> {
   return 0;
 }
 
-const LOGIN_USAGE = `Usage: pgroast login [--handle NAME] [--name "Full Name"] [--invite CODE] [--hub URL]
+const LOGIN_USAGE = `Usage: pgroast login [--force] [--handle NAME] [--name "Full Name"] [--invite CODE] [--hub URL]
        pgroast login --token <pgroast_pub_...> [--hub URL]
        pgroast login --cf-client-id <ID> --cf-client-secret <SECRET> [--token <pgroast_pub_...>]
        pgroast logout
@@ -829,6 +899,7 @@ const LOGIN_USAGE = `Usage: pgroast login [--handle NAME] [--name "Full Name"] [
 
   Signs in to ${DEFAULT_HUB_URL} (opens browser for GitHub/Google OAuth automatically,
   or accepts --token / --invite) and saves credentials in ~/.pgroast/auth.json (mode 0600).
+  If already signed in, reports the current user & sign-in method (pass --force to switch accounts).
   On remote SSH machines, pass --token <pgroast_pub_...> or --invite <CODE> so no local
   browser callback is required.`;
 
@@ -857,11 +928,33 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
       console.log("Run `npx pgroast login` (or add `--publish` to any roast) to sign in automatically.");
       return 0;
     }
+    const targetHub = normalizeHubUrl(process.env.PGROAST_PUBLIC_HUB_URL || r.hubUrl || DEFAULT_HUB_URL);
+    const verified = await verifySavedAuthOnHub(targetHub, r.token);
+    const handle = (verified.status === "valid" ? verified.handle : saved?.handle) || "";
+    const name = (verified.status === "valid" ? verified.name : saved?.name) || "";
+    const provider = (verified.status === "valid" ? verified.provider : saved?.provider) || "";
+    if (
+      verified.status === "valid" &&
+      r.source === AUTH_FILE_PATH &&
+      saved &&
+      (!saved.handle || !saved.provider || !saved.name)
+    ) {
+      saveAuth({ hubUrl: targetHub, token: r.token, handle: handle || undefined, name: name || undefined, provider: provider || undefined });
+    }
     const prefix = r.token.slice(0, 18);
-    if (saved?.handle) console.log(`Signed in as @${saved.handle}${saved.name ? ` (${saved.name})` : ""}`);
-    console.log(`Publish token configured (${prefix}…)`);
-    console.log(`Source: ${r.source}`);
-    console.log(`Hub:    ${process.env.PGROAST_PUBLIC_HUB_URL || r.hubUrl || DEFAULT_HUB_URL}`);
+    if (handle) {
+      console.log(`Signed in as @${handle}${name && name !== handle ? ` (${name})` : ""}`);
+    } else {
+      console.log(`Signed in (token ${prefix}…)`);
+    }
+    console.log(`Method: ${formatAuthMethod(provider)}`);
+    console.log(`Hub:    ${targetHub}`);
+    console.log(`Source: ${r.source}${saved?.savedAt ? ` (saved ${saved.savedAt.slice(0, 10)})` : ""}`);
+    if (verified.status === "valid") {
+      console.log(`Status: verified`);
+    } else if (verified.status === "invalid") {
+      console.log(`Status: expired or revoked — run \`npx pgroast login\` to sign in again`);
+    }
     if (hasCf) console.log(`CF Access: ${cfHdrs["CF-Access-Client-Id"] ? "Service Token configured" : "JWT configured"}`);
     return 0;
   }
@@ -874,6 +967,7 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
   let cfClientId = "";
   let cfClientSecret = "";
   let logout = false;
+  let force = false;
   const rest = [...argv];
   while (rest.length) {
     const tok = rest.shift()!;
@@ -896,6 +990,8 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
       cfClientSecret = rest.shift() || "";
     } else if (tok === "--logout") {
       logout = true;
+    } else if (tok === "--force" || tok === "-f") {
+      force = true;
     } else if (!token && tok.startsWith("pgroast_pub_")) {
       token = tok;
     } else {
@@ -908,9 +1004,9 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
   if (logout) {
     if (existsSync(AUTH_FILE_PATH)) {
       rmSync(AUTH_FILE_PATH, { force: true });
-      console.log(`Removed saved publish token (${AUTH_FILE_PATH}).`);
+      console.log(`Signed out — removed saved publish token (${AUTH_FILE_PATH}).`);
     } else {
-      console.log("No saved publish token found.");
+      console.log("Already signed out (no saved publish token found).");
     }
     return 0;
   }
@@ -926,12 +1022,50 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
 
   if (!token.trim()) {
     try {
-      const existing = loadSavedAuth();
       const targetHub = normalizeHubUrl(hubUrl);
-      if (existing?.token) {
-        console.log(
-          `Existing login found${existing.handle ? ` (@${existing.handle})` : ""} for ${existing.hubUrl} — starting fresh sign-in to ${targetHub}…`,
-        );
+      const wantForce = Boolean(force || handleOverride || nameOverride || inviteCode);
+      const resolved = resolvePublishToken();
+      const saved = loadSavedAuth();
+      let sameHub = false;
+      if (resolved.token) {
+        try {
+          sameHub = new URL(normalizeHubUrl(resolved.hubUrl || DEFAULT_HUB_URL)).origin === new URL(targetHub).origin;
+        } catch {
+          sameHub = false;
+        }
+      }
+      if (!wantForce && resolved.token && sameHub) {
+        const verified = await verifySavedAuthOnHub(targetHub, resolved.token);
+        if (verified.status === "invalid") {
+          console.log(`Saved token for ${targetHub} is expired or invalid — starting fresh sign-in…`);
+        } else {
+          const handle = (verified.status === "valid" ? verified.handle : saved?.handle) || "";
+          const name = (verified.status === "valid" ? verified.name : saved?.name) || "";
+          const provider = (verified.status === "valid" ? verified.provider : saved?.provider) || "";
+          if (
+            verified.status === "valid" &&
+            resolved.source === AUTH_FILE_PATH &&
+            saved &&
+            (!saved.handle || !saved.provider || !saved.name)
+          ) {
+            saveAuth({
+              hubUrl: targetHub,
+              token: resolved.token,
+              handle: handle || undefined,
+              name: name || undefined,
+              provider: provider || undefined,
+            });
+          }
+          const who = handle
+            ? `@${handle}${name && name !== handle ? ` (${name})` : ""}`
+            : `token ${resolved.token.slice(0, 18)}…`;
+          console.log(`Already signed in to ${targetHub} as ${who} via ${formatAuthMethod(provider)}.`);
+          console.log(
+            `Credentials: ${resolved.source}${saved?.savedAt ? ` (saved ${saved.savedAt.slice(0, 10)})` : ""}`,
+          );
+          console.log("To switch accounts or sign in again, run `npx pgroast logout` or `npx pgroast login --force`.");
+          return 0;
+        }
       }
       await ensurePublishAuth({
         hubUrl: targetHub,
@@ -952,9 +1086,27 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
     return 2;
   }
 
-  saveAuth({ hubUrl, token, ...(cfClientId ? { cfAccessClientId: cfClientId, cfAccessClientSecret: cfClientSecret } : {}) });
-  console.log(`Saved publish token (${token.trim().slice(0, 18)}…) to ${AUTH_FILE_PATH} (mode 0600).`);
-  console.log(`Hub: ${hubUrl.replace(/\/$/, "")}`);
+  const targetHub = normalizeHubUrl(hubUrl);
+  const verified = await verifySavedAuthOnHub(targetHub, token.trim());
+  const handle = verified.status === "valid" ? verified.handle : undefined;
+  const name = verified.status === "valid" ? verified.name : undefined;
+  const provider = verified.status === "valid" ? verified.provider : "token";
+  saveAuth({
+    hubUrl: targetHub,
+    token: token.trim(),
+    ...(handle ? { handle } : {}),
+    ...(name ? { name } : {}),
+    ...(provider ? { provider } : {}),
+    ...(cfClientId ? { cfAccessClientId: cfClientId, cfAccessClientSecret: cfClientSecret } : {}),
+  });
+  if (handle) {
+    console.log(
+      `Signed in as @${handle}${name && name !== handle ? ` (${name})` : ""} via ${formatAuthMethod(provider)} (saved in ${AUTH_FILE_PATH}, mode 0600).`,
+    );
+  } else {
+    console.log(`Saved publish token (${token.trim().slice(0, 18)}…) to ${AUTH_FILE_PATH} (mode 0600).`);
+  }
+  console.log(`Hub: ${targetHub}`);
   console.log("Future `npx pgroast --publish` and `npx pgroast publish` runs will recognize you automatically.");
   return 0;
 }
