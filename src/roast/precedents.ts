@@ -6,7 +6,7 @@
 //   1. src/corpus/search.ts  -> searchPrecedents({query, before?, kinds?, limit?, includeUndated?})
 //      (Postgres database `pgroast`, PGROAST_DSN)
 //   2. bundled:precedents.sql.gz -> zero-DB in-memory search over the 2,547 rows shipped in
-//      data/precedents.sql.gz (so `npx pgroast` searches all precedents with zero Postgres setup)
+//      data/precedents.sql.gz (so `npx pgroast@latest` searches all precedents with zero Postgres setup)
 //   3. none (both DB and bundled dump missing): no precedents, with a clear warning
 //
 // Leak guards: `before` is passed to the backend AND re-checked here; the proposal's own

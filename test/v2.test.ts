@@ -1656,7 +1656,7 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
       expect(resolveEffectiveDsn()).not.toContain("5440");
 
       const agentPrompt = buildAgentOnboardingPrompt();
-      expect(agentPrompt).toContain("npx pgroast init --json");
+      expect(agentPrompt).toContain("npx pgroast@latest init --json");
       expect(agentPrompt).toContain("zero-DB");
     } finally {
       if (savedEnv.PGROAST_CONFIG_PATH === undefined) delete process.env.PGROAST_CONFIG_PATH;
@@ -1746,7 +1746,7 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
         b === "claude" ? "/usr/local/bin/claude" : b === "agent" ? "/usr/local/bin/agent" : null,
       ),
     ).toBe("cursor");
-    expect(() => pickBackend(undefined, { CURSOR_TRACE_ID: "trace-1" }, () => null)).toThrow(/pgroast prepare/);
+    expect(() => pickBackend(undefined, { CURSOR_TRACE_ID: "trace-1" }, () => null)).toThrow(/pgroast@latest prepare/);
     expect(pickBackend("cursor", {}, () => null)).toBe("cursor");
 
     // OpenCode args + JSONL stream parser + no-tools guard
@@ -1787,7 +1787,7 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
     });
     expect(idePrompt).toContain("CF #7800");
     expect(idePrompt).toContain('"schema_version": 2');
-    expect(idePrompt).toContain("npx pgroast publish ./out/cf-7800 --hub https://pgroast.dev");
+    expect(idePrompt).toContain("npx pgroast@latest publish ./out/cf-7800 --hub https://pgroast.dev");
 
     // loadUserConfig auto-migrates retired pgroast.postgres.ai in ~/.pgroast/config.json to https://pgroast.dev
     const { loadUserConfig } = await import("../src/setup.ts");

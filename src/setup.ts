@@ -1,10 +1,10 @@
 // Cross-platform onboarding, Postgres auto-detection, and persistent user config (~/.pgroast/config.json).
 //
 // Supports:
-//   npx pgroast init              Interactive 3-step setup wizard (human-friendly, smart defaults)
-//   npx pgroast init --yes        Zero-prompt auto-configuration (honors detected Postgres or zero-DB)
-//   npx pgroast init --json       Machine-readable environment probe for AI coding agents
-//   npx pgroast init --agent      Prints a ready-to-paste prompt for Claude Code / Codex / Cursor / agy
+//   npx pgroast@latest init              Interactive 3-step setup wizard (human-friendly, smart defaults)
+//   npx pgroast@latest init --yes        Zero-prompt auto-configuration (honors detected Postgres or zero-DB)
+//   npx pgroast@latest init --json       Machine-readable environment probe for AI coding agents
+//   npx pgroast@latest init --agent      Prints a ready-to-paste prompt for Claude Code / Codex / Cursor / agy
 //
 // Honors every way developers run Postgres across macOS, Linux, WSL, and Windows:
 //   - Zero-DB bundled mode (data/precedents.sql.gz + ~/.pgroast/cache/enrichment.json)
@@ -655,7 +655,7 @@ export function loadPrecedentDb(opts: {
   if (!has) {
     return {
       ok: false,
-      message: "psql was not found on PATH (or Postgres.app / Homebrew / container). Install Postgres client tools or use zero-DB mode (`npx pgroast init --zero-db`).",
+      message: "psql was not found on PATH (or Postgres.app / Homebrew / container). Install Postgres client tools or use zero-DB mode (`npx pgroast@latest init --zero-db`).",
     };
   }
   if (has.status === 0 && has.stdout.trim() === "t") {
@@ -668,7 +668,7 @@ export function loadPrecedentDb(opts: {
     if (!c || c.status !== 0) {
       return {
         ok: false,
-        message: `creating database "${db}" failed: ${(c?.stderr || c?.error?.message || "unknown error").trim()}\nIs Postgres running? Or run \`npx pgroast init --zero-db\` to use the built-in zero-DB precedent index.`,
+        message: `creating database "${db}" failed: ${(c?.stderr || c?.error?.message || "unknown error").trim()}\nIs Postgres running? Or run \`npx pgroast@latest init --zero-db\` to use the built-in zero-DB precedent index.`,
       };
     }
   }
@@ -703,13 +703,13 @@ export function buildAgentOnboardingPrompt(probe?: EnvironmentProbe): string {
     );
   }
   return [
-    "Set up PgRoast (`npx pgroast`) on this machine and run my first Postgres patch roast:",
+    "Set up PgRoast (`npx pgroast@latest`) on this machine and run my first Postgres patch roast:",
     "",
     ...detectedLines,
-    "1. Run `npx pgroast init --json` to inspect my OS, AI CLIs (claude / codex / agy / opencode / cursor), and local Postgres setup (Homebrew, Postgres.app, Linux service, Docker/Podman container, or zero-DB mode). Do NOT clone pgroast.git and do NOT force Claude login if Cursor (`agent`), OpenCode (`opencode`), Codex, or Antigravity is preferred.",
-    "2. Honor my existing Postgres setup if one is running (or pick zero-DB mode if none is running — PgRoast ships all 2,547 precedents bundled and needs zero Postgres for Light roasts). Save config with `npx pgroast init --yes` (or `--zero-db --yes` / `--backend cursor`).",
-    "3. Run `npx pgroast doctor` to verify my AI CLI login (for Cursor CLI: `curl https://cursor.com/install -fsS | bash && agent login`).",
-    "4. Run a fast Light roast on an open CommitFest patch (for example `npx pgroast 7388 --level light`, or `--level medium` if a local `postgres.git` + meson/ninja are ready). To publish to https://pgroast.dev, sign in once with `npx pgroast login --hub https://pgroast.dev --token <TOKEN>` (ideal for remote SSH machines) or add `--publish`.",
+    "1. Run `npx pgroast@latest init --json` to inspect my OS, AI CLIs (claude / codex / agy / opencode / cursor), and local Postgres setup (Homebrew, Postgres.app, Linux service, Docker/Podman container, or zero-DB mode). Do NOT clone pgroast.git and do NOT force Claude login if Cursor (`agent`), OpenCode (`opencode`), Codex, or Antigravity is preferred.",
+    "2. Honor my existing Postgres setup if one is running (or pick zero-DB mode if none is running — PgRoast ships all 2,547 precedents bundled and needs zero Postgres for Light roasts). Save config with `npx pgroast@latest init --yes` (or `--zero-db --yes` / `--backend cursor`).",
+    "3. Run `npx pgroast@latest doctor` to verify my AI CLI login (for Cursor CLI: `curl https://cursor.com/install -fsS | bash && agent login`).",
+    "4. Run a fast Light roast on an open CommitFest patch (for example `npx pgroast@latest 7388 --level light`, or `--level medium` if a local `postgres.git` + meson/ninja are ready). To publish to https://pgroast.dev, sign in once with `npx pgroast@latest login --hub https://pgroast.dev --token <TOKEN>` (ideal for remote SSH machines) or add `--publish`.",
   ].join("\n");
 }
 
@@ -758,12 +758,12 @@ export function renderInitHelp(): string {
     "pgroast init — Simple cross-platform setup (macOS, Linux, WSL, Windows, Docker/Podman, or zero-DB)",
     "",
     "Usage:",
-    "  npx pgroast init                   Interactive 3-step setup wizard",
-    "  npx pgroast init --yes             Auto-detect and save ~/.pgroast/config.json with zero prompts",
-    "  npx pgroast init --zero-db --yes   Configure zero-DB mode (no local Postgres required)",
-    "  npx pgroast init --dsn URL --yes   Configure a specific Postgres DSN (local, container, or remote)",
-    "  npx pgroast init --json            Print machine-readable probe JSON (great for AI agents)",
-    "  npx pgroast init --agent           Print a 1-paste onboarding prompt for your AI coding agent",
+    "  npx pgroast@latest init                   Interactive 3-step setup wizard",
+    "  npx pgroast@latest init --yes             Auto-detect and save ~/.pgroast/config.json with zero prompts",
+    "  npx pgroast@latest init --zero-db --yes   Configure zero-DB mode (no local Postgres required)",
+    "  npx pgroast@latest init --dsn URL --yes   Configure a specific Postgres DSN (local, container, or remote)",
+    "  npx pgroast@latest init --json            Print machine-readable probe JSON (great for AI agents)",
+    "  npx pgroast@latest init --agent           Print a 1-paste onboarding prompt for your AI coding agent",
     "",
     "Options:",
     "  -y, --yes            Accept detected defaults without prompting",
@@ -1037,7 +1037,7 @@ export async function initMain(argv: string[]): Promise<number> {
   const nextLevel = canMedium ? "medium" : "light";
   console.log("");
   console.log("Ready! Run your first roast:");
-  console.log(`  npx pgroast 7388 --level ${nextLevel}`);
+  console.log(`  npx pgroast@latest 7388 --level ${nextLevel}`);
   console.log("");
   console.log("Tip: add --focus \"Check WAL & lock ordering\" to steer scrutiny, or --publish to share on https://pgroast.dev.");
   return 0;

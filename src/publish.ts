@@ -53,9 +53,9 @@ export function formatCloudflareAccessError(hubBase: string): string {
   return [
     `Hub ${hubBase} is behind a Cloudflare Access gate, which blocked the CLI API request.`,
     `Save your Cloudflare Access Service Token once (stored mode 0600 in ~/.pgroast/auth.json):`,
-    `  npx pgroast login --cf-client-id <CLIENT_ID> --cf-client-secret <CLIENT_SECRET>`,
+    `  npx pgroast@latest login --cf-client-id <CLIENT_ID> --cf-client-secret <CLIENT_SECRET>`,
     `Or pass env vars per command:`,
-    `  CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... npx pgroast ... --publish`,
+    `  CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... npx pgroast@latest ... --publish`,
     `  (or CF_ACCESS_JWT=$(cloudflared access token -app=${hubBase}))`,
   ].join("\n");
 }
@@ -473,7 +473,7 @@ export async function publishRoastOpinion(opts: {
   }
   if (!opts.token.trim()) {
     throw new Error(
-      `Missing publish token for ${hubBase}. Run \`npx pgroast login\` (or pass \`--publish\` directly) to sign in automatically.`,
+      `Missing publish token for ${hubBase}. Run \`npx pgroast@latest login\` (or pass \`--publish\` directly) to sign in automatically.`,
     );
   }
 
@@ -501,7 +501,7 @@ export async function publishRoastOpinion(opts: {
   if (!res.ok) {
     const baseMsg = parsed.error || `Public App returned HTTP ${res.status}: ${text.slice(0, 160)}`;
     if (res.status === 401) {
-      throw new Error(`${baseMsg} Run \`npx pgroast login\` to sign in again.`);
+      throw new Error(`${baseMsg} Run \`npx pgroast@latest login\` to sign in again.`);
     }
     throw new Error(baseMsg);
   }
@@ -728,7 +728,7 @@ export async function ensurePublishAuth(opts: {
     throw new Error(
       `Headless / remote SSH session detected — browser localhost callback cannot reach this machine.\n` +
         `Open ${hubBase}/auth/cli in your local browser, sign in with GitHub or Google, and copy the ready-to-run login command shown there:\n` +
-        `  npx pgroast login --hub ${hubBase} --token <pgroast_pub_...>`,
+        `  npx pgroast@latest login --hub ${hubBase} --token <pgroast_pub_...>`,
     );
   }
 
@@ -769,8 +769,8 @@ export async function ensurePublishAuth(opts: {
   if (!regRes.ok || !regBody.token) {
     const hint =
       regRes.status === 403
-        ? `Ask the ${hubBase} admin for a publish token (or invite code), then run:\n  npx pgroast login --hub ${hubBase} --token <pgroast_pub_...>`
-        : `Try: npx pgroast login --hub ${hubBase} --handle <your-handle>`;
+        ? `Ask the ${hubBase} admin for a publish token (or invite code), then run:\n  npx pgroast@latest login --hub ${hubBase} --token <pgroast_pub_...>`
+        : `Try: npx pgroast@latest login --hub ${hubBase} --handle <your-handle>`;
     throw new Error(
       `Could not sign in to ${hubBase} (HTTP ${regRes.status}): ${regBody.error || "registration failed"}. ${hint}`,
     );
@@ -925,7 +925,7 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
     if (!r.token) {
       console.log("Not logged in to a PgRoast Public App hub.");
       if (hasCf) console.log("CF Access: Service Token / JWT configured.");
-      console.log("Run `npx pgroast login` (or add `--publish` to any roast) to sign in automatically.");
+      console.log("Run `npx pgroast@latest login` (or add `--publish` to any roast) to sign in automatically.");
       return 0;
     }
     const targetHub = normalizeHubUrl(process.env.PGROAST_PUBLIC_HUB_URL || r.hubUrl || DEFAULT_HUB_URL);
@@ -953,7 +953,7 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
     if (verified.status === "valid") {
       console.log(`Status: verified`);
     } else if (verified.status === "invalid") {
-      console.log(`Status: expired or revoked — run \`npx pgroast login\` to sign in again`);
+      console.log(`Status: expired or revoked — run \`npx pgroast@latest login\` to sign in again`);
     }
     if (hasCf) console.log(`CF Access: ${cfHdrs["CF-Access-Client-Id"] ? "Service Token configured" : "JWT configured"}`);
     return 0;
@@ -1063,7 +1063,7 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
           console.log(
             `Credentials: ${resolved.source}${saved?.savedAt ? ` (saved ${saved.savedAt.slice(0, 10)})` : ""}`,
           );
-          console.log("To switch accounts or sign in again, run `npx pgroast logout` or `npx pgroast login --force`.");
+          console.log("To switch accounts or sign in again, run `npx pgroast@latest logout` or `npx pgroast@latest login --force`.");
           return 0;
         }
       }
@@ -1107,6 +1107,6 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
     console.log(`Saved publish token (${token.trim().slice(0, 18)}…) to ${AUTH_FILE_PATH} (mode 0600).`);
   }
   console.log(`Hub: ${targetHub}`);
-  console.log("Future `npx pgroast --publish` and `npx pgroast publish` runs will recognize you automatically.");
+  console.log("Future `npx pgroast@latest --publish` and `npx pgroast@latest publish` runs will recognize you automatically.");
   return 0;
 }

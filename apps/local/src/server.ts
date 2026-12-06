@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { createServer as createNodeHttpServer } from "node:http";
 import { join, resolve } from "node:path";
 import { APP_ROOT, ensureDataDirs, expandHome } from "./config.ts";
 import { AppDatabase } from "./db.ts";
@@ -989,6 +990,73 @@ export async function createAppHandler(opts?: {
         }
 
         // ---- Public Companion Hub (Local -> Public ONLY) ----
+        if (method === "POST" && path === "/api/hub/oauth-start") {
+          const body = await readBody<{ url?: string; provider?: "github" | "google" }>(req);
+          const curSettings = await db.getSettings();
+          const hubBase = (body.url?.trim() || curSettings.publicHubUrl || "https://pgroast.dev").replace(/\/$/, "");
+          if (body.url?.trim()) {
+            await db.updateSettings({ publicHubUrl: hubBase });
+          }
+          const nonce = randomBytes(16).toString("hex");
+          const cbServer = createNodeHttpServer((cbReq, cbRes) => {
+            const u = new URL(cbReq.url || "/", "http://127.0.0.1");
+            if (u.pathname !== "/callback") {
+              cbRes.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+              cbRes.end("Not found");
+              return;
+            }
+            const st = (u.searchParams.get("state") || "").trim();
+            const tok = (u.searchParams.get("token") || "").trim();
+            const handle = (u.searchParams.get("handle") || "").trim();
+            const name = (u.searchParams.get("name") || "").trim();
+            const provider = (u.searchParams.get("provider") || "").trim();
+            if (st !== nonce || !tok.startsWith("pgroast_pub_")) {
+              cbRes.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+              cbRes.end("Invalid authorization callback.");
+              return;
+            }
+            void db
+              .setHubToken(tok, { hubUrl: hubBase, handle, name, provider })
+              .then(() => db.logAudit("hub_oauth_connected", "hub", { hubBase, handle, provider }))
+              .catch(() => {})
+              .finally(() => {
+                setTimeout(() => {
+                  try {
+                    cbServer.close();
+                  } catch {
+                    // ignore
+                  }
+                }, 100);
+              });
+            const safeHandle = handle.replace(/[<>&"]/g, "");
+            const provDisp = provider === "github" ? "GitHub" : provider === "google" ? "Google" : provider;
+            cbRes.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+            cbRes.end(
+              `<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#0b0c0e;color:#e7e9ee;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="text-align:center;max-width:440px;padding:24px;border:1px solid #262a35;border-radius:14px;background:#13151b;"><h2>Connected to PgRoast${safeHandle ? ` as @${safeHandle}` : ""}</h2><p style="color:#9ca3b5;">${provDisp ? `Verified via ${provDisp}. ` : ""}Saved for both Personal Backoffice and CLI (~/.pgroast/auth.json). You can close this tab and return to Backoffice.</p></div></body></html>`,
+            );
+          });
+          await new Promise<void>((res, rej) => {
+            cbServer.once("error", rej);
+            cbServer.listen(0, "127.0.0.1", () => res());
+          });
+          const addr = cbServer.address();
+          const cbPort = typeof addr === "object" && addr ? addr.port : 0;
+          setTimeout(() => {
+            try {
+              cbServer.close();
+            } catch {
+              // ignore
+            }
+          }, 180_000).unref();
+          const authPath =
+            body.provider === "github"
+              ? `/auth/github?cli_port=${cbPort}&cli_state=${encodeURIComponent(nonce)}`
+              : body.provider === "google"
+                ? `/auth/google?cli_port=${cbPort}&cli_state=${encodeURIComponent(nonce)}`
+                : `/auth/cli?port=${cbPort}&state=${encodeURIComponent(nonce)}`;
+          return json({ ok: true, authUrl: `${hubBase}${authPath}` });
+        }
+
         if (method === "POST" && path === "/api/hub/token") {
           const body = await readBody<{
             token?: string;
@@ -996,14 +1064,15 @@ export async function createAppHandler(opts?: {
             cfClientId?: string;
             cfClientSecret?: string;
             clear?: boolean;
+            clearCli?: boolean;
             clearCfAccess?: boolean;
           }>(req);
           if (body.url !== undefined) {
             await db.updateSettings({ publicHubUrl: body.url.trim() });
           }
           if (body.clear) {
-            await db.clearHubToken();
-            await db.logAudit("hub_token_cleared", "hub", {});
+            await db.clearHubToken(body.clearCli !== false);
+            await db.logAudit("hub_token_cleared", "hub", { clearCli: body.clearCli !== false });
             return json({ ok: true, hubStatus: await db.getHubStatus() });
           }
           if (body.clearCfAccess) {
@@ -1012,8 +1081,31 @@ export async function createAppHandler(opts?: {
             return json({ ok: true, hubStatus: await db.getHubStatus() });
           }
           if (body.token?.trim()) {
-            await db.setHubToken(body.token.trim());
-            await db.logAudit("hub_token_saved", "hub", {});
+            const curSettings = await db.getSettings();
+            const hubBase = (body.url?.trim() || curSettings.publicHubUrl || "https://pgroast.dev").replace(/\/$/, "");
+            let meta: { hubUrl?: string; handle?: string; name?: string; provider?: string } = { hubUrl: hubBase };
+            try {
+              const cfHeaders = await buildHubCfAccessHeaders(db);
+              const meRes = await fetch(`${hubBase}/api/v1/auth/me`, {
+                headers: { Accept: "application/json", Authorization: `Bearer ${body.token.trim()}`, ...cfHeaders },
+                signal: AbortSignal.timeout(4000),
+              });
+              if (meRes.ok) {
+                const me = (await meRes.json()) as { contributor?: { handle?: string; name?: string; provider?: string } };
+                if (me.contributor?.handle) {
+                  meta = {
+                    hubUrl: hubBase,
+                    handle: me.contributor.handle,
+                    name: me.contributor.name || me.contributor.handle,
+                    provider: me.contributor.provider || "token",
+                  };
+                }
+              }
+            } catch {
+              // ignore offline/older hub
+            }
+            await db.setHubToken(body.token.trim(), meta);
+            await db.logAudit("hub_token_saved", "hub", { handle: meta.handle || "" });
           }
           if (body.cfClientId?.trim() || body.cfClientSecret?.trim()) {
             await db.setHubCfAccess(body.cfClientId || "", body.cfClientSecret || "");

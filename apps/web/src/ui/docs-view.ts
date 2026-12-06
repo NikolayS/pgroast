@@ -118,7 +118,7 @@ const ALL_FEATURES: FeatureDocItem[] = [
     status: "live",
     actionLabel: "Open Contribute →",
     actionTab: "contribute",
-    cliSnippet: "npx pgroast contribute --dry-run",
+    cliSnippet: "npx pgroast@latest contribute --dry-run",
   },
   {
     id: "quota-window",
@@ -129,7 +129,7 @@ const ALL_FEATURES: FeatureDocItem[] = [
     status: "live",
     actionLabel: "Open Contribute →",
     actionTab: "contribute",
-    cliSnippet: "npx pgroast contribute --init",
+    cliSnippet: "npx pgroast@latest contribute --init",
   },
   {
     id: "quota-archetype",
@@ -140,7 +140,7 @@ const ALL_FEATURES: FeatureDocItem[] = [
     status: "live",
     actionLabel: "Try Live Preview →",
     actionTab: "contribute",
-    cliSnippet: "npx pgroast contribute --once --flavour auto-by-subsystem",
+    cliSnippet: "npx pgroast@latest contribute --once --flavour auto-by-subsystem",
   },
   {
     id: "quota-progress",
@@ -151,7 +151,7 @@ const ALL_FEATURES: FeatureDocItem[] = [
     status: "live",
     actionLabel: "Track Progress →",
     actionTab: "contribute",
-    cliSnippet: "npx pgroast contribute --status",
+    cliSnippet: "npx pgroast@latest contribute --status",
   },
 
   // Personal Backoffice
@@ -204,45 +204,45 @@ const ALL_FEATURES: FeatureDocItem[] = [
     status: "live",
     actionLabel: "Set up Backoffice →",
     actionTab: "connect",
-    cliSnippet: "npx pgroast batch 62 --out ./out/cf62 --status open --concurrency 3",
+    cliSnippet: "npx pgroast@latest batch 62 --out ./out/cf62 --status open --concurrency 3",
   },
 
   // CLI
   {
     id: "cli-roast",
     category: "cli",
-    categoryLabel: "CLI (npx pgroast)",
+    categoryLabel: "CLI (npx pgroast@latest)",
     title: "Single-Patch & Self-Roast Pre-Review",
     summary: "Roast any CommitFest ID, URL, or message-id against 2,547 historical rejected attempts and reverts. Authors can run --self --proposal FILE --patch FILE to check their own draft before posting to -hackers.",
     status: "live",
-    cliSnippet: "npx pgroast 5879 --level medium --flavour edge-case-hunter",
+    cliSnippet: "npx pgroast@latest 5879 --level medium --flavour edge-case-hunter",
   },
   {
     id: "cli-batch-shortlist",
     category: "cli",
-    categoryLabel: "CLI (npx pgroast)",
+    categoryLabel: "CLI (npx pgroast@latest)",
     title: "Batch CommitFest Roaster, Shortlist & Bugs Triage",
     summary: "Resumably roast a full CommitFest (`batch`), rank shortlisted and closing candidates with git-log subsystem expert routing (`shortlist`), extract stuck-thread blockers (`pushback`), or triage recent `pgsql-bugs` (`bugs`).",
     status: "live",
-    cliSnippet: "npx pgroast batch 62 --out ./out/cf62 --status open --limit 10",
+    cliSnippet: "npx pgroast@latest batch 62 --out ./out/cf62 --status open --limit 10",
   },
   {
     id: "cli-publish-contribute",
     category: "cli",
-    categoryLabel: "CLI (npx pgroast)",
+    categoryLabel: "CLI (npx pgroast@latest)",
     title: "CLI Publish & Weekly Quota Auto-Contribute",
-    summary: "Publish any local `roast.json` directly to the Public App (`npx pgroast publish`) or automate weekly quota remainder roasting (`npx pgroast contribute --init|--status|--dry-run|--once|--auto`).",
+    summary: "Publish any local `roast.json` directly to the Public App (`npx pgroast@latest publish`) or automate weekly quota remainder roasting (`npx pgroast@latest contribute --init|--status|--dry-run|--once|--auto`).",
     status: "live",
-    cliSnippet: "npx pgroast publish ./out/cf-5879/roast.json",
+    cliSnippet: "npx pgroast@latest publish ./out/cf-5879/roast.json",
   },
   {
     id: "cli-doctor-db",
     category: "cli",
-    categoryLabel: "CLI (npx pgroast)",
+    categoryLabel: "CLI (npx pgroast@latest)",
     title: "Environment Doctor, Precedent DB Loader & Static HTML Cards",
     summary: "Check installed AI CLIs and subscription logins (`doctor`), load the 2,547-row precedent index into local Postgres (`init-db`), and render standalone HTML cards (`page`).",
     status: "live",
-    cliSnippet: "npx pgroast doctor && npx pgroast init-db",
+    cliSnippet: "npx pgroast@latest doctor && npx pgroast@latest init-db",
   },
 
   // Privacy & Safety
@@ -310,28 +310,28 @@ export function renderDocsTab(params: {
   ];
 
   const cliCommands: Array<{ cmd: string; desc: string }> = [
-    { cmd: "npx pgroast init", desc: "Guided cross-platform setup (zero-DB, Homebrew, Postgres.app, Linux, Windows/WSL, Docker/Podman, or custom DSN)" },
-    { cmd: "npx pgroast init --yes", desc: "Zero-prompt auto-configuration — detects your AI CLI & Postgres setup and saves ~/.pgroast/config.json" },
-    { cmd: "npx pgroast init --agent", desc: "Print a ready-to-paste onboarding prompt with your machine probe for Claude Code / Codex / Cursor / agy" },
-    { cmd: "npx pgroast doctor", desc: "Check installed AI CLIs (claude, codex, agy, opencode, cursor) and your local login status" },
-    { cmd: "npx pgroast prepare 7388 --level light", desc: "Zero-CLI mode: write PROMPT.md so Cursor IDE / Windsurf chat can roast directly" },
-    { cmd: "npx pgroast 7388 --level light", desc: "Roast one patch locally (idea, thread & 2,547 precedents — no account or Postgres needed)" },
-    { cmd: "npx pgroast page ./pgroast-out/cf-7388/roast.json", desc: "Render a self-contained HTML report locally (zero LLM calls)" },
-    { cmd: "npx pgroast 7388 --level medium --flavour edge-case-hunter", desc: "Code-aware roast: idea scrutiny + C/H/SQL diffs + git apply + meson compile + targeted tests" },
-    { cmd: 'npx pgroast 7388 --level dark --focus "Check WAL crash safety, lock ordering, and standby replay"', desc: "Steered roast: guide all 7 angles, Critic, and Dark live Postgres SQL tests toward specific risk areas (repeatable --focus or --focus-file notes.md)" },
-    { cmd: "npx pgroast --self --proposal draft.txt --patch 0001.patch", desc: "Pre-check your own draft proposal privately before posting to pgsql-hackers" },
-    { cmd: "npx pgroast login --token <pgroast_pub_...>", desc: "Save your publish-only token once in ~/.pgroast/auth.json (mode 0600) so npx pgroast recognizes you" },
-    { cmd: "npx pgroast whoami", desc: "Show your saved publish token status and target hub" },
-    { cmd: "npx pgroast publish ./pgroast-out/cf-7388/roast.json", desc: "Run the confidentiality gate and publish a sanitized roast under your handle" },
-    { cmd: "npx pgroast pushback 7388", desc: "Read an entire long-stuck thread and extract blocking objections with quotes" },
-    { cmd: "npx pgroast batch 62 --out ./out/cf62 --status open --limit 10 --concurrency 3", desc: "Resumably roast open entries of CommitFest #62 in parallel; stops cleanly on quota limit" },
-    { cmd: "npx pgroast shortlist ./out/cf62 --pg-repo ~/postgres", desc: "Rank shortlisted and closing candidates with git-log subsystem expert routing" },
-    { cmd: "npx pgroast bugs --days 14 --limit 30", desc: "Triage recent pgsql-bugs threads (production hits vs synthetic hunts)" },
-    { cmd: "npx pgroast contribute --init", desc: "Create ~/.pgroast/contribute.json with weekly reset schedules for installed CLIs" },
-    { cmd: "npx pgroast contribute --status", desc: "Show live CommitFest coverage progress and your weekly reset countdowns" },
-    { cmd: "npx pgroast contribute --dry-run", desc: "Preview the next queued patch and auto-selected flavour (zero LLM calls)" },
-    { cmd: "npx pgroast contribute --once --backend claude --level medium --publish", desc: "Claim, roast, and publish 1 CommitFest patch right now" },
-    { cmd: "npx pgroast init-db", desc: "Optional: load the 2,547-row historical precedent index into your local Postgres DB" },
+    { cmd: "npx pgroast@latest init", desc: "Guided cross-platform setup (zero-DB, Homebrew, Postgres.app, Linux, Windows/WSL, Docker/Podman, or custom DSN)" },
+    { cmd: "npx pgroast@latest init --yes", desc: "Zero-prompt auto-configuration — detects your AI CLI & Postgres setup and saves ~/.pgroast/config.json" },
+    { cmd: "npx pgroast@latest init --agent", desc: "Print a ready-to-paste onboarding prompt with your machine probe for Claude Code / Codex / Cursor / agy" },
+    { cmd: "npx pgroast@latest doctor", desc: "Check installed AI CLIs (claude, codex, agy, opencode, cursor) and your local login status" },
+    { cmd: "npx pgroast@latest prepare 7388 --level light", desc: "Zero-CLI mode: write PROMPT.md so Cursor IDE / Windsurf chat can roast directly" },
+    { cmd: "npx pgroast@latest 7388 --level light", desc: "Roast one patch locally (idea, thread & 2,547 precedents — no account or Postgres needed)" },
+    { cmd: "npx pgroast@latest page ./pgroast-out/cf-7388/roast.json", desc: "Render a self-contained HTML report locally (zero LLM calls)" },
+    { cmd: "npx pgroast@latest 7388 --level medium --flavour edge-case-hunter", desc: "Code-aware roast: idea scrutiny + C/H/SQL diffs + git apply + meson compile + targeted tests" },
+    { cmd: 'npx pgroast@latest 7388 --level dark --focus "Check WAL crash safety, lock ordering, and standby replay"', desc: "Steered roast: guide all 7 angles, Critic, and Dark live Postgres SQL tests toward specific risk areas (repeatable --focus or --focus-file notes.md)" },
+    { cmd: "npx pgroast@latest --self --proposal draft.txt --patch 0001.patch", desc: "Pre-check your own draft proposal privately before posting to pgsql-hackers" },
+    { cmd: "npx pgroast@latest login --token <pgroast_pub_...>", desc: "Save your publish-only token once in ~/.pgroast/auth.json (mode 0600) so npx pgroast@latest recognizes you" },
+    { cmd: "npx pgroast@latest whoami", desc: "Show your saved publish token status and target hub" },
+    { cmd: "npx pgroast@latest publish ./pgroast-out/cf-7388/roast.json", desc: "Run the confidentiality gate and publish a sanitized roast under your handle" },
+    { cmd: "npx pgroast@latest pushback 7388", desc: "Read an entire long-stuck thread and extract blocking objections with quotes" },
+    { cmd: "npx pgroast@latest batch 62 --out ./out/cf62 --status open --limit 10 --concurrency 3", desc: "Resumably roast open entries of CommitFest #62 in parallel; stops cleanly on quota limit" },
+    { cmd: "npx pgroast@latest shortlist ./out/cf62 --pg-repo ~/postgres", desc: "Rank shortlisted and closing candidates with git-log subsystem expert routing" },
+    { cmd: "npx pgroast@latest bugs --days 14 --limit 30", desc: "Triage recent pgsql-bugs threads (production hits vs synthetic hunts)" },
+    { cmd: "npx pgroast@latest contribute --init", desc: "Create ~/.pgroast/contribute.json with weekly reset schedules for installed CLIs" },
+    { cmd: "npx pgroast@latest contribute --status", desc: "Show live CommitFest coverage progress and your weekly reset countdowns" },
+    { cmd: "npx pgroast@latest contribute --dry-run", desc: "Preview the next queued patch and auto-selected flavour (zero LLM calls)" },
+    { cmd: "npx pgroast@latest contribute --once --backend claude --level medium --publish", desc: "Claim, roast, and publish 1 CommitFest patch right now" },
+    { cmd: "npx pgroast@latest init-db", desc: "Optional: load the 2,547-row historical precedent index into your local Postgres DB" },
   ];
 
   return `
@@ -340,7 +340,7 @@ export function renderDocsTab(params: {
         <div class="viz-kicker">Documentation &amp; Quickstart</div>
         <h1 class="page-title">Start in 5 Minutes &amp; Full Reference</h1>
         <div class="page-sub">
-          Run your first patch roast with <code class="mono">npx pgroast</code> — no global install, no account, and no Backoffice required.
+          Run your first patch roast with <code class="mono">npx pgroast@latest</code> — no global install, no account, and no Backoffice required.
         </div>
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap;">
@@ -359,7 +359,7 @@ export function renderDocsTab(params: {
           <div class="viz-kicker">Step-by-Step Tutorial</div>
           <h2>Roast One Postgres Patch in 5 Minutes</h2>
           <div class="dim" style="font-size:12.5px;margin-top:3px;">
-            <strong>No Bun, no Backoffice, no account, and nothing leaves your machine.</strong> You only need <strong>Node.js &ge; 18 (<code class="mono">npx</code>)</strong> and either one logged-in AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, <code class="mono">agy</code>, <code class="mono">opencode</code>, or <code class="mono">cursor</code>) or <code class="mono">npx pgroast prepare</code> inside Cursor IDE.
+            <strong>No Bun, no Backoffice, no account, and nothing leaves your machine.</strong> You only need <strong>Node.js &ge; 18 (<code class="mono">npx</code>)</strong> and either one logged-in AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, <code class="mono">agy</code>, <code class="mono">opencode</code>, or <code class="mono">cursor</code>) or <code class="mono">npx pgroast@latest prepare</code> inside Cursor IDE.
           </div>
         </div>
         <span class="pill p-ok">Uses your Claude / Codex login · Zero API keys</span>
@@ -369,13 +369,13 @@ export function renderDocsTab(params: {
         <div style="font-weight:600;font-size:13px;margin-bottom:6px;">One-line onboarding (macOS, Linux, WSL, Windows · any Postgres setup or zero-DB)</div>
         <div class="cli-bar" style="margin-bottom:6px;">
           <span class="cli-bar-label">Terminal</span>
-          <code class="mono cli-bar-cmd">npx pgroast init</code>
-          <button type="button" class="btn btn-primary btn-sm" data-copy-snippet="npx pgroast init">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast@latest init</code>
+          <button type="button" class="btn btn-primary btn-sm" data-copy-snippet="npx pgroast@latest init">Copy</button>
         </div>
         <div class="cli-bar">
           <span class="cli-bar-label">AI agent</span>
-          <code class="mono cli-bar-cmd">Run npx pgroast init --json, configure PgRoast for my local Postgres setup (or zero-DB mode), and roast CommitFest patch 7388.</code>
-          <button type="button" class="btn btn-secondary btn-sm" data-copy-snippet="Run npx pgroast init --json, configure PgRoast for my local Postgres setup (or zero-DB mode), and roast CommitFest patch 7388.">Copy</button>
+          <code class="mono cli-bar-cmd">Run npx pgroast@latest init --json, configure PgRoast for my local Postgres setup (or zero-DB mode), and roast CommitFest patch 7388.</code>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-snippet="Run npx pgroast@latest init --json, configure PgRoast for my local Postgres setup (or zero-DB mode), and roast CommitFest patch 7388.">Copy</button>
         </div>
         <div class="dim" style="font-size:11.5px;margin-top:6px;">
           Auto-detects Homebrew, Postgres.app, Linux sockets, Docker/Podman containers, Windows TCP, or zero-DB bundled mode (2,547 precedents built in) and saves <code class="mono">~/.pgroast/config.json</code>. Add <code class="mono">--yes</code> for zero prompts.
@@ -392,8 +392,8 @@ export function renderDocsTab(params: {
             Detects Node.js, your AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, <code class="mono">agy</code>, <code class="mono">opencode</code>, or <code class="mono">cursor</code>), and local/container Postgres — or picks zero-DB mode with no Postgres needed.
           </p>
           <div class="qs-cmd">
-            <code class="mono">npx pgroast init</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast init">Copy</button>
+            <code class="mono">npx pgroast@latest init</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast@latest init">Copy</button>
           </div>
         </div>
 
@@ -406,8 +406,8 @@ export function renderDocsTab(params: {
             Every roast checks the <strong>idea and design</strong> against 2,547 past Postgres precedents first. Light needs no Postgres checkout and writes to <code class="mono">./pgroast-out/cf-7388/</code>.
           </p>
           <div class="qs-cmd">
-            <code class="mono">npx pgroast 7388 --level light</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast 7388 --level light">Copy</button>
+            <code class="mono">npx pgroast@latest 7388 --level light</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast@latest 7388 --level light">Copy</button>
           </div>
         </div>
 
@@ -420,8 +420,8 @@ export function renderDocsTab(params: {
             Open <code class="mono">./pgroast-out/cf-7388/roast.md</code> or build an HTML report. With a local <code class="mono">postgres</code> repo, run <code class="mono">--level medium</code> (compile + tests) or <code class="mono">--level dark</code> (+ live Postgres SQL).
           </p>
           <div class="qs-cmd">
-            <code class="mono">npx pgroast page ./pgroast-out/cf-7388/roast.json</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast page ./pgroast-out/cf-7388/roast.json">Copy</button>
+            <code class="mono">npx pgroast@latest page ./pgroast-out/cf-7388/roast.json</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast@latest page ./pgroast-out/cf-7388/roast.json">Copy</button>
           </div>
         </div>
 
@@ -434,11 +434,11 @@ export function renderDocsTab(params: {
             Add <code class="mono">--publish</code> to any roast. On your first run, <code class="mono">pgroast</code> signs you in automatically and saves your publish-only token in <code class="mono">~/.pgroast/auth.json</code> (mode <code class="mono">0600</code>) — zero manual token copying:
           </p>
           <div class="qs-cmd">
-            <code class="mono">npx pgroast 7388 --level light --publish</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast 7388 --level light --publish">Copy</button>
+            <code class="mono">npx pgroast@latest 7388 --level light --publish</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast@latest 7388 --level light --publish">Copy</button>
           </div>
           <div class="dim" style="font-size:11.5px;">
-            Check your saved handle with <code class="mono">npx pgroast whoami</code>, or change it with <code class="mono">npx pgroast login --handle &lt;name&gt;</code>.
+            Check your saved handle with <code class="mono">npx pgroast@latest whoami</code>, or change it with <code class="mono">npx pgroast@latest login --handle &lt;name&gt;</code>.
           </div>
         </div>
       </div>
@@ -471,7 +471,7 @@ export function renderDocsTab(params: {
       <div class="card-head">
         <div>
           <div class="viz-kicker">Interactive CLI Builder</div>
-          <h2>CLI Playground (<code class="mono">npx pgroast</code>)</h2>
+          <h2>CLI Playground (<code class="mono">npx pgroast@latest</code>)</h2>
           <div class="dim" style="font-size:12px;">Pick a task, AI CLI, roast level (every level starts with idea &amp; design scrutiny), and flavour — copy the exact runnable command.</div>
         </div>
         <span class="pill p-ok">Uses your Claude / Codex / agy login</span>
@@ -537,11 +537,11 @@ export function renderDocsTab(params: {
       </div>
       <div class="cli-bar">
         <span class="cli-bar-label">CMD</span>
-        <code class="mono cli-bar-cmd" id="pg-cli-output">npx pgroast 7388 --backend claude --level light --flavour default</code>
+        <code class="mono cli-bar-cmd" id="pg-cli-output">npx pgroast@latest 7388 --backend claude --level light --flavour default</code>
         <button type="button" class="btn btn-primary btn-sm" id="pg-cli-copy-btn">Copy</button>
       </div>
       <div class="dim" style="font-size:11.5px;margin-top:6px;">
-        Tip: <code class="mono">npx pgroast</code> and <code class="mono">bunx pgroast</code> work identically without installing globally. Run <code class="mono">npx pgroast login --token …</code> once to save your publishing identity in <code class="mono">~/.pgroast/auth.json</code>.
+        Tip: <code class="mono">npx pgroast@latest</code> and <code class="mono">bunx pgroast</code> work identically without installing globally. Run <code class="mono">npx pgroast@latest login --token …</code> once to save your publishing identity in <code class="mono">~/.pgroast/auth.json</code>.
       </div>
     </section>
 
@@ -553,7 +553,7 @@ export function renderDocsTab(params: {
       </div>
       <div class="intro-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
         <div class="intro-step">
-          <div class="intro-step-head"><span class="intro-num">1</span><strong>CLI (<code class="mono">npx pgroast</code>)</strong></div>
+          <div class="intro-step-head"><span class="intro-num">1</span><strong>CLI (<code class="mono">npx pgroast@latest</code>)</strong></div>
           <p>Fastest way to start. Runs locally on your AI CLI login against 2,547 Postgres precedents. Writes local files only unless you run <code class="mono">publish</code> or opt-in <code class="mono">contribute</code>.</p>
         </div>
         <div class="intro-step">
@@ -571,8 +571,8 @@ export function renderDocsTab(params: {
     <section class="card" id="cli-reference">
       <div class="card-head">
         <div>
-          <h2>CLI Command Reference (<code class="mono">npx pgroast</code>)</h2>
-          <div class="dim" style="font-size:12px;">Every command works via <code class="mono">npx pgroast …</code> or <code class="mono">bunx pgroast …</code> without global installation</div>
+          <h2>CLI Command Reference (<code class="mono">npx pgroast@latest</code>)</h2>
+          <div class="dim" style="font-size:12px;">Every command works via <code class="mono">npx pgroast@latest …</code> or <code class="mono">bunx pgroast …</code> without global installation</div>
         </div>
       </div>
       <div class="docs-cli-list">

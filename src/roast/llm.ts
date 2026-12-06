@@ -256,13 +256,13 @@ export function pickBackend(flag: string | undefined, env: Env = process.env, wh
     throw new Error(
       "running inside Cursor IDE, but no headless AI CLI (`agent` / `cursor-agent`) is on PATH.\n" +
         "Either roast right inside Cursor IDE with zero CLI install:\n" +
-        "  npx pgroast prepare <CF_ID> --level light\n" +
+        "  npx pgroast@latest prepare <CF_ID> --level light\n" +
         "Or install Cursor CLI once:\n" +
         "  curl https://cursor.com/install -fsS | bash && agent login",
     );
   }
   throw new Error(
-    "none of the claude, codex, agy, opencode, or cursor (`agent` / `cursor-agent`) CLIs is on PATH: install one and sign in (run `pgroast doctor`), or use `npx pgroast prepare <CF_ID>` with your IDE chat",
+    "none of the claude, codex, agy, opencode, or cursor (`agent` / `cursor-agent`) CLIs is on PATH: install one and sign in (run `pgroast doctor`), or use `npx pgroast@latest prepare <CF_ID>` with your IDE chat",
   );
 }
 

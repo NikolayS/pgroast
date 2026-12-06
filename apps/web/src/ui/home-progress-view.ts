@@ -63,7 +63,7 @@ export function renderHomeMissionHero(params: {
   }
 
   const agentCmd = `Read ${origin}/join.txt and follow it.`;
-  const cliCmd = `npx pgroast init`;
+  const cliCmd = `npx pgroast@latest init`;
   const activeCmd = joinMode === "cli" ? cliCmd : agentCmd;
   const activeCopyLabel = joinMode === "cli" ? "Copy command" : "Copy for your agent";
   const activeHint =

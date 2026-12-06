@@ -2446,7 +2446,7 @@ function renderPatchPage(): string {
             <div class="collab-cta">
               <div style="font-weight:600;font-size:13.5px;">Roast CF ${cfId} with your own AI</div>
               <div class="muted" style="font-size:12.5px;line-height:1.5;">
-                No account or Backoffice needed to try locally: run <code class="mono">npx pgroast ${cfId} --level light</code> (uses your local Claude, Codex, or agy login). Save a publish token once via <code class="mono">npx pgroast login</code> to share findings here.
+                No account or Backoffice needed to try locally: run <code class="mono">npx pgroast@latest ${cfId} --level light</code> (uses your local Claude, Codex, or agy login). Save a publish token once via <code class="mono">npx pgroast@latest login</code> to share findings here.
               </div>
               <div class="row" style="gap:8px;margin-top:2px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-primary btn-sm" id="patch-goto-quickstart-btn">5-Min CLI Tutorial →</button>
@@ -2524,18 +2524,18 @@ function renderPatchPage(): string {
           </div>
           <div class="cli-bar" style="margin-bottom:6px;">
             <span class="cli-bar-label">Light</span>
-            <code class="mono cli-bar-cmd">npx pgroast ${cfId} --level light --publish</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast ${cfId} --level light --publish">Copy</button>
+            <code class="mono cli-bar-cmd">npx pgroast@latest ${cfId} --level light --publish</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast@latest ${cfId} --level light --publish">Copy</button>
           </div>
           <div class="cli-bar" style="margin-bottom:6px;">
             <span class="cli-bar-label">Medium</span>
-            <code class="mono cli-bar-cmd">npx pgroast ${cfId} --level medium --publish</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast ${cfId} --level medium --publish">Copy</button>
+            <code class="mono cli-bar-cmd">npx pgroast@latest ${cfId} --level medium --publish</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast@latest ${cfId} --level medium --publish">Copy</button>
           </div>
           <div class="cli-bar">
             <span class="cli-bar-label">Dark</span>
-            <code class="mono cli-bar-cmd">npx pgroast ${cfId} --level dark --publish</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast ${cfId} --level dark --publish">Copy</button>
+            <code class="mono cli-bar-cmd">npx pgroast@latest ${cfId} --level dark --publish</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast@latest ${cfId} --level dark --publish">Copy</button>
           </div>
           <div class="dim" style="font-size:11px;margin-top:6px;">
             First <code class="mono">--publish</code> signs you in automatically (saved in <code class="mono">~/.pgroast/auth.json</code>). Omit <code class="mono">--publish</code> to keep results local-only. Add <code class="mono">--focus "…"</code> (or <code class="mono">--focus-file notes.md</code>) to steer deeper scrutiny.
@@ -3084,8 +3084,8 @@ function renderEntriesTab(): string {
 
     <div class="cli-bar" style="margin-bottom:10px;">
       <span class="cli-bar-label">Bulk CLI</span>
-      <code class="mono cli-bar-cmd">npx pgroast batch 62 --out ./out/cf62 --status ${esc(state.entryStatus === "all" ? "open" : state.entryStatus.includes(" ") ? `"${state.entryStatus}"` : state.entryStatus)} --backend codex --roast-level medium --flavour default --concurrency 3</code>
-      <button type="button" class="btn btn-ghost btn-sm" data-copy-cli='npx pgroast batch 62 --out ./out/cf62 --status ${esc(state.entryStatus === "all" ? "open" : state.entryStatus.includes(" ") ? `"${state.entryStatus}"` : state.entryStatus)} --backend codex --roast-level medium --flavour default --concurrency 3'>Copy</button>
+      <code class="mono cli-bar-cmd">npx pgroast@latest batch 62 --out ./out/cf62 --status ${esc(state.entryStatus === "all" ? "open" : state.entryStatus.includes(" ") ? `"${state.entryStatus}"` : state.entryStatus)} --backend codex --roast-level medium --flavour default --concurrency 3</code>
+      <button type="button" class="btn btn-ghost btn-sm" data-copy-cli='npx pgroast@latest batch 62 --out ./out/cf62 --status ${esc(state.entryStatus === "all" ? "open" : state.entryStatus.includes(" ") ? `"${state.entryStatus}"` : state.entryStatus)} --backend codex --roast-level medium --flavour default --concurrency 3'>Copy</button>
     </div>
 
     <div class="issue-list" id="entries-list-mount">
@@ -3499,7 +3499,7 @@ function renderConnectTab(): string {
           bc
             ? `<div class="sheet-callout" style="margin-bottom:10px;font-size:12px;">
                 <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                  <span>Authorized in this browser as <strong>@${esc(bc.handle)}</strong>${bcProv ? ` via ${esc(bcProv)}` : ""}. Local CLI stores its own token in <code class="mono">~/.pgroast/auth.json</code> (<code class="mono">npx pgroast whoami</code>).</span>
+                  <span>Authorized in this browser as <strong>@${esc(bc.handle)}</strong>${bcProv ? ` via ${esc(bcProv)}` : ""}. Local CLI stores its own token in <code class="mono">~/.pgroast/auth.json</code> (<code class="mono">npx pgroast@latest whoami</code>).</span>
                   <button type="button" class="btn btn-ghost btn-sm" id="connect-forget-browser-btn">Forget in browser</button>
                 </div>
               </div>`
@@ -3512,22 +3512,22 @@ function renderConnectTab(): string {
           <strong>1. Publish an existing local roast</strong> (0 AI tokens burned — opens browser automatically on first run, no token copy-paste):
         </div>
         <div class="cli-bar" style="margin-bottom:10px;">
-          <code class="mono cli-bar-cmd">npx pgroast publish out/cf-7388${esc(hubFlag)}</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast publish out/cf-7388${esc(hubFlag)}">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast@latest publish out/cf-7388${esc(hubFlag)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast@latest publish out/cf-7388${esc(hubFlag)}">Copy</button>
         </div>
         <div class="muted" style="font-size:12.5px;margin-bottom:6px;">
           <strong>2. Or authorize CLI once</strong> (saves <code class="mono">~/.pgroast/auth.json</code> automatically):
         </div>
         <div class="cli-bar" style="margin-bottom:10px;">
-          <code class="mono cli-bar-cmd">npx pgroast login${esc(hubFlag)}</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast login${esc(hubFlag)}">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast@latest login${esc(hubFlag)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast@latest login${esc(hubFlag)}">Copy</button>
         </div>
         <div class="muted" style="font-size:12.5px;margin-bottom:6px;">
           <strong>3. Or roast &amp; publish a new patch in one step:</strong>
         </div>
         <div class="cli-bar" style="margin-bottom:12px;">
-          <code class="mono cli-bar-cmd">npx pgroast 7388 --level light --publish${esc(hubFlag)}</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast 7388 --level light --publish${esc(hubFlag)}">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast@latest 7388 --level light --publish${esc(hubFlag)}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast@latest 7388 --level light --publish${esc(hubFlag)}">Copy</button>
         </div>
         <div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;margin-bottom:8px;">
           <strong>Need a manual publish token (Personal Backoffice Settings or remote SSH)?</strong> Choose either provider below:
@@ -3542,10 +3542,10 @@ function renderConnectTab(): string {
           <strong>From CLI (works locally &amp; over SSH):</strong> save your publish token once, then publish any roast:
         </div>
         <div class="cli-bar" style="margin-bottom:10px;">
-          <code class="mono cli-bar-cmd">npx pgroast login${esc(hubFlag)} --token pgroast_pub_YOUR_TOKEN</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast login${esc(hubFlag)} --token pgroast_pub_YOUR_TOKEN">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast@latest login${esc(hubFlag)} --token pgroast_pub_YOUR_TOKEN</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast@latest login${esc(hubFlag)} --token pgroast_pub_YOUR_TOKEN">Copy</button>
         </div>
-        <div class="muted" style="font-size:12px;margin-bottom:10px;">Ask the hub admin for a publish-only token (issued via <code class="mono">bun run web:mint-token</code>) or invite code (<code class="mono">npx pgroast login${esc(hubFlag)} --invite CODE</code>).</div>
+        <div class="muted" style="font-size:12px;margin-bottom:10px;">Ask the hub admin for a publish-only token (issued via <code class="mono">bun run web:mint-token</code>) or invite code (<code class="mono">npx pgroast@latest login${esc(hubFlag)} --invite CODE</code>).</div>
         `
         }
         ${
@@ -3595,7 +3595,7 @@ function renderConnectTab(): string {
                   <button type="button" class="btn btn-secondary btn-sm" id="dev-copy-token-btn">Copy token</button>
                 </div>
                 <code class="mono" style="word-break:break-all;font-size:12px;">${esc(state.mintedToken)}</code>
-                <div class="dim" style="font-size:11px;margin-top:6px;">Paste in Backoffice → Settings, or save for CLI with <code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --token ${esc(state.mintedToken.slice(0, 18))}…</code></div>
+                <div class="dim" style="font-size:11px;margin-top:6px;">Paste in Backoffice → Settings, or save for CLI with <code class="mono">npx pgroast@latest login --hub ${esc(window.location.origin)} --token ${esc(state.mintedToken.slice(0, 18))}…</code></div>
               </div>
             `
                 : ""
@@ -3603,7 +3603,7 @@ function renderConnectTab(): string {
           </div>
         `
               : !oauth?.githubConfigured && !oauth?.googleConfigured
-                ? `<div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;">Self-service token creation is currently invite-only on this hub. Ask the hub admin for a <code class="mono">pgroast_pub_…</code> token, then save it once with <code class="mono">npx pgroast login --hub ${esc(window.location.origin)} --token &lt;TOKEN&gt;</code>.</div>`
+                ? `<div class="muted" style="font-size:12px;border-top:1px solid var(--border);padding-top:10px;">Self-service token creation is currently invite-only on this hub. Ask the hub admin for a <code class="mono">pgroast_pub_…</code> token, then save it once with <code class="mono">npx pgroast@latest login --hub ${esc(window.location.origin)} --token &lt;TOKEN&gt;</code>.</div>`
                 : ""
         }
       </div>
@@ -4176,22 +4176,22 @@ function render(): void {
       let built = "";
       if (cmd === "roast") {
         const fl = flavour === "auto-by-subsystem" ? "default" : flavour;
-        built = `${envPrefix}npx pgroast ${target} --backend ${backend} --level ${level} --flavour ${fl}${focusFlag}`;
+        built = `${envPrefix}npx pgroast@latest ${target} --backend ${backend} --level ${level} --flavour ${fl}${focusFlag}`;
       } else if (cmd === "contribute") {
         const qb = backend === "dual" ? "claude" : backend;
-        built = `npx pgroast contribute --once --backend ${qb}${baseModel ? ` --model ${baseModel}` : ""}${effort ? ` --effort ${effort}` : ""} --flavour ${flavour} --level ${level} --publish`;
+        built = `npx pgroast@latest contribute --once --backend ${qb}${baseModel ? ` --model ${baseModel}` : ""}${effort ? ` --effort ${effort}` : ""} --flavour ${flavour} --level ${level} --publish`;
       } else if (cmd === "batch") {
         const fl = flavour === "auto-by-subsystem" ? "default" : flavour;
         const cfNum = /^\d{1,3}$/.test(target) ? target : "62";
-        built = `${envPrefix}npx pgroast batch ${cfNum} --out ./out/cf${cfNum} --status open --concurrency 3 --backend ${backend} --roast-level ${level} --flavour ${fl}${focusFlag}`;
+        built = `${envPrefix}npx pgroast@latest batch ${cfNum} --out ./out/cf${cfNum} --status open --concurrency 3 --backend ${backend} --roast-level ${level} --flavour ${fl}${focusFlag}`;
       } else if (cmd === "pushback") {
-        built = `${envPrefix}npx pgroast pushback ${target} --backend ${backend}`;
+        built = `${envPrefix}npx pgroast@latest pushback ${target} --backend ${backend}`;
       } else if (cmd === "shortlist") {
-        built = `npx pgroast shortlist ./out/cf62 --top 20 --reject 50 --pg-repo ~/postgres`;
+        built = `npx pgroast@latest shortlist ./out/cf62 --top 20 --reject 50 --pg-repo ~/postgres`;
       } else if (cmd === "bugs") {
-        built = `${envPrefix}npx pgroast bugs --days 14 --limit 30 --backend ${backend}`;
+        built = `${envPrefix}npx pgroast@latest bugs --days 14 --limit 30 --backend ${backend}`;
       } else {
-        built = `PGROAST_PUBLISH_TOKEN=pgroast_pub_YOUR_TOKEN npx pgroast publish ./pgroast-out/cf-${target}/roast.json`;
+        built = `PGROAST_PUBLISH_TOKEN=pgroast_pub_YOUR_TOKEN npx pgroast@latest publish ./pgroast-out/cf-${target}/roast.json`;
       }
       const outEl = document.getElementById("pg-cli-output");
       if (outEl) outEl.textContent = built;
@@ -4606,7 +4606,7 @@ function render(): void {
     btn.addEventListener("click", (ev) => {
       const patchId = btn.dataset.cfCopyRoast || "";
       if (!patchId) return;
-      const cmd = `npx pgroast ${patchId} --level medium --publish`;
+      const cmd = `npx pgroast@latest ${patchId} --level medium --publish`;
       copyTextWithFeedback(ev.currentTarget as HTMLElement, cmd, `Roast CF ${patchId}`);
     });
   });

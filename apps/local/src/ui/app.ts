@@ -49,13 +49,23 @@ interface PatchDiffUi {
   truncated: boolean;
 }
 
+interface HubStatusInfo {
+  url: string;
+  hasToken: boolean;
+  hasCfAccess?: boolean;
+  source?: "both" | "backoffice" | "cli" | "none";
+  handle?: string;
+  name?: string;
+  provider?: string;
+}
+
 interface AppState {
   view: ViewId;
   stats: Record<string, number>;
   settings: AppSettings | null;
   identity: ContributorIdentity | null;
   cfAuth: CfAuthStatus | null;
-  hubStatus: { url: string; hasToken: boolean; hasCfAccess?: boolean } | null;
+  hubStatus: HubStatusInfo | null;
 
   shortlistTab: "top20" | "top50";
   shortlistKindFilter: "all" | "bugfix" | "feature" | "prod" | "my_topics";
@@ -893,12 +903,36 @@ function openJobStream(job: JobRecord): void {
 
 function updateSidebarIdentity(): void {
   const id = state.identity;
+  const hub = state.hubStatus;
   const avEl = document.getElementById("sidebar-id-avatar");
   const nameEl = document.getElementById("sidebar-id-name");
   const subEl = document.getElementById("sidebar-id-sub");
   if (!avEl || !nameEl || !subEl) return;
 
-  if (id && id.signedIn) {
+  if (hub && hub.hasToken) {
+    const dispName = hub.name || (hub.handle ? `@${hub.handle}` : "") || id?.name || "Connected";
+    const provLabel =
+      hub.provider === "github"
+        ? "GitHub"
+        : hub.provider === "google"
+          ? "Google"
+          : hub.provider === "cli"
+            ? "CLI"
+            : "Token";
+    let hubHost = "pgroast.dev";
+    try {
+      if (hub.url) hubHost = new URL(hub.url).host;
+    } catch {
+      // ignore
+    }
+    if (id?.avatarUrl) {
+      avEl.innerHTML = `<img src="${esc(id.avatarUrl)}" alt="${esc(dispName)}" />`;
+    } else {
+      avEl.textContent = (hub.handle || dispName || "OK").replace(/^@/, "").slice(0, 2).toUpperCase();
+    }
+    nameEl.textContent = hub.handle ? `@${hub.handle}` : dispName;
+    subEl.textContent = `Connected · ${provLabel} · ${hubHost}`;
+  } else if (id && id.signedIn) {
     if (id.avatarUrl) {
       avEl.innerHTML = `<img src="${esc(id.avatarUrl)}" alt="${esc(id.name)}" />`;
     } else {
@@ -907,12 +941,12 @@ function updateSidebarIdentity(): void {
     nameEl.textContent = id.name || id.handle;
     const provLabel = id.provider === "github" ? "GitHub" : id.provider === "google" ? "Google" : "Local";
     const handleDisp = id.provider === "github" && id.handle ? `@${id.handle}` : id.handle;
-    subEl.textContent = `${handleDisp} · ${provLabel}`;
+    subEl.textContent = `${handleDisp} · ${provLabel} (not linked to hub)`;
   } else {
     const localName = state.settings?.authorName || state.settings?.cfUsername || "";
     avEl.textContent = localName ? localName.slice(0, 2).toUpperCase() : "?";
-    nameEl.textContent = localName || "Not signed in";
-    subEl.textContent = "Connect GitHub / Google";
+    nameEl.textContent = localName || "Not connected";
+    subEl.textContent = "Connect to pgroast.dev";
   }
 }
 
@@ -926,7 +960,7 @@ async function loadHealth(): Promise<void> {
     cfAuth: CfAuthStatus;
     settings: AppSettings;
     identity?: ContributorIdentity;
-    hubStatus?: { url: string; hasToken: boolean; hasCfAccess?: boolean };
+    hubStatus?: HubStatusInfo;
     aiSummary?: AppState["aiSummary"];
     skillsSummary?: AppState["skillsSummary"];
   }>("/api/health");
@@ -1430,7 +1464,7 @@ async function loadSettingsAndDoctor(): Promise<void> {
         settings: AppSettings;
         identity?: ContributorIdentity;
         cfAuth: CfAuthStatus;
-        hubStatus?: { url: string; hasToken: boolean; hasCfAccess?: boolean };
+        hubStatus?: HubStatusInfo;
         aiSummary?: AppState["aiSummary"];
         skillsSummary?: AppState["skillsSummary"];
       }>("/api/settings"),
@@ -1445,9 +1479,9 @@ async function loadSettingsAndDoctor(): Promise<void> {
     state.settings = settingsRes.settings;
     if (settingsRes.identity) {
       state.identity = settingsRes.identity;
-      updateSidebarIdentity();
     }
     if (settingsRes.hubStatus) state.hubStatus = settingsRes.hubStatus;
+    updateSidebarIdentity();
     state.cfAuth = settingsRes.cfAuth;
     state.doctorChecks = doctorRes.checks;
     state.auditLogs = auditRes.logs;
@@ -2682,16 +2716,16 @@ function renderWorkbenchView(): string {
         </div>
 
         <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
-          <div class="dim" style="font-size:11px;font-weight:600;margin-bottom:4px;">Run the same from CLI (<code>npx pgroast</code>):</div>
+          <div class="dim" style="font-size:11px;font-weight:600;margin-bottom:4px;">Run the same from CLI (<code>npx pgroast@latest</code>):</div>
           <div id="roast-cli-snippet-wrap" data-base-cmd="${esc(
-            `npx pgroast ${state.detail.entry.cf_id}${defBackend && defBackend !== "auto" ? ` --backend ${defBackend}` : ""} --level ${state.roastLevel} --flavour ${currentFlavourId} --publish`,
+            `npx pgroast@latest ${state.detail.entry.cf_id}${defBackend && defBackend !== "auto" ? ` --backend ${defBackend}` : ""} --level ${state.roastLevel} --flavour ${currentFlavourId} --publish`,
           )}">
             ${renderCmdSnippet(
-              `npx pgroast ${state.detail.entry.cf_id}${defBackend && defBackend !== "auto" ? ` --backend ${defBackend}` : ""} --level ${state.roastLevel} --flavour ${currentFlavourId} --publish`,
+              `npx pgroast@latest ${state.detail.entry.cf_id}${defBackend && defBackend !== "auto" ? ` --backend ${defBackend}` : ""} --level ${state.roastLevel} --flavour ${currentFlavourId} --publish`,
             )}
           </div>
           <div style="margin-top:6px;">
-            ${renderCmdSnippet(`npx pgroast pushback ${state.detail.entry.cf_id}`)}
+            ${renderCmdSnippet(`npx pgroast@latest pushback ${state.detail.entry.cf_id}`)}
           </div>
         </div>
       </div>
@@ -3359,7 +3393,7 @@ function renderBugsView(): string {
       <button class="btn btn-secondary" id="bugs-add-manual-btn">+ Classify Pasted Report</button>
     </div>
     <div style="margin-bottom:10px;">
-      ${renderCmdSnippet("npx pgroast bugs --days 14 --limit 30")}
+      ${renderCmdSnippet("npx pgroast@latest bugs --days 14 --limit 30")}
     </div>
 
     <div class="table-wrap">
@@ -3504,11 +3538,11 @@ function buildBulkRoastCliSnippet(): string {
       b.backend === "codex" && b.model.trim()
         ? `PGROAST_CODEX_MODEL=${b.model.trim()}${b.effort.trim() ? `:${b.effort.trim()}` : ""} `
         : "";
-    return `${envPrefix}npx pgroast batch ${b.cfNumber} --out ./out/cf${b.cfNumber} --status ${statusArg} --limit ${b.count} --concurrency ${b.workers} --backend ${b.backend} --roast-level ${b.level} --flavour ${fl}`;
+    return `${envPrefix}npx pgroast@latest batch ${b.cfNumber} --out ./out/cf${b.cfNumber} --status ${statusArg} --limit ${b.count} --concurrency ${b.workers} --backend ${b.backend} --roast-level ${b.level} --flavour ${fl}`;
   }
   const qb = b.backend === "dual" ? "claude" : b.backend;
   const pubFlag = b.publish ? " --publish" : "";
-  const singleCmd = `npx pgroast contribute --once --backend ${qb}${modelFlag}${effortFlag} --strategy ${b.strategy} --flavour ${b.flavour} --level ${b.level}${pubFlag}`;
+  const singleCmd = `npx pgroast@latest contribute --once --backend ${qb}${modelFlag}${effortFlag} --strategy ${b.strategy} --flavour ${b.flavour} --level ${b.level}${pubFlag}`;
   if (b.workers > 1) {
     return `for w in $(seq 1 ${b.workers}); do (for i in $(seq 1 ${Math.ceil(b.count / b.workers)}); do ${singleCmd} || break; done) & done; wait`;
   }
@@ -3644,7 +3678,7 @@ function renderJobsView(): string {
       </div>
 
       <div style="border-top:1px solid var(--border);padding-top:8px;">
-        <div class="dim" style="font-size:11px;font-weight:600;margin-bottom:4px;">CLI equivalent (<code>npx pgroast</code>):</div>
+        <div class="dim" style="font-size:11px;font-weight:600;margin-bottom:4px;">CLI equivalent (<code>npx pgroast@latest</code>):</div>
         ${renderCmdSnippet(bulkCli)}
       </div>
     </div>
@@ -3929,44 +3963,99 @@ function renderSettingsView(): string {
           </div>
         </div>
 
-        <div class="card">
+        ${(() => {
+          const hub = state.hubStatus;
+          const hubUrl = hub?.url || state.settings?.publicHubUrl || "https://pgroast.dev";
+          const provDisp =
+            hub?.provider === "github"
+              ? "GitHub OAuth"
+              : hub?.provider === "google"
+                ? "Google OAuth"
+                : hub?.provider === "cli"
+                  ? "CLI registration"
+                  : hub?.hasToken
+                    ? "Publish token"
+                    : "";
+          const sharedNote =
+            hub?.source === "cli"
+              ? "Detected from npx pgroast@latest CLI (~/.pgroast/auth.json)"
+              : hub?.source === "both"
+                ? "Synced with npx pgroast@latest CLI (~/.pgroast/auth.json)"
+                : "Stored AES-256-GCM encrypted in Backoffice";
+          return `
+        <div class="card" id="hub-connection-card">
           <div class="card-header">
-            <h3>Public Companion Hub (Local → Public Sync)</h3>
+            <h3>Frontoffice Connection (${esc(hubUrl.replace(/^https?:\/\//, ""))})</h3>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <span class="pill ${state.hubStatus?.hasToken ? "pill-ok" : "pill-neutral"}">
-                ${state.hubStatus?.hasToken ? "Publish token set" : "Optional"}
+              <span class="pill ${hub?.hasToken ? "pill-ok" : "pill-neutral"}">
+                ${hub?.hasToken ? (hub.handle ? `Connected · @${esc(hub.handle)}` : "Connected") : "Not connected"}
               </span>
-              ${state.hubStatus?.hasCfAccess ? `<span class="pill pill-ok">CF Access set</span>` : ""}
+              ${hub?.source === "cli" || hub?.source === "both" ? `<span class="pill pill-neutral">Shared with CLI</span>` : ""}
+              ${hub?.hasCfAccess ? `<span class="pill pill-ok">CF Access set</span>` : ""}
             </div>
           </div>
           <p class="muted" style="margin-top:0;font-size:12px;">
-            Trust flows strictly <strong>local → public</strong>: push sanitized roasts or interactive CommitFest briefs to your Public App (e.g. <code>https://pgroast.dev</code>), and pull teammates' roasts. Your local Work Items, cookies, and skills never leave this machine.
+            Links your local Backoffice and <code>npx pgroast@latest</code> CLI to the public frontoffice so you can publish sanitized roasts under your handle. Trust flows strictly <strong>local → public</strong> — private Work Items, cookies, and skills never leave this machine.
           </p>
-          <div class="form-field">
-            <label>Public Companion URL</label>
-            <input type="text" id="hub-url-input" value="${esc(state.hubStatus?.url || state.settings?.publicHubUrl || "https://pgroast.dev")}" placeholder="https://pgroast.dev" />
-          </div>
-          <div class="form-field">
-            <label>Publish-Only Token (stored AES-256-GCM encrypted in local PostgreSQL)</label>
-            <input type="password" id="hub-token-input" placeholder="pgroast_pub_…" />
-          </div>
-          <div class="form-grid" style="margin-top:8px;">
-            <div class="form-field">
-              <label>CF-Access-Client-Id <span class="dim">(optional — for Cloudflare Access)</span></label>
-              <input type="password" id="hub-cf-id-input" placeholder="${state.hubStatus?.hasCfAccess ? "Saved (leave blank to keep)" : "xxxxxxxx.access"}" />
+          ${
+            hub?.hasToken
+              ? `
+          <div class="ob-card" style="margin-bottom:10px;">
+            <div class="inline-row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong>${hub.handle ? `@${esc(hub.handle)}` : "Connected"}${hub.name && hub.name !== hub.handle ? ` (${esc(hub.name)})` : ""}</strong>
+                <span class="muted" style="font-size:12px;margin-left:6px;">via ${esc(provDisp)}</span>
+                <div class="dim" style="font-size:11.5px;margin-top:2px;">${esc(sharedNote)}</div>
+              </div>
+              <div class="inline-row" style="gap:6px;">
+                <a class="btn btn-secondary btn-sm" href="${esc(hubUrl)}" target="_blank" rel="noopener">Open Frontoffice ↗</a>
+                <button type="button" class="btn btn-secondary btn-sm" id="hub-oauth-switch-btn">Switch account</button>
+                <button type="button" class="btn btn-danger btn-sm" id="hub-clear-btn">Disconnect</button>
+              </div>
             </div>
-            <div class="form-field">
-              <label>CF-Access-Client-Secret <span class="dim">(optional — encrypted locally)</span></label>
-              <input type="password" id="hub-cf-secret-input" placeholder="${state.hubStatus?.hasCfAccess ? "Saved (leave blank to keep)" : "Service Token secret"}" />
+          </div>
+          `
+              : `
+          <div class="inline-row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="hub-oauth-gh-btn">Connect with GitHub</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="hub-oauth-go-btn">Connect with Google</button>
+            <a class="btn btn-ghost btn-sm" href="${esc(hubUrl)}" target="_blank" rel="noopener">Open Frontoffice ↗</a>
+          </div>
+          <div class="dim" style="font-size:11.5px;margin-bottom:10px;">
+            Opens ${esc(hubUrl)} in your browser and returns a publish-only token automatically — no copy-paste needed, and saves for both Backoffice and <code>npx pgroast@latest</code> CLI.
+          </div>
+          `
+          }
+          <details>
+            <summary class="muted" style="cursor:pointer;font-size:12px;user-select:none;">Manual publish token, custom hub URL, or Cloudflare Access</summary>
+            <div style="margin-top:10px;">
+              <div class="form-field">
+                <label>Public Frontoffice URL</label>
+                <input type="text" id="hub-url-input" value="${esc(hubUrl)}" placeholder="https://pgroast.dev" />
+              </div>
+              <div class="form-field">
+                <label>Publish-Only Token (AES-256-GCM encrypted locally + synced to ~/.pgroast/auth.json)</label>
+                <input type="password" id="hub-token-input" placeholder="pgroast_pub_…" />
+              </div>
+              <div class="form-grid" style="margin-top:8px;">
+                <div class="form-field">
+                  <label>CF-Access-Client-Id <span class="dim">(optional — for Cloudflare Access)</span></label>
+                  <input type="password" id="hub-cf-id-input" placeholder="${hub?.hasCfAccess ? "Saved (leave blank to keep)" : "xxxxxxxx.access"}" />
+                </div>
+                <div class="form-field">
+                  <label>CF-Access-Client-Secret <span class="dim">(optional — encrypted locally)</span></label>
+                  <input type="password" id="hub-cf-secret-input" placeholder="${hub?.hasCfAccess ? "Saved (leave blank to keep)" : "Service Token secret"}" />
+                </div>
+              </div>
+              <div class="inline-row" style="margin-top:8px;">
+                <button type="button" class="btn btn-primary btn-sm" id="hub-save-btn">Save Companion Config</button>
+                ${hub?.hasCfAccess ? `<button type="button" class="btn btn-ghost btn-sm" id="hub-clear-cf-btn">Clear CF Access</button>` : ""}
+              </div>
             </div>
-          </div>
-          <div class="inline-row">
-            <button type="button" class="btn btn-primary btn-sm" id="hub-save-btn">Save Companion Config</button>
-            ${state.hubStatus?.url ? `<a class="btn btn-secondary btn-sm" href="${esc(state.hubStatus.url)}" target="_blank" rel="noopener">Open Companion ↗</a>` : ""}
-            ${state.hubStatus?.hasToken ? `<button type="button" class="btn btn-danger btn-sm" id="hub-clear-btn">Clear Token</button>` : ""}
-            ${state.hubStatus?.hasCfAccess ? `<button type="button" class="btn btn-ghost btn-sm" id="hub-clear-cf-btn">Clear CF Access</button>` : ""}
-          </div>
+          </details>
         </div>
+          `;
+        })()}
 
         ${(() => {
           const cd = state.contributeData;
@@ -4089,8 +4178,8 @@ function renderSettingsView(): string {
               <button type="button" class="btn btn-ghost btn-sm" id="contrib-copy-cron-btn">Copy Hourly Cron</button>
             </div>
             <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px;">
-              <div class="dim" style="font-size:11px;font-weight:600;margin-bottom:4px;">CLI equivalents (<code>npx pgroast</code>):</div>
-              ${renderCmdSnippet(`npx pgroast contribute --status && npx pgroast contribute --once --flavour ${cfg.roastFlavour} --level ${cfg.roastLevel}${cfg.autoPublish ? " --publish" : ""}`)}
+              <div class="dim" style="font-size:11px;font-weight:600;margin-bottom:4px;">CLI equivalents (<code>npx pgroast@latest</code>):</div>
+              ${renderCmdSnippet(`npx pgroast@latest contribute --status && npx pgroast@latest contribute --once --flavour ${cfg.roastFlavour} --level ${cfg.roastLevel}${cfg.autoPublish ? " --publish" : ""}`)}
             </div>
             ${
               state.contributePreview
@@ -5794,31 +5883,83 @@ function bindViewEvents(): void {
       toastError(err);
     }
   });
+  const startHubOAuth = async (provider?: "github" | "google") => {
+    const urlInput = (document.getElementById("hub-url-input") as HTMLInputElement | null)?.value.trim();
+    const prevHandle = state.hubStatus?.handle || "";
+    const prevHadToken = Boolean(state.hubStatus?.hasToken);
+    try {
+      const res = await api<{ ok: boolean; authUrl: string }>("/api/hub/oauth-start", {
+        method: "POST",
+        body: JSON.stringify({ url: urlInput || undefined, provider }),
+      });
+      window.open(res.authUrl, "_blank", "noopener");
+      toast("Browser opened — complete authorization to connect Backoffice & CLI", "info");
+      let tries = 0;
+      const poll = setInterval(async () => {
+        tries += 1;
+        if (tries > 60) {
+          clearInterval(poll);
+          return;
+        }
+        try {
+          const h = await api<{ hubStatus?: HubStatusInfo }>("/api/health");
+          if (
+            h.hubStatus?.hasToken &&
+            (!prevHadToken || (h.hubStatus.handle && h.hubStatus.handle !== prevHandle) || h.hubStatus.source === "both")
+          ) {
+            clearInterval(poll);
+            state.hubStatus = h.hubStatus;
+            updateSidebarIdentity();
+            toast(
+              `Connected to frontoffice${h.hubStatus.handle ? ` as @${h.hubStatus.handle}` : ""} (synced with CLI)`,
+              "ok",
+            );
+            await Promise.all([loadHealth(), loadSettingsAndDoctor()]);
+          }
+        } catch {
+          // ignore transient poll errors
+        }
+      }, 2000);
+    } catch (err) {
+      toastError(err, "Failed to start frontoffice authorization");
+    }
+  };
+  document.getElementById("hub-oauth-gh-btn")?.addEventListener("click", () => {
+    void startHubOAuth("github");
+  });
+  document.getElementById("hub-oauth-go-btn")?.addEventListener("click", () => {
+    void startHubOAuth("google");
+  });
+  document.getElementById("hub-oauth-switch-btn")?.addEventListener("click", () => {
+    void startHubOAuth();
+  });
   document.getElementById("hub-save-btn")?.addEventListener("click", async () => {
     const url = (document.getElementById("hub-url-input") as HTMLInputElement).value.trim();
     const token = (document.getElementById("hub-token-input") as HTMLInputElement).value.trim();
     const cfClientId = (document.getElementById("hub-cf-id-input") as HTMLInputElement | null)?.value.trim() || "";
     const cfClientSecret = (document.getElementById("hub-cf-secret-input") as HTMLInputElement | null)?.value.trim() || "";
     try {
-      const res = await api<{ hubStatus: { url: string; hasToken: boolean; hasCfAccess?: boolean } }>("/api/hub/token", {
+      const res = await api<{ hubStatus: HubStatusInfo }>("/api/hub/token", {
         method: "POST",
         body: JSON.stringify({ url, token, cfClientId, cfClientSecret }),
       });
       state.hubStatus = res.hubStatus;
-      toast("Public Companion Hub config saved (secrets encrypted locally)", "ok");
+      updateSidebarIdentity();
+      toast("Frontoffice connection saved (synced with CLI)", "ok");
       await Promise.all([loadHealth(), loadSettingsAndDoctor()]);
     } catch (err) {
-      toastError(err, "Failed to save Public Companion config");
+      toastError(err, "Failed to save Frontoffice config");
     }
   });
   document.getElementById("hub-clear-btn")?.addEventListener("click", async () => {
     try {
-      const res = await api<{ hubStatus: { url: string; hasToken: boolean; hasCfAccess?: boolean } }>("/api/hub/token", {
+      const res = await api<{ hubStatus: HubStatusInfo }>("/api/hub/token", {
         method: "POST",
-        body: JSON.stringify({ clear: true }),
+        body: JSON.stringify({ clear: true, clearCli: true }),
       });
       state.hubStatus = res.hubStatus;
-      toast("Cleared Public Companion publish token", "info");
+      updateSidebarIdentity();
+      toast("Disconnected Backoffice & CLI from frontoffice", "info");
       await Promise.all([loadHealth(), loadSettingsAndDoctor()]);
     } catch (err) {
       toastError(err);
@@ -5826,7 +5967,7 @@ function bindViewEvents(): void {
   });
   document.getElementById("hub-clear-cf-btn")?.addEventListener("click", async () => {
     try {
-      const res = await api<{ hubStatus: { url: string; hasToken: boolean; hasCfAccess?: boolean } }>("/api/hub/token", {
+      const res = await api<{ hubStatus: HubStatusInfo }>("/api/hub/token", {
         method: "POST",
         body: JSON.stringify({ clearCfAccess: true }),
       });
@@ -5924,7 +6065,7 @@ function bindViewEvents(): void {
     void switchView("jobs");
   });
   document.getElementById("contrib-copy-cron-btn")?.addEventListener("click", () => {
-    const line = `0 * * * * npx pgroast contribute --auto >> ~/.pgroast/contribute.log 2>&1`;
+    const line = `0 * * * * npx pgroast@latest contribute --auto >> ~/.pgroast/contribute.log 2>&1`;
     void navigator.clipboard?.writeText(line).then(() => toast("Copied hourly cron line to clipboard", "ok"));
   });
   document.getElementById("settings-check-update-btn")?.addEventListener("click", () => void checkForUpdates(true));

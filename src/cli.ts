@@ -600,11 +600,11 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
     } catch (pubErr) {
       warn(`publish failed: ${(pubErr as Error).message}`);
       warn(`Your roast is saved locally at ${join(outDir, "roast.json")} — publish later WITHOUT re-running AI:`);
-      warn(`  npx pgroast publish "${outDir}" --hub ${publishAuth.hubUrl}`);
+      warn(`  npx pgroast@latest publish "${outDir}" --hub ${publishAuth.hubUrl}`);
       return 1;
     }
   } else if (!args.dryRun) {
-    log(`publish later (zero extra AI tokens): npx pgroast publish "${outDir}"`);
+    log(`publish later (zero extra AI tokens): npx pgroast@latest publish "${outDir}"`);
   }
   return 0;
 }

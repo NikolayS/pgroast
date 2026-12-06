@@ -1,6 +1,7 @@
 import { SQL } from "bun";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { AUTH_FILE_PATH, loadSavedAuth, saveAuth } from "../../../src/publish.ts";
 import {
   DATA_DIR,
   decryptSecret,
@@ -600,19 +601,76 @@ export class AppDatabase {
   }
 
   // Encrypted Public Companion publish-only token (never returned in plaintext)
-  async setHubToken(token: string): Promise<void> {
-    if (token.trim()) {
-      await this.setRawSetting("hub_token_enc", encryptSecret(token.trim(), this.secretKeyPath));
+  private canUseCliAuthFile(): boolean {
+    return this.schema === "public" && this.secretKeyPath === SECRET_KEY_PATH;
+  }
+
+  private getMatchingCliAuth(hubUrl: string): ReturnType<typeof loadSavedAuth> {
+    if (!this.canUseCliAuthFile()) return null;
+    const saved = loadSavedAuth(AUTH_FILE_PATH);
+    if (!saved?.token) return null;
+    if (!hubUrl.trim()) return saved;
+    try {
+      const a = new URL(saved.hubUrl).origin;
+      const b = new URL(hubUrl.trim()).origin;
+      return a === b ? saved : null;
+    } catch {
+      return saved;
     }
   }
 
-  async clearHubToken(): Promise<void> {
-    await this.sql.unsafe(`DELETE FROM ${this.t("settings")} WHERE key = 'hub_token_enc'`);
+  async setHubToken(
+    token: string,
+    meta?: { hubUrl?: string; handle?: string; name?: string; provider?: string },
+  ): Promise<void> {
+    const clean = token.trim();
+    if (!clean) return;
+    await this.setRawSetting("hub_token_enc", encryptSecret(clean, this.secretKeyPath));
+    if (meta?.handle || meta?.provider || meta?.name) {
+      await this.setRawSetting(
+        "hub_identity_meta",
+        JSON.stringify({
+          handle: (meta.handle || "").trim(),
+          name: (meta.name || meta.handle || "").trim(),
+          provider: (meta.provider || "").trim(),
+        }),
+      );
+    }
+    if (this.canUseCliAuthFile()) {
+      const settings = await this.getSettings();
+      const targetUrl = (meta?.hubUrl || settings.publicHubUrl || "https://pgroast.dev").trim().replace(/\/$/, "");
+      try {
+        saveAuth({
+          hubUrl: targetUrl,
+          token: clean,
+          ...(meta?.handle ? { handle: meta.handle } : {}),
+          ...(meta?.name ? { name: meta.name } : {}),
+          ...(meta?.provider ? { provider: meta.provider } : {}),
+        });
+      } catch {
+        // non-fatal if ~/.pgroast is read-only
+      }
+    }
+  }
+
+  async clearHubToken(alsoClearCli = false): Promise<void> {
+    await this.sql.unsafe(`DELETE FROM ${this.t("settings")} WHERE key IN ('hub_token_enc', 'hub_identity_meta')`);
+    if (alsoClearCli && this.canUseCliAuthFile() && existsSync(AUTH_FILE_PATH)) {
+      try {
+        rmSync(AUTH_FILE_PATH, { force: true });
+      } catch {
+        // ignore
+      }
+    }
   }
 
   async getHubTokenDecrypted(): Promise<string> {
     const enc = (await this.getRawSetting("hub_token_enc")) || "";
-    return decryptSecret(enc, this.secretKeyPath);
+    const dbTok = decryptSecret(enc, this.secretKeyPath);
+    if (dbTok) return dbTok;
+    const settings = await this.getSettings();
+    const cliAuth = this.getMatchingCliAuth(settings.publicHubUrl || "https://pgroast.dev");
+    return cliAuth?.token || "";
   }
 
   async setHubCfAccess(clientId: string, clientSecret: string): Promise<void> {
@@ -639,20 +697,50 @@ export class AppDatabase {
     };
   }
 
-  async getHubStatus(): Promise<{ url: string; hasToken: boolean; hasCfAccess: boolean }> {
-    const [settings, tok, cf] = await Promise.all([
+  async getHubStatus(): Promise<{
+    url: string;
+    hasToken: boolean;
+    hasCfAccess: boolean;
+    source: "both" | "backoffice" | "cli" | "none";
+    handle?: string;
+    name?: string;
+    provider?: string;
+  }> {
+    const [settings, encTok, rawMeta, cf] = await Promise.all([
       this.getSettings(),
-      this.getHubTokenDecrypted(),
+      this.getRawSetting("hub_token_enc"),
+      this.getRawSetting("hub_identity_meta"),
       this.getHubCfAccessDecrypted(),
     ]);
+    const hubUrl = settings.publicHubUrl || "https://pgroast.dev";
+    const dbTok = encTok ? decryptSecret(encTok, this.secretKeyPath) : "";
+    const cliAuth = this.getMatchingCliAuth(hubUrl);
+    const hasDb = Boolean(dbTok);
+    const hasCli = Boolean(cliAuth?.token);
+    const source = hasDb && hasCli ? "both" : hasDb ? "backoffice" : hasCli ? "cli" : "none";
+    let meta: { handle?: string; name?: string; provider?: string } = {};
+    if (rawMeta) {
+      try {
+        meta = JSON.parse(rawMeta) as typeof meta;
+      } catch {
+        // ignore
+      }
+    }
+    const handle = cliAuth?.handle || meta.handle || undefined;
+    const name = cliAuth?.name || meta.name || undefined;
+    const provider = cliAuth?.provider || meta.provider || undefined;
     const hasEnvCf = Boolean(
       (process.env.PGROAST_CF_ACCESS_CLIENT_ID || process.env.CF_ACCESS_CLIENT_ID) &&
         (process.env.PGROAST_CF_ACCESS_CLIENT_SECRET || process.env.CF_ACCESS_CLIENT_SECRET),
     );
     return {
-      url: settings.publicHubUrl || "",
-      hasToken: Boolean(tok),
+      url: hubUrl,
+      hasToken: hasDb || hasCli,
       hasCfAccess: Boolean((cf.clientId && cf.clientSecret) || hasEnvCf),
+      source,
+      ...(handle ? { handle } : {}),
+      ...(name ? { name } : {}),
+      ...(provider ? { provider } : {}),
     };
   }
 

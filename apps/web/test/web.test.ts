@@ -275,8 +275,8 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(ghCb.status).toBe(200);
     const ghHtml = await ghCb.text();
     expect(ghHtml).toContain("@kirk-pg");
-    expect(ghHtml).toContain("npx pgroast login --hub");
-    expect(ghHtml).toContain("npx pgroast publish out/cf-&lt;ID&gt;");
+    expect(ghHtml).toContain("npx pgroast@latest login --hub");
+    expect(ghHtml).toContain("npx pgroast@latest publish out/cf-&lt;ID&gt;");
     expect(ghHtml).toContain("/auth/copy.js");
     const tokenMatch = ghHtml.match(/pgroast_pub_[A-Za-z0-9_-]+/);
     expect(tokenMatch).not.toBeNull();
@@ -1221,7 +1221,7 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(joinRes.status).toBe(200);
     expect(joinRes.headers.get("content-type")).toContain("text/plain");
     const joinText = await joinRes.text();
-    expect(joinText).toContain("npx pgroast init --yes --zero-db");
+    expect(joinText).toContain("npx pgroast@latest init --yes --zero-db");
     expect(joinText).toContain("PG20-4");
   });
 

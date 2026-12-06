@@ -4,7 +4,7 @@
 // latest patch diff, and matching historical Postgres precedents locally (zero LLM calls),
 // and writes a single self-contained PROMPT.md so Cursor IDE, Windsurf, Claude Desktop,
 // or any AI chat can produce roast.json without installing/authenticating a separate CLI.
-// Then publish with `npx pgroast publish <out-dir>`.
+// Then publish with `npx pgroast@latest publish <out-dir>`.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -29,7 +29,7 @@ const PREPARE_USAGE = `Usage: pgroast prepare <patch> [options]
 
   Prepares a self-contained roast packet (PROMPT.md + proposal.json) locally with zero LLM calls,
   so Cursor IDE, Windsurf, or any AI chat can roast the patch directly and write roast.json.
-  Publish the finished roast with \`npx pgroast publish <out-dir>\`.
+  Publish the finished roast with \`npx pgroast@latest publish <out-dir>\`.
 
 Options:
   --out DIR          Output directory (default: out/<slug>)
@@ -149,7 +149,7 @@ export function buildIdeRoastPrompt(opts: {
     "",
     `After writing \`${opts.outDirRel}/roast.json\`, publish it to ${DEFAULT_HUB_URL} with:`,
     "```bash",
-    `npx pgroast publish ${opts.outDirRel} --hub ${DEFAULT_HUB_URL}`,
+    `npx pgroast@latest publish ${opts.outDirRel} --hub ${DEFAULT_HUB_URL}`,
     "```",
   ]
     .filter((line) => line !== "")
@@ -269,7 +269,7 @@ export async function prepareMain(argv: string[]): Promise<number> {
     console.log("Next steps (works in Cursor IDE, Windsurf, or any AI chat — zero extra CLI login needed):");
     console.log(`  1. Ask your IDE agent: "Read ${promptPath} and write the JSON result to ${join(outDir, "roast.json")}"`);
     console.log(`  2. Publish to ${DEFAULT_HUB_URL}:`);
-    console.log(`     npx pgroast publish "${outDir}" --hub ${DEFAULT_HUB_URL}`);
+    console.log(`     npx pgroast@latest publish "${outDir}" --hub ${DEFAULT_HUB_URL}`);
     return 0;
   } finally {
     await closePrecedents();

@@ -84,15 +84,15 @@ export function buildQuotaAgentPrompt(origin: string): string {
   return [
     "Set up PgRoast weekly quota auto-contribute on this machine so unused weekly OAuth quota (Claude, Codex, or Antigravity) roasts open Postgres CommitFest patches right before reset:",
     "",
-    "1. Run `npx pgroast doctor` (requires Node.js >= 18; no Bun or repo clone needed) to see which AI CLIs are signed in.",
+    "1. Run `npx pgroast@latest doctor` (requires Node.js >= 18; no Bun or repo clone needed) to see which AI CLIs are signed in.",
     `2. Initialize the auto-contribute config pointing at ${origin}:`,
-    `   npx pgroast contribute --init --hub ${origin}`,
+    `   npx pgroast@latest contribute --init --hub ${origin}`,
     "3. Ask me for:",
     "   - Which AI CLIs to enable (claude, codex, agy, opencode, cursor) and each subscription's weekly reset day/hour (UTC)",
     "   - How many hours before reset to start (default: 18) and max patches per window (default: 5)",
     "   - Whether to auto-publish sanitized roasts to the Public App (default is local-only)",
-    "4. Run `npx pgroast contribute --status` and `npx pgroast contribute --dry-run` so I can verify the next queued patch and reviewer archetype.",
-    "5. Show me how to either run it via hourly cron (`0 * * * * npx pgroast contribute --auto`) or trigger it from the Personal Backoffice Settings card.",
+    "4. Run `npx pgroast@latest contribute --status` and `npx pgroast@latest contribute --dry-run` so I can verify the next queued patch and reviewer archetype.",
+    "5. Show me how to either run it via hourly cron (`0 * * * * npx pgroast@latest contribute --auto`) or trigger it from the Personal Backoffice Settings card.",
   ].join("\n");
 }
 
@@ -426,8 +426,8 @@ export function renderContributeTab(params: {
 
         <div class="cli-bar" style="margin-top:10px;">
           <span class="cli-bar-label">CLI</span>
-          <code class="mono cli-bar-cmd">npx pgroast contribute --once --backend ${esc(previewBackend)} --strategy ${esc(previewStrategy)} --flavour ${esc(previewFlavour)} --level ${esc(previewLevel)} --publish</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast contribute --once --backend ${esc(previewBackend)} --strategy ${esc(previewStrategy)} --flavour ${esc(previewFlavour)} --level ${esc(previewLevel)} --publish">Copy</button>
+          <code class="mono cli-bar-cmd">npx pgroast@latest contribute --once --backend ${esc(previewBackend)} --strategy ${esc(previewStrategy)} --flavour ${esc(previewFlavour)} --level ${esc(previewLevel)} --publish</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-cli="npx pgroast@latest contribute --once --backend ${esc(previewBackend)} --strategy ${esc(previewStrategy)} --flavour ${esc(previewFlavour)} --level ${esc(previewLevel)} --publish">Copy</button>
         </div>
         <div class="dim" style="font-size:11.5px;margin-top:4px;">
           First run opens your browser for GitHub/Google sign-in automatically (no token copy-paste). On remote SSH, <a href="/auth/cli">sign in here</a> to get a copy-paste login command. Without <code class="mono">--publish</code>, roasts stay 100% local.
@@ -479,22 +479,22 @@ export function renderContributeTab(params: {
         </div>
         <div>
           <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-            <strong style="font-size:13px;">Option B: 3-command CLI setup (<code class="mono">npx pgroast</code>)</strong>
+            <strong style="font-size:13px;">Option B: 3-command CLI setup (<code class="mono">npx pgroast@latest</code>)</strong>
             <button type="button" class="btn btn-ghost btn-sm" id="contrib-goto-docs-btn">Full CLI docs →</button>
           </div>
           <pre class="agent-prompt-pre mono"># 1. Generate ~/.pgroast/contribute.json for installed CLIs
-npx pgroast contribute --init --hub ${esc(origin)}
+npx pgroast@latest contribute --init --hub ${esc(origin)}
 
 # 2. Check live CommitFest progress + reset countdown
-npx pgroast contribute --status
-npx pgroast contribute --dry-run
+npx pgroast@latest contribute --status
+npx pgroast@latest contribute --dry-run
 
 # 3. Run 1 patch now, or burn leftover quota in bulk (3 parallel workers)
-npx pgroast contribute --once --backend ${esc(previewBackend)} --flavour ${esc(previewFlavour)} --level ${esc(previewLevel)} --publish
-for w in 1 2 3; do (while npx pgroast contribute --once --backend ${esc(previewBackend)} --flavour ${esc(previewFlavour)} --level ${esc(previewLevel)} --publish; do sleep 2; done) & done
+npx pgroast@latest contribute --once --backend ${esc(previewBackend)} --flavour ${esc(previewFlavour)} --level ${esc(previewLevel)} --publish
+for w in 1 2 3; do (while npx pgroast@latest contribute --once --backend ${esc(previewBackend)} --flavour ${esc(previewFlavour)} --level ${esc(previewLevel)} --publish; do sleep 2; done) & done
 
 # Optional hourly cron (only runs inside your pre-reset window):
-0 * * * * npx pgroast contribute --auto</pre>
+0 * * * * npx pgroast@latest contribute --auto</pre>
         </div>
       </div>
     </section>
