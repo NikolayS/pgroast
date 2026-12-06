@@ -937,7 +937,7 @@ export async function loginMain(argv: string[], mode: "login" | "logout" | "whoa
       verified.status === "valid" &&
       r.source === AUTH_FILE_PATH &&
       saved &&
-      (!saved.handle || !saved.provider || !saved.name)
+      (saved.handle !== handle || saved.provider !== provider || saved.name !== name)
     ) {
       saveAuth({ hubUrl: targetHub, token: r.token, handle: handle || undefined, name: name || undefined, provider: provider || undefined });
     }

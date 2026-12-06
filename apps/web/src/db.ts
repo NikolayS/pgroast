@@ -739,20 +739,25 @@ export class WebDatabase {
     );
   }
 
-  async mergeContributorsByHandle(sourceHandle: string, targetHandle: string): Promise<{ ok: boolean; error?: string }> {
-    const src = (await this.sql.unsafe(
-      `SELECT id FROM ${this.t("contributors")} WHERE LOWER(handle) = LOWER($1) ORDER BY id ASC LIMIT 1`,
+  async mergeContributorsByHandle(sourceHandle: string, targetHandle: string): Promise<{ ok: boolean; mergedCount?: number; error?: string }> {
+    const srcRows = (await this.sql.unsafe(
+      `SELECT id FROM ${this.t("contributors")} WHERE LOWER(handle) = LOWER($1) ORDER BY id ASC`,
       [sourceHandle.trim().replace(/^@/, "")],
     )) as Array<{ id: number }>;
     const dst = (await this.sql.unsafe(
       `SELECT id, canonical_id FROM ${this.t("contributors")} WHERE LOWER(handle) = LOWER($1) ORDER BY id ASC LIMIT 1`,
       [targetHandle.trim().replace(/^@/, "")],
     )) as Array<{ id: number; canonical_id: number | null }>;
-    if (!src[0] || !dst[0]) return { ok: false, error: "Source or target contributor handle not found." };
+    if (!srcRows.length || !dst[0]) return { ok: false, error: "Source or target contributor handle not found." };
     const canonicalId = dst[0].canonical_id || dst[0].id;
-    if (src[0].id === canonicalId) return { ok: false, error: "Source and target are already the same contributor." };
-    await this.linkContributorAlias(src[0].id, canonicalId);
-    return { ok: true };
+    let mergedCount = 0;
+    for (const s of srcRows) {
+      if (s.id === canonicalId) continue;
+      await this.linkContributorAlias(s.id, canonicalId);
+      mergedCount += 1;
+    }
+    if (mergedCount === 0) return { ok: false, error: "Source and target are already the same contributor." };
+    return { ok: true, mergedCount };
   }
 
   async upsertContributor(input: {
