@@ -34,6 +34,7 @@ import {
 } from "./docs-view.ts";
 import {
   renderHackerDirectoryCards,
+  renderHackerLeaderboardRows,
   renderHackerProfilePage,
   renderHackersTab,
   type HackerCfRoleFilter,
@@ -361,6 +362,9 @@ const state = {
   hackersError: "",
   hackersWindow: "PG20" as HackerWindow,
   hackersLbTab: "authors" as HackerLbKind,
+  hackersLbExpanded: false,
+  hackersLbLoading: false,
+  hackersLbFilter: "",
   hackersRightTab: "tax" as "tax" | "subsystems",
   hackersDirectory: [] as HackerListItem[],
   hackersDirSearch: "",
@@ -908,6 +912,39 @@ async function openHackerProfile(slug: string, pushHistory = true, year?: number
     state.hackerProfileLoading = false;
     state.hackerProfileError = err instanceof Error ? err.message : String(err);
     render();
+  }
+}
+
+const fullLeaderboardCache = new Map<string, { rows: unknown[]; total: number; at: number }>();
+
+function getCachedFullLeaderboard(win: HackerWindow, kind: HackerLbKind): { rows: unknown[]; total: number } | null {
+  const hit = fullLeaderboardCache.get(`${win}|${kind}`);
+  if (hit && Date.now() - hit.at < 60_000) return { rows: hit.rows, total: hit.total };
+  return null;
+}
+
+async function loadFullHackerLeaderboard(win: HackerWindow, kind: HackerLbKind): Promise<void> {
+  const key = `${win}|${kind}`;
+  const cached = getCachedFullLeaderboard(win, kind);
+  if (cached) {
+    state.hackersLbLoading = false;
+    if (state.tab === "hackers") render();
+    return;
+  }
+  state.hackersLbLoading = true;
+  if (state.tab === "hackers") render();
+  try {
+    const res = await api<{ window: HackerWindow; kind: HackerLbKind; total: number; rows: unknown[] }>(
+      `/api/v1/hackers/leaderboard?window=${encodeURIComponent(win)}&kind=${encodeURIComponent(kind)}`,
+    );
+    fullLeaderboardCache.set(key, { rows: res.rows || [], total: Number(res.total || (res.rows || []).length), at: Date.now() });
+  } catch {
+    state.hackersLbExpanded = false;
+  } finally {
+    if (state.hackersWindow === win && state.hackersLbTab === kind) {
+      state.hackersLbLoading = false;
+    }
+    if (state.tab === "hackers" && !state.activePatchId && !state.activeHackerSlug) render();
   }
 }
 
@@ -3918,12 +3955,18 @@ function render(): void {
 
   if (state.tab === "brief") root.innerHTML = renderBriefTab();
   else if (state.tab === "hackers") {
+    const fullLb = state.hackersLbExpanded ? getCachedFullLeaderboard(state.hackersWindow, state.hackersLbTab) : null;
     root.innerHTML = renderHackersTab({
       overview: state.hackersOverview,
       loading: state.hackersLoading,
       error: state.hackersError,
       window: state.hackersWindow,
       lbTab: state.hackersLbTab,
+      lbExpanded: state.hackersLbExpanded,
+      lbLoading: state.hackersLbLoading,
+      lbFilter: state.hackersLbFilter,
+      lbFullRows: fullLb?.rows ?? null,
+      lbFullTotal: fullLb?.total ?? null,
       rightTab: state.hackersRightTab,
       directory: state.hackersDirectory,
       dirSearch: state.hackersDirSearch,
@@ -4209,6 +4252,10 @@ function render(): void {
           state.statsSection = "all";
         }
         void loadHackersOverview(nextWin);
+        if (state.hackersLbExpanded) {
+          state.hackersLbFilter = "";
+          void loadFullHackerLeaderboard(nextWin, state.hackersLbTab);
+        }
         if (el.tagName === "TR") {
           setTimeout(() => document.getElementById("stats-window-activity")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
         }
@@ -4228,9 +4275,47 @@ function render(): void {
     });
     document.querySelectorAll<HTMLButtonElement>("[data-hacker-lb]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.hackersLbTab = (btn.dataset.hackerLb as HackerLbKind) || "committers";
+        const nextKind = (btn.dataset.hackerLb as HackerLbKind) || "committers";
+        state.hackersLbTab = nextKind;
+        state.hackersLbFilter = "";
+        if (state.hackersLbExpanded) {
+          void loadFullHackerLeaderboard(state.hackersWindow, nextKind);
+        }
         render();
       });
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-hacker-lb-expand]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.hackersLbExpanded = true;
+        state.hackersLbFilter = "";
+        void loadFullHackerLeaderboard(state.hackersWindow, state.hackersLbTab);
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-hacker-lb-collapse]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.hackersLbExpanded = false;
+        state.hackersLbFilter = "";
+        render();
+      });
+    });
+    const lbFilterInput = document.getElementById("hacker-lb-filter") as HTMLInputElement | null;
+    lbFilterInput?.addEventListener("input", () => {
+      state.hackersLbFilter = lbFilterInput.value;
+      const mount = document.getElementById("hacker-lb-list-mount");
+      const cntEl = document.getElementById("hacker-lb-count");
+      const fullLb = getCachedFullLeaderboard(state.hackersWindow, state.hackersLbTab);
+      if (mount && fullLb) {
+        const res = renderHackerLeaderboardRows({
+          lbTab: state.hackersLbTab,
+          rows: fullLb.rows,
+          filter: state.hackersLbFilter,
+        });
+        mount.innerHTML = res.html;
+        bindHackerClicks(mount);
+        if (cntEl) {
+          cntEl.textContent = `Showing ${res.matched.toLocaleString("en-US")} of ${fullLb.total.toLocaleString("en-US")} ranked`;
+        }
+      }
     });
     document.querySelectorAll<HTMLButtonElement>("[data-hacker-right-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -4314,6 +4399,10 @@ function render(): void {
           state.statsSection = "all";
         }
         void loadHackersOverview(nextWin);
+        if (state.hackersLbExpanded) {
+          state.hackersLbFilter = "";
+          void loadFullHackerLeaderboard(nextWin, state.hackersLbTab);
+        }
         if (el.tagName === "TR") {
           setTimeout(() => document.getElementById("stats-window-activity")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
         }

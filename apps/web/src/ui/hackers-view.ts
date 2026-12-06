@@ -1056,12 +1056,177 @@ export function renderPostgresGitStatsSections(
   return `${windowSection}${trendsSection}`;
 }
 
+export interface RenderHackerLbRowsParams {
+  lbTab: HackerLbKind;
+  rows: unknown[];
+  filter?: string;
+}
+
+export function renderHackerLeaderboardRows(params: RenderHackerLbRowsParams): { html: string; matched: number; total: number } {
+  const { lbTab, rows: rawRows } = params;
+  const q = (params.filter || "").trim().toLowerCase();
+  const total = rawRows.length;
+
+  if (lbTab === "committers") {
+    type Row = HackersOverviewData["leaderboards"]["committers"][number];
+    const rows = rawRows as Row[];
+    if (rows.length === 0) return { html: `<div class="empty-state">No committers recorded in this window.</div>`, matched: 0, total: 0 };
+    const maxTot = Math.max(1, ...rows.map((r) => r.total));
+    const ranked = rows.map((r, i) => ({ r, rank: i + 1 }));
+    const filtered = q ? ranked.filter(({ r }) => r.name.toLowerCase().includes(q) || r.slug.toLowerCase().includes(q)) : ranked;
+    if (filtered.length === 0) {
+      return { html: `<div class="empty-state">No ranked committers matching "${esc(params.filter)}".</div>`, matched: 0, total };
+    }
+    const html = filtered
+      .map(({ r, rank }) => {
+        const pctAll = Math.max(6, Math.round((r.total / maxTot) * 100));
+        const pctOthers = r.total > 0 ? Math.round((r.forOthers / r.total) * 100) : 0;
+        return `
+          <button type="button" class="obs-lb-row" data-open-hacker="${esc(r.slug)}">
+            <span class="lb-rank mono">${rank}</span>
+            <span class="obs-avatar" style="background:${avatarColor(r.name)};">${esc(personInitials(r.name))}</span>
+            <div class="obs-lb-info">
+              <div class="obs-lb-top">
+                <strong>${esc(r.name)}</strong>
+                ${roleBadge(r.role)}
+                ${r.emailCount >= 2 ? `<span class="tag-micro" title="Unified across ${r.emailCount} email addresses">${r.emailCount} emails</span>` : ""}
+              </div>
+              <div class="obs-lb-bar-wrap" style="width:${pctAll}%;">
+                <div class="obs-lb-bar-others" style="width:${pctOthers}%;" title="${r.forOthers} committed for other authors"></div>
+                <div class="obs-lb-bar-own" style="flex:1;" title="${r.own} own commits"></div>
+              </div>
+            </div>
+            <div class="obs-lb-num">
+              <strong class="mono">${fmtNum(r.total)}</strong>
+              <span class="dim" style="font-size:11px;">${pctOthers}% for others</span>
+            </div>
+          </button>
+        `;
+      })
+      .join("");
+    return { html, matched: filtered.length, total };
+  }
+
+  if (lbTab === "rising") {
+    type Row = HackersOverviewData["leaderboards"]["rising"][number];
+    const rows = rawRows as Row[];
+    if (rows.length === 0) return { html: `<div class="empty-state">No first-time contributors recorded in this window.</div>`, matched: 0, total: 0 };
+    const maxTot = Math.max(1, ...rows.map((r) => r.totalActivity));
+    const ranked = rows.map((r, i) => ({ r, rank: i + 1 }));
+    const filtered = q ? ranked.filter(({ r }) => r.name.toLowerCase().includes(q) || r.slug.toLowerCase().includes(q)) : ranked;
+    if (filtered.length === 0) {
+      return { html: `<div class="empty-state">No rising stars matching "${esc(params.filter)}".</div>`, matched: 0, total };
+    }
+    const html = filtered
+      .map(({ r, rank }) => {
+        const rec = r.recent30d ?? 0;
+        const pri = r.prior30d ?? 0;
+        const delta = r.delta30d ?? rec - pri;
+        const pctAll = Math.max(8, Math.round((r.totalActivity / maxTot) * 100));
+        const roleSum = Math.max(1, r.authored + r.reviewed + r.reported);
+        const pAuth = Math.round((r.authored / roleSum) * 100);
+        const pRev = Math.round((r.reviewed / roleSum) * 100);
+        const pRep = Math.max(0, 100 - pAuth - pRev);
+
+        let momentumBadge = `<span class="tag-micro dim">→ steady</span>`;
+        if (rec > 0 && pri === 0) {
+          momentumBadge = `<span class="pill p-ok mono" style="font-size:10px;padding:1px 6px;" title="${rec} credits in last 30 days (brand new burst)">↗ +${rec} (30 d)</span>`;
+        } else if (delta > 0) {
+          momentumBadge = `<span class="pill p-ok mono" style="font-size:10px;padding:1px 6px;" title="${rec} credits in last 30 d vs ${pri} in prior 30 d">↗ +${delta} (30 d)</span>`;
+        } else if (delta < 0) {
+          momentumBadge = `<span class="tag-micro mono dim" title="${rec} credits in last 30 d vs ${pri} in prior 30 d">↘ ${delta} (30 d)</span>`;
+        }
+
+        return `
+          <button type="button" class="obs-lb-row" data-open-hacker="${esc(r.slug)}">
+            <span class="lb-rank mono">${rank}</span>
+            <span class="obs-avatar" style="background:${avatarColor(r.name)};">${esc(personInitials(r.name))}</span>
+            <div class="obs-lb-info">
+              <div class="obs-lb-top">
+                <strong>${esc(r.name)}</strong>
+                ${momentumBadge}
+                <span class="tag-micro">First seen ${esc(r.firstSeen)}</span>
+              </div>
+              <div class="obs-lb-bar-wrap" style="width:${pctAll}%;" title="${r.authored} authored · ${r.reviewed} reviewed · ${r.reported} reported">
+                ${pAuth > 0 ? `<div style="width:${pAuth}%;background:var(--viz-1);"></div>` : ""}
+                ${pRev > 0 ? `<div style="width:${pRev}%;background:var(--viz-2);"></div>` : ""}
+                ${pRep > 0 ? `<div style="width:${pRep}%;background:var(--viz-3);"></div>` : ""}
+              </div>
+              <div class="muted" style="font-size:11px;">${r.authored} authored · ${r.reviewed} reviewed · ${r.reported} reported</div>
+            </div>
+            <div class="obs-lb-num">
+              <strong class="mono">${fmtNum(r.totalActivity)}</strong>
+              <span class="dim" style="font-size:11px;">credits</span>
+            </div>
+          </button>
+        `;
+      })
+      .join("");
+    return { html, matched: filtered.length, total };
+  }
+
+  type CountRow = { slug: string; name: string; role: string; emailCount: number; count: number };
+  const rows = rawRows as CountRow[];
+  if (rows.length === 0) return { html: `<div class="empty-state">No credited entries recorded in this window.</div>`, matched: 0, total: 0 };
+  const maxCnt = Math.max(1, ...rows.map((r) => r.count));
+  const unit =
+    lbTab === "authors"
+      ? "commits"
+      : lbTab === "reviewers"
+        ? "reviews"
+        : lbTab === "cve_reporters"
+          ? "CVEs found"
+          : lbTab === "cve_authors"
+            ? "CVEs fixed"
+            : "bug reports";
+  const color =
+    lbTab === "authors" || lbTab === "cve_authors"
+      ? "var(--accent)"
+      : lbTab === "reviewers"
+        ? "var(--ok)"
+        : "var(--warn)";
+  const ranked = rows.map((r, i) => ({ r, rank: i + 1 }));
+  const filtered = q ? ranked.filter(({ r }) => r.name.toLowerCase().includes(q) || r.slug.toLowerCase().includes(q)) : ranked;
+  if (filtered.length === 0) {
+    return { html: `<div class="empty-state">No ranked contributors matching "${esc(params.filter)}".</div>`, matched: 0, total };
+  }
+  const html = filtered
+    .map(({ r, rank }) => {
+      const w = Math.max(5, Math.round((r.count / maxCnt) * 100));
+      return `
+        <button type="button" class="obs-lb-row" data-open-hacker="${esc(r.slug)}">
+          <span class="lb-rank mono">${rank}</span>
+          <span class="obs-avatar" style="background:${avatarColor(r.name)};">${esc(personInitials(r.name))}</span>
+          <div class="obs-lb-info">
+            <div class="obs-lb-top">
+              <strong>${esc(r.name)}</strong>
+              ${roleBadge(r.role)}
+              ${r.emailCount >= 2 ? `<span class="tag-micro">${r.emailCount} emails</span>` : ""}
+            </div>
+            <div class="obs-lb-bar-wrap" style="width:${w}%;"><div style="width:100%;background:${color};"></div></div>
+          </div>
+          <div class="obs-lb-num">
+            <strong class="mono">${fmtNum(r.count)}</strong>
+            <span class="dim" style="font-size:11px;">${unit}</span>
+          </div>
+        </button>
+      `;
+    })
+    .join("");
+  return { html, matched: filtered.length, total };
+}
+
 export function renderHackersTab(params: {
   overview: HackersOverviewData | null;
   loading: boolean;
   error: string;
   window: HackerWindow;
   lbTab: HackerLbKind;
+  lbExpanded?: boolean;
+  lbLoading?: boolean;
+  lbFilter?: string;
+  lbFullRows?: unknown[] | null;
+  lbFullTotal?: number | null;
   rightTab?: "tax" | "subsystems";
   directory: HackerListItem[];
   dirSearch: string;
@@ -1069,6 +1234,9 @@ export function renderHackersTab(params: {
   dirSort: string;
 }): string {
   const { overview, loading, error, window: win, lbTab, directory, dirSearch, dirRole, dirSort } = params;
+  const lbExpanded = Boolean(params.lbExpanded);
+  const lbLoading = Boolean(params.lbLoading);
+  const lbFilter = params.lbFilter || "";
   const rightTab = params.rightTab || "tax";
   const windows = HACKER_WINDOWS;
 
@@ -1093,140 +1261,42 @@ export function renderHackersTab(params: {
   const meta = overview.syncMeta;
   const maxSubsys = Math.max(1, ...overview.subsystems.map((s) => s.commits));
 
-  const renderLeaderboardBody = (): string => {
-    if (lbTab === "committers") {
-      const rows = overview.leaderboards.committers;
-      const maxTot = Math.max(1, ...rows.map((r) => r.total));
-      return rows
-        .map((r, i) => {
-          const pctAll = Math.max(6, Math.round((r.total / maxTot) * 100));
-          const pctOthers = r.total > 0 ? Math.round((r.forOthers / r.total) * 100) : 0;
-          return `
-            <button type="button" class="obs-lb-row" data-open-hacker="${esc(r.slug)}">
-              <span class="lb-rank mono">${i + 1}</span>
-              <span class="obs-avatar" style="background:${avatarColor(r.name)};">${esc(personInitials(r.name))}</span>
-              <div class="obs-lb-info">
-                <div class="obs-lb-top">
-                  <strong>${esc(r.name)}</strong>
-                  ${roleBadge(r.role)}
-                  ${r.emailCount >= 2 ? `<span class="tag-micro" title="Unified across ${r.emailCount} email addresses">${r.emailCount} emails</span>` : ""}
-                </div>
-                <div class="obs-lb-bar-wrap" style="width:${pctAll}%;">
-                  <div class="obs-lb-bar-others" style="width:${pctOthers}%;" title="${r.forOthers} committed for other authors"></div>
-                  <div class="obs-lb-bar-own" style="flex:1;" title="${r.own} own commits"></div>
-                </div>
-              </div>
-              <div class="obs-lb-num">
-                <strong class="mono">${fmtNum(r.total)}</strong>
-                <span class="dim" style="font-size:11px;">${pctOthers}% for others</span>
-              </div>
-            </button>
-          `;
-        })
-        .join("");
-    }
-    if (lbTab === "rising") {
-      const rows = overview.leaderboards.rising;
-      if (rows.length === 0) return `<div class="empty-state">No first-time contributors recorded in this window.</div>`;
-      const maxTot = Math.max(1, ...rows.map((r) => r.totalActivity));
-      return rows
-        .map((r, i) => {
-          const rec = r.recent30d ?? 0;
-          const pri = r.prior30d ?? 0;
-          const delta = r.delta30d ?? rec - pri;
-          const pctAll = Math.max(8, Math.round((r.totalActivity / maxTot) * 100));
-          const roleSum = Math.max(1, r.authored + r.reviewed + r.reported);
-          const pAuth = Math.round((r.authored / roleSum) * 100);
-          const pRev = Math.round((r.reviewed / roleSum) * 100);
-          const pRep = Math.max(0, 100 - pAuth - pRev);
+  const topRows: unknown[] =
+    lbTab === "committers"
+      ? overview.leaderboards.committers
+      : lbTab === "rising"
+        ? overview.leaderboards.rising
+        : lbTab === "authors"
+          ? overview.leaderboards.authors
+          : lbTab === "reviewers"
+            ? overview.leaderboards.reviewers
+            : lbTab === "cve_reporters"
+              ? overview.cveLeaderboard2026?.reporters || []
+              : lbTab === "cve_authors"
+                ? overview.cveLeaderboard2026?.fixAuthors || []
+                : overview.leaderboards.reporters;
 
-          let momentumBadge = `<span class="tag-micro dim">→ steady</span>`;
-          if (rec > 0 && pri === 0) {
-            momentumBadge = `<span class="pill p-ok mono" style="font-size:10px;padding:1px 6px;" title="${rec} credits in last 30 days (brand new burst)">↗ +${rec} (30 d)</span>`;
-          } else if (delta > 0) {
-            momentumBadge = `<span class="pill p-ok mono" style="font-size:10px;padding:1px 6px;" title="${rec} credits in last 30 d vs ${pri} in prior 30 d">↗ +${delta} (30 d)</span>`;
-          } else if (delta < 0) {
-            momentumBadge = `<span class="tag-micro mono dim" title="${rec} credits in last 30 d vs ${pri} in prior 30 d">↘ ${delta} (30 d)</span>`;
-          }
+  const estFullTotal =
+    lbTab === "authors"
+      ? t.authors
+      : lbTab === "reviewers"
+        ? t.reviewers
+        : lbTab === "committers"
+          ? t.committers
+          : lbTab === "reporters"
+            ? t.reporters
+            : lbTab === "rising"
+              ? t.newHackers
+              : topRows.length;
 
-          return `
-        <button type="button" class="obs-lb-row" data-open-hacker="${esc(r.slug)}">
-          <span class="lb-rank mono">${i + 1}</span>
-          <span class="obs-avatar" style="background:${avatarColor(r.name)};">${esc(personInitials(r.name))}</span>
-          <div class="obs-lb-info">
-            <div class="obs-lb-top">
-              <strong>${esc(r.name)}</strong>
-              ${momentumBadge}
-              <span class="tag-micro">First seen ${esc(r.firstSeen)}</span>
-            </div>
-            <div class="obs-lb-bar-wrap" style="width:${pctAll}%;" title="${r.authored} authored · ${r.reviewed} reviewed · ${r.reported} reported">
-              ${pAuth > 0 ? `<div style="width:${pAuth}%;background:var(--viz-1);"></div>` : ""}
-              ${pRev > 0 ? `<div style="width:${pRev}%;background:var(--viz-2);"></div>` : ""}
-              ${pRep > 0 ? `<div style="width:${pRep}%;background:var(--viz-3);"></div>` : ""}
-            </div>
-            <div class="muted" style="font-size:11px;">${r.authored} authored · ${r.reviewed} reviewed · ${r.reported} reported</div>
-          </div>
-          <div class="obs-lb-num">
-            <strong class="mono">${fmtNum(r.totalActivity)}</strong>
-            <span class="dim" style="font-size:11px;">credits</span>
-          </div>
-        </button>
-      `;
-        })
-        .join("");
-    }
-    const rows =
-      lbTab === "authors"
-        ? overview.leaderboards.authors
-        : lbTab === "reviewers"
-          ? overview.leaderboards.reviewers
-          : lbTab === "cve_reporters"
-            ? overview.cveLeaderboard2026?.reporters || []
-            : lbTab === "cve_authors"
-              ? overview.cveLeaderboard2026?.fixAuthors || []
-              : overview.leaderboards.reporters;
-    if (rows.length === 0) return `<div class="empty-state">No credited entries recorded in this window.</div>`;
-    const maxCnt = Math.max(1, ...rows.map((r) => r.count));
-    const unit =
-      lbTab === "authors"
-        ? "commits"
-        : lbTab === "reviewers"
-          ? "reviews"
-          : lbTab === "cve_reporters"
-            ? "CVEs found"
-            : lbTab === "cve_authors"
-              ? "CVEs fixed"
-              : "bug reports";
-    const color =
-      lbTab === "authors" || lbTab === "cve_authors"
-        ? "var(--accent)"
-        : lbTab === "reviewers"
-          ? "var(--ok)"
-          : "var(--warn)";
-    return rows
-      .map((r, i) => {
-        const w = Math.max(5, Math.round((r.count / maxCnt) * 100));
-        return `
-          <button type="button" class="obs-lb-row" data-open-hacker="${esc(r.slug)}">
-            <span class="lb-rank mono">${i + 1}</span>
-            <span class="obs-avatar" style="background:${avatarColor(r.name)};">${esc(personInitials(r.name))}</span>
-            <div class="obs-lb-info">
-              <div class="obs-lb-top">
-                <strong>${esc(r.name)}</strong>
-                ${roleBadge(r.role)}
-                ${r.emailCount >= 2 ? `<span class="tag-micro">${r.emailCount} emails</span>` : ""}
-              </div>
-              <div class="obs-lb-bar-wrap" style="width:${w}%;"><div style="width:100%;background:${color};"></div></div>
-            </div>
-            <div class="obs-lb-num">
-              <strong class="mono">${fmtNum(r.count)}</strong>
-              <span class="dim" style="font-size:11px;">${unit}</span>
-            </div>
-          </button>
-        `;
-      })
-      .join("");
-  };
+  const activeLbRows = lbExpanded && params.lbFullRows ? params.lbFullRows : topRows;
+  const renderedLb = renderHackerLeaderboardRows({
+    lbTab,
+    rows: activeLbRows,
+    filter: lbExpanded ? lbFilter : "",
+  });
+  const canExpand = !lbExpanded && (topRows.length >= 50 || estFullTotal > topRows.length);
+  const fullTotalDisplay = params.lbFullTotal ?? renderedLb.total;
 
   const taxLeaders = overview.backpatchTaxLeaders || [];
   const mlByDay = overview.mailingListsByDay || [];
@@ -1297,123 +1367,175 @@ export function renderHackersTab(params: {
       </div>
     </div>
 
-    <!-- 1. Leaderboards + Maintainer load & Mailing list activity -->
-    <div class="grid2" style="margin-bottom:14px;align-items:start;">
+    <!-- 1. Full-width 2-column Leaderboards (Top 50 default + Show full list) -->
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>Leaderboards</h2>
+          <div class="dim" style="font-size:12px;">Click any contributor to open their full personal profile</div>
+        </div>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;">
+          <span class="dim mono" id="hacker-lb-count" style="font-size:11.5px;">${
+            lbExpanded
+              ? `Showing ${fmtNum(renderedLb.matched)} of ${fmtNum(fullTotalDisplay)} ranked`
+              : estFullTotal > topRows.length
+                ? `Top ${fmtNum(topRows.length)} of ${fmtNum(estFullTotal)}`
+                : `Showing all ${fmtNum(topRows.length)}`
+          }</span>
+          ${
+            canExpand
+              ? `<button type="button" class="btn btn-secondary btn-sm" data-hacker-lb-expand="1" ${lbLoading ? "disabled" : ""}>${
+                  lbLoading ? `<span class="inline-spinner" aria-hidden="true"></span> Loading…` : `Show full list ↓`
+                }</button>`
+              : lbExpanded
+                ? `<button type="button" class="btn btn-ghost btn-sm" data-hacker-lb-collapse="1">Show top 50 ↑</button>`
+                : ""
+          }
+        </div>
+      </div>
+      <div class="chips" role="tablist" aria-label="Leaderboard type">
+        <button type="button" class="chip ${lbTab === "authors" ? "active" : ""}" data-hacker-lb="authors">Authors</button>
+        <button type="button" class="chip ${lbTab === "reviewers" ? "active" : ""}" data-hacker-lb="reviewers">Reviewers</button>
+        <button type="button" class="chip ${lbTab === "committers" ? "active" : ""}" data-hacker-lb="committers">Committers</button>
+        <button type="button" class="chip ${lbTab === "reporters" ? "active" : ""}" data-hacker-lb="reporters">Bug reports</button>
+        <button type="button" class="chip ${lbTab === "cve_reporters" ? "active" : ""}" data-hacker-lb="cve_reporters">CVE hunters (2026)</button>
+        <button type="button" class="chip ${lbTab === "cve_authors" ? "active" : ""}" data-hacker-lb="cve_authors">CVE fix authors (2026)</button>
+        <button type="button" class="chip ${lbTab === "rising" ? "active" : ""}" data-hacker-lb="rising">Rising stars</button>
+      </div>
+      ${
+        lbExpanded
+          ? `
+        <div class="obs-lb-toolbar">
+          <div class="search-box" style="flex:1;margin-bottom:0;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="hacker-lb-filter" type="search" autocomplete="off" value="${esc(lbFilter)}" placeholder="Filter all ${fmtNum(fullTotalDisplay)} ranked contributors (keeps global rank)…" />
+          </div>
+          ${lbLoading ? `<span class="loading-pill"><span class="inline-spinner" aria-hidden="true"></span>Loading full list…</span>` : ""}
+        </div>
+      `
+          : ""
+      }
+      <div class="obs-lb-list obs-lb-grid${lbExpanded ? " obs-lb-expanded" : ""}" id="hacker-lb-list-mount">
+        ${renderedLb.html}
+      </div>
+      ${
+        canExpand || lbExpanded
+          ? `
+        <div class="obs-lb-footer">
+          <span class="dim" style="font-size:12px;">${
+            lbExpanded
+              ? `All ${fmtNum(fullTotalDisplay)} ranked contributors in ${esc(windows.find((w) => w.id === win)?.label || win)}`
+              : estFullTotal > topRows.length
+                ? `Showing top ${fmtNum(topRows.length)} of ${fmtNum(estFullTotal)} ranked in ${esc(windows.find((w) => w.id === win)?.label || win)}`
+                : `Showing top ${fmtNum(topRows.length)} in ${esc(windows.find((w) => w.id === win)?.label || win)}`
+          }</span>
+          ${
+            canExpand
+              ? `<button type="button" class="btn btn-secondary btn-sm" data-hacker-lb-expand="1" ${lbLoading ? "disabled" : ""}>${
+                  lbLoading ? `<span class="inline-spinner" aria-hidden="true"></span> Loading full list…` : `Show full list ↓`
+                }</button>`
+              : `<button type="button" class="btn btn-ghost btn-sm" data-hacker-lb-collapse="1">Collapse to top 50 ↑</button>`
+          }
+        </div>
+      `
+          : ""
+      }
+    </div>
+
+    <!-- 2. Balanced side-by-side: Maintainer load & Mailing list activity -->
+    <div class="grid2" style="margin-bottom:14px;align-items:stretch;">
       <div class="card" style="margin-bottom:0;">
         <div class="card-head">
           <div>
-            <h2>Leaderboards</h2>
-            <div class="dim" style="font-size:12px;">Click any contributor to open their full personal profile</div>
+            <h2>${rightTab === "tax" && taxLeaders.length > 0 ? "Maintainer backpatch and sponsorship load" : "Subsystem breakdown and 50% bus factor"}</h2>
+            <div class="dim" style="font-size:12px;">${
+              rightTab === "tax" && taxLeaders.length > 0
+                ? "How PG20 backpatches and security fixes shifted sponsorship load per committer (PG18 → PG20)"
+                : "Minimum committers covering half of each subsystem's commits in selected window"
+            }</div>
           </div>
         </div>
-        <div class="chips" role="tablist" aria-label="Leaderboard type">
-          <button type="button" class="chip ${lbTab === "authors" ? "active" : ""}" data-hacker-lb="authors">Authors</button>
-          <button type="button" class="chip ${lbTab === "reviewers" ? "active" : ""}" data-hacker-lb="reviewers">Reviewers</button>
-          <button type="button" class="chip ${lbTab === "committers" ? "active" : ""}" data-hacker-lb="committers">Committers</button>
-          <button type="button" class="chip ${lbTab === "reporters" ? "active" : ""}" data-hacker-lb="reporters">Bug reports</button>
-          <button type="button" class="chip ${lbTab === "cve_reporters" ? "active" : ""}" data-hacker-lb="cve_reporters">CVE hunters (2026)</button>
-          <button type="button" class="chip ${lbTab === "cve_authors" ? "active" : ""}" data-hacker-lb="cve_authors">CVE fix authors (2026)</button>
-          <button type="button" class="chip ${lbTab === "rising" ? "active" : ""}" data-hacker-lb="rising">Rising stars</button>
+        <div class="chips" role="tablist" aria-label="Maintainer view">
+          ${taxLeaders.length > 0 ? `<button type="button" class="chip ${rightTab === "tax" ? "active" : ""}" data-hacker-right-tab="tax">Maintainer load (PG18→PG20)</button>` : ""}
+          <button type="button" class="chip ${rightTab === "subsystems" || taxLeaders.length === 0 ? "active" : ""}" data-hacker-right-tab="subsystems">Subsystems and bus factor</button>
         </div>
-        <div class="obs-lb-list">
-          ${renderLeaderboardBody()}
-        </div>
-      </div>
-
-      <div style="display:flex;flex-direction:column;gap:14px;min-width:0;">
-        <div class="card" style="margin-bottom:0;">
-          <div class="card-head">
-            <div>
-              <h2>${rightTab === "tax" && taxLeaders.length > 0 ? "Maintainer backpatch and sponsorship load" : "Subsystem breakdown and 50% bus factor"}</h2>
-              <div class="dim" style="font-size:12px;">${
-                rightTab === "tax" && taxLeaders.length > 0
-                  ? "How PG20 backpatches and security fixes shifted sponsorship load per committer (PG18 → PG20)"
-                  : "Minimum committers covering half of each subsystem's commits in selected window"
-              }</div>
-            </div>
-          </div>
-          <div class="chips" role="tablist" aria-label="Maintainer view">
-            ${taxLeaders.length > 0 ? `<button type="button" class="chip ${rightTab === "tax" ? "active" : ""}" data-hacker-right-tab="tax">Maintainer load (PG18→PG20)</button>` : ""}
-            <button type="button" class="chip ${rightTab === "subsystems" || taxLeaders.length === 0 ? "active" : ""}" data-hacker-right-tab="subsystems">Subsystems and bus factor</button>
-          </div>
-          ${
-            rightTab === "tax" && taxLeaders.length > 0
-              ? `
-            <div class="table-scroll">
-              <table class="dm-table">
-                <thead>
-                  <tr>
-                    <th>Committer</th>
-                    <th class="num">PG18 spon %</th>
-                    <th class="num">PG19 spon %</th>
-                    <th class="num">PG20 spon %</th>
-                    <th class="num">PG20 BP</th>
-                    <th class="num">Sec</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${taxLeaders
-                    .map(
-                      (c) => `
-                    <tr>
-                      <td><button type="button" class="link-btn" data-open-hacker="${esc(c.slug)}">${esc(c.name)}</button></td>
-                      <td class="num mono dim">${c.spon18Pct}%</td>
-                      <td class="num mono dim">${c.spon19Pct}%</td>
-                      <td class="num mono" style="${c.spon20Pct >= 70 ? "color:var(--accent-t);font-weight:600;" : ""}">${c.spon20Pct}%</td>
-                      <td class="num mono"><strong>${c.bp20}</strong> <span class="dim">(${c.bp20Pct}%)</span></td>
-                      <td class="num mono" style="${c.sec20 >= 10 ? "color:var(--warn);font-weight:600;" : ""}">${c.sec20}</td>
-                    </tr>
-                  `,
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-            <div class="dim" style="font-size:11px;margin-top:8px;">
-              <strong>spon %</strong> = share of commits landed for other authors. <strong>Sec</strong> = PG20 <code class="mono">Security:</code> commits. See full PG11–PG20 charts in <button type="button" class="link-btn" data-goto-stats="1">Stats</button>.
-            </div>
-          `
-              : `
-            <div class="subsys-list">
-              ${overview.subsystems
-                .map((s) => {
-                  const w = Math.max(5, Math.round((s.commits / maxSubsys) * 100));
-                  const bf = s.busFactor ?? 1;
-                  const lowBusFactor = s.commits >= 20 && bf <= 2;
-                  return `
-                    <div class="subsys-row" style="cursor:default;">
-                      <div class="subsys-head">
-                        <span class="hbar-label">${esc(s.name)} ${lowBusFactor ? `<span class="tag-micro tag-wa" title="Bus factor ${bf}: ${bf} committer(s) landed ${s.bfCommits ?? 0}/${s.commits}">BF=${bf}</span>` : `<span class="tag-micro mono">BF=${bf}</span>`}</span>
-                        <span class="mono dim">${fmtNum(s.commits)} · ${s.authors} auth · ${s.committers} comm</span>
-                      </div>
-                      <div class="hbar-track"><div class="hbar-fill" style="width:${w}%;"></div></div>
-                    </div>
-                  `;
-                })
-                .join("")}
-            </div>
-          `
-          }
-        </div>
-
         ${
-          mlStacked
+          rightTab === "tax" && taxLeaders.length > 0
             ? `
-        <div class="card viz-card" style="margin-bottom:0;">
-          <div class="card-head">
-            <div>
-              <div class="viz-kicker">Mailing list activity (stacked by list)</div>
-              <h2 class="viz-headline">${esc(mlStacked.headline)}</h2>
-              <div class="dim" style="font-size:11.5px;margin-top:2px;">${esc(mlStacked.subline)}</div>
-            </div>
-            <button type="button" class="btn btn-ghost btn-sm" data-goto-lists="1">All lists →</button>
+          <div class="table-scroll">
+            <table class="dm-table">
+              <thead>
+                <tr>
+                  <th>Committer</th>
+                  <th class="num">PG18 spon %</th>
+                  <th class="num">PG19 spon %</th>
+                  <th class="num">PG20 spon %</th>
+                  <th class="num">PG20 BP</th>
+                  <th class="num">Sec</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${taxLeaders
+                  .map(
+                    (c) => `
+                  <tr>
+                    <td><button type="button" class="link-btn" data-open-hacker="${esc(c.slug)}">${esc(c.name)}</button></td>
+                    <td class="num mono dim">${c.spon18Pct}%</td>
+                    <td class="num mono dim">${c.spon19Pct}%</td>
+                    <td class="num mono" style="${c.spon20Pct >= 70 ? "color:var(--accent-t);font-weight:600;" : ""}">${c.spon20Pct}%</td>
+                    <td class="num mono"><strong>${c.bp20}</strong> <span class="dim">(${c.bp20Pct}%)</span></td>
+                    <td class="num mono" style="${c.sec20 >= 10 ? "color:var(--warn);font-weight:600;" : ""}">${c.sec20}</td>
+                  </tr>
+                `,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
           </div>
-          ${mlStacked.svg}
-        </div>
+          <div class="dim" style="font-size:11px;margin-top:8px;">
+            <strong>spon %</strong> = share of commits landed for other authors. <strong>Sec</strong> = PG20 <code class="mono">Security:</code> commits. See full PG11–PG20 charts in <button type="button" class="link-btn" data-goto-stats="1">Stats</button>.
+          </div>
         `
-            : ""
+            : `
+          <div class="subsys-list">
+            ${overview.subsystems
+              .map((s) => {
+                const w = Math.max(5, Math.round((s.commits / maxSubsys) * 100));
+                const bf = s.busFactor ?? 1;
+                const lowBusFactor = s.commits >= 20 && bf <= 2;
+                return `
+                  <div class="subsys-row" style="cursor:default;">
+                    <div class="subsys-head">
+                      <span class="hbar-label">${esc(s.name)} ${lowBusFactor ? `<span class="tag-micro tag-wa" title="Bus factor ${bf}: ${bf} committer(s) landed ${s.bfCommits ?? 0}/${s.commits}">BF=${bf}</span>` : `<span class="tag-micro mono">BF=${bf}</span>`}</span>
+                      <span class="mono dim">${fmtNum(s.commits)} · ${s.authors} auth · ${s.committers} comm</span>
+                    </div>
+                    <div class="hbar-track"><div class="hbar-fill" style="width:${w}%;"></div></div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `
         }
       </div>
+
+      ${
+        mlStacked
+          ? `
+      <div class="card viz-card" style="margin-bottom:0;">
+        <div class="card-head">
+          <div>
+            <div class="viz-kicker">Mailing list activity (stacked by list)</div>
+            <h2 class="viz-headline">${esc(mlStacked.headline)}</h2>
+            <div class="dim" style="font-size:11.5px;margin-top:2px;">${esc(mlStacked.subline)}</div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-goto-lists="1">All lists →</button>
+        </div>
+        ${mlStacked.svg}
+      </div>
+      `
+          : ""
+      }
     </div>
     </div>
     </section>

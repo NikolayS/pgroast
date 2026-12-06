@@ -1415,5 +1415,16 @@ describe("pgroast-web public companion API & security gates", () => {
     const detailEntry = await db.getEntry(9301);
     expect(detailEntry?.verdict).toBe("NO-FUNDAMENTAL-OBJECTION");
     expect(detailEntry?.confidence).toBe("high");
+
+    // 10. Full leaderboard endpoint (/api/v1/hackers/leaderboard) returns ranked list + rejects invalid kind
+    const lbOk = await req("/api/v1/hackers/leaderboard?window=PG20&kind=authors");
+    expect(lbOk.status).toBe(200);
+    expect(lbOk.headers.get("etag")).toBeTruthy();
+    const lbData = (await lbOk.json()) as { window: string; kind: string; total: number; rows: unknown[] };
+    expect(lbData.window).toBe("PG20");
+    expect(lbData.kind).toBe("authors");
+    expect(Array.isArray(lbData.rows)).toBe(true);
+    const lbBad = await req("/api/v1/hackers/leaderboard?window=PG20&kind=bogus");
+    expect(lbBad.status).toBe(400);
   });
 });
