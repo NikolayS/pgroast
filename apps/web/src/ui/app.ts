@@ -1234,7 +1234,7 @@ function navigateToTab(tab: TabId, pushHistory = true, hash = ""): void {
                   : tab === "about"
                     ? "About PgRoast — What Roasting Postgres Patches Means"
                     : tab === "connect"
-                      ? "Setup Backoffice & Publish Token — PgRoast"
+                      ? "Backoffice & CLI — PgRoast"
                       : tab === "coordination"
                         ? "Team Coordination — PgRoast"
                         : HOME_PAGE_TITLE;
@@ -2446,11 +2446,11 @@ function renderPatchPage(): string {
             <div class="collab-cta">
               <div style="font-weight:600;font-size:13.5px;">Roast CF ${cfId} with your own AI</div>
               <div class="muted" style="font-size:12.5px;line-height:1.5;">
-                No account or Backoffice needed to try locally: run <code class="mono">npx pgroast@latest ${cfId} --level light</code> (uses your local Claude, Codex, or agy login). Save a publish token once via <code class="mono">npx pgroast@latest login</code> to share findings here.
+                No account or Backoffice needed to try locally: run <code class="mono">npx pgroast@latest ${cfId} --level light</code> (uses your local Claude, Codex, Antigravity, OpenCode, or Cursor login), then share with <code class="mono">npx pgroast@latest publish ./pgroast-out/cf-${cfId}</code> (0 extra AI tokens; opens browser once for GitHub/Google).
               </div>
               <div class="row" style="gap:8px;margin-top:2px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-primary btn-sm" id="patch-goto-quickstart-btn">5-Min CLI Tutorial →</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-goto-connect="1">Sign in / Setup Backoffice →</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-goto-connect="1">Backoffice &amp; CLI →</button>
               </div>
             </div>
           </div>
@@ -4177,6 +4177,13 @@ function render(): void {
       if (cmd === "roast") {
         const fl = flavour === "auto-by-subsystem" ? "default" : flavour;
         built = `${envPrefix}npx pgroast@latest ${target} --backend ${backend} --level ${level} --flavour ${fl}${focusFlag}`;
+      } else if (cmd === "prepare") {
+        const fl = flavour === "auto-by-subsystem" ? "default" : flavour;
+        built = `npx pgroast@latest prepare ${target} --level ${level} --flavour ${fl}${focusFlag}`;
+      } else if (cmd === "login") {
+        built = `npx pgroast@latest login`;
+      } else if (cmd === "logout") {
+        built = `npx pgroast@latest logout`;
       } else if (cmd === "contribute") {
         const qb = backend === "dual" ? "claude" : backend;
         built = `npx pgroast@latest contribute --once --backend ${qb}${baseModel ? ` --model ${baseModel}` : ""}${effort ? ` --effort ${effort}` : ""} --flavour ${flavour} --level ${level} --publish`;
@@ -4191,7 +4198,7 @@ function render(): void {
       } else if (cmd === "bugs") {
         built = `${envPrefix}npx pgroast@latest bugs --days 14 --limit 30 --backend ${backend}`;
       } else {
-        built = `PGROAST_PUBLISH_TOKEN=pgroast_pub_YOUR_TOKEN npx pgroast@latest publish ./pgroast-out/cf-${target}/roast.json`;
+        built = `npx pgroast@latest publish ./pgroast-out/cf-${target}`;
       }
       const outEl = document.getElementById("pg-cli-output");
       if (outEl) outEl.textContent = built;

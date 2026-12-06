@@ -320,9 +320,10 @@ export function renderDocsTab(params: {
     { cmd: "npx pgroast@latest 7388 --level medium --flavour edge-case-hunter", desc: "Code-aware roast: idea scrutiny + C/H/SQL diffs + git apply + meson compile + targeted tests" },
     { cmd: 'npx pgroast@latest 7388 --level dark --focus "Check WAL crash safety, lock ordering, and standby replay"', desc: "Steered roast: guide all 7 angles, Critic, and Dark live Postgres SQL tests toward specific risk areas (repeatable --focus or --focus-file notes.md)" },
     { cmd: "npx pgroast@latest --self --proposal draft.txt --patch 0001.patch", desc: "Pre-check your own draft proposal privately before posting to pgsql-hackers" },
-    { cmd: "npx pgroast@latest login --token <pgroast_pub_...>", desc: "Save your publish-only token once in ~/.pgroast/auth.json (mode 0600) so npx pgroast@latest recognizes you" },
-    { cmd: "npx pgroast@latest whoami", desc: "Show your saved publish token status and target hub" },
-    { cmd: "npx pgroast@latest publish ./pgroast-out/cf-7388/roast.json", desc: "Run the confidentiality gate and publish a sanitized roast under your handle" },
+    { cmd: "npx pgroast@latest login", desc: "Connect CLI to pgroast.dev via GitHub/Google OAuth (opens browser automatically — zero copy-paste; pass --token on SSH)" },
+    { cmd: "npx pgroast@latest whoami", desc: "Show your connected handle, auth method (GitHub/Google), and live verification status" },
+    { cmd: "npx pgroast@latest logout", desc: "Disconnect CLI and remove saved credentials from ~/.pgroast/auth.json" },
+    { cmd: "npx pgroast@latest publish ./pgroast-out/cf-7388", desc: "Upload an existing local roast (0 AI tokens burned; runs confidentiality gate first)" },
     { cmd: "npx pgroast@latest pushback 7388", desc: "Read an entire long-stuck thread and extract blocking objections with quotes" },
     { cmd: "npx pgroast@latest batch 62 --out ./out/cf62 --status open --limit 10 --concurrency 3", desc: "Resumably roast open entries of CommitFest #62 in parallel; stops cleanly on quota limit" },
     { cmd: "npx pgroast@latest shortlist ./out/cf62 --pg-repo ~/postgres", desc: "Rank shortlisted and closing candidates with git-log subsystem expert routing" },
@@ -362,7 +363,7 @@ export function renderDocsTab(params: {
             <strong>No Bun, no Backoffice, no account, and nothing leaves your machine.</strong> You only need <strong>Node.js &ge; 18 (<code class="mono">npx</code>)</strong> and either one logged-in AI CLI (<code class="mono">claude</code>, <code class="mono">codex</code>, <code class="mono">agy</code>, <code class="mono">opencode</code>, or <code class="mono">cursor</code>) or <code class="mono">npx pgroast@latest prepare</code> inside Cursor IDE.
           </div>
         </div>
-        <span class="pill p-ok">Uses your Claude / Codex login · Zero API keys</span>
+        <span class="pill p-ok">Uses your existing AI CLI login · Zero API keys</span>
       </div>
 
       <div class="sheet-callout" style="margin-bottom:14px;">
@@ -428,17 +429,17 @@ export function renderDocsTab(params: {
         <div class="qs-step" id="identity-auth">
           <div class="qs-step-head">
             <span class="intro-num">4</span>
-            <strong>Publish in one command</strong>
+            <strong>Connect &amp; publish (0 extra AI tokens)</strong>
           </div>
           <p class="muted" style="font-size:12.5px;margin:0;line-height:1.5;">
-            Add <code class="mono">--publish</code> to any roast. On your first run, <code class="mono">pgroast</code> signs you in automatically and saves your publish-only token in <code class="mono">~/.pgroast/auth.json</code> (mode <code class="mono">0600</code>) — zero manual token copying:
+            Upload the roast from Step 2 without re-running your AI CLI. On first run, it opens your browser for GitHub/Google authorization automatically and saves <code class="mono">~/.pgroast/auth.json</code> (<code class="mono">0600</code>) — zero copy-paste:
           </p>
           <div class="qs-cmd">
-            <code class="mono">npx pgroast@latest 7388 --level light --publish</code>
-            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast@latest 7388 --level light --publish">Copy</button>
+            <code class="mono">npx pgroast@latest publish ./pgroast-out/cf-7388</code>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-snippet="npx pgroast@latest publish ./pgroast-out/cf-7388">Copy</button>
           </div>
           <div class="dim" style="font-size:11.5px;">
-            Check your saved handle with <code class="mono">npx pgroast@latest whoami</code>, or change it with <code class="mono">npx pgroast@latest login --handle &lt;name&gt;</code>.
+            Connect upfront with <code class="mono">npx pgroast@latest login</code>, inspect with <code class="mono">npx pgroast@latest whoami</code>, disconnect with <code class="mono">npx pgroast@latest logout</code>, or add <code class="mono">--publish</code> to future roasts.
           </div>
         </div>
       </div>
@@ -456,7 +457,7 @@ export function renderDocsTab(params: {
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" data-copy-bo-prompt="1">Copy AI Agent Prompt</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-docs-nav="connect">Open Setup &amp; Token →</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-docs-nav="connect">Open Backoffice &amp; CLI →</button>
         </div>
       </div>
       <pre class="agent-prompt-pre mono">${esc(buildBackofficeInstallPrompt(origin))}</pre>
@@ -474,19 +475,22 @@ export function renderDocsTab(params: {
           <h2>CLI Playground (<code class="mono">npx pgroast@latest</code>)</h2>
           <div class="dim" style="font-size:12px;">Pick a task, AI CLI, roast level (every level starts with idea &amp; design scrutiny), and flavour — copy the exact runnable command.</div>
         </div>
-        <span class="pill p-ok">Uses your Claude / Codex / agy login</span>
+        <span class="pill p-ok">5 AI CLIs + Zero-CLI IDE mode</span>
       </div>
       <div class="quota-preview-controls" style="margin-bottom:10px;">
         <label>
           <span class="dim" style="font-size:11px;display:block;margin-bottom:3px;">Command</span>
           <select id="pg-cli-cmd">
             <option value="roast" selected>Roast 1 patch (local only)</option>
+            <option value="prepare">Zero-CLI IDE prepare (Cursor / Windsurf)</option>
+            <option value="publish">Publish existing local roast (0 AI tokens)</option>
+            <option value="login">Connect CLI to pgroast.dev (login)</option>
+            <option value="logout">Disconnect CLI (logout)</option>
             <option value="contribute">Quota auto-contribute (--once)</option>
             <option value="batch">Bulk CommitFest batch</option>
             <option value="pushback">Pushback thread archaeology</option>
             <option value="shortlist">Shortlist &amp; closing report</option>
             <option value="bugs">pgsql-bugs production triage</option>
-            <option value="publish">Publish local roast.json</option>
           </select>
         </label>
         <label>
@@ -541,7 +545,7 @@ export function renderDocsTab(params: {
         <button type="button" class="btn btn-primary btn-sm" id="pg-cli-copy-btn">Copy</button>
       </div>
       <div class="dim" style="font-size:11.5px;margin-top:6px;">
-        Tip: <code class="mono">npx pgroast@latest</code> and <code class="mono">bunx pgroast</code> work identically without installing globally. Run <code class="mono">npx pgroast@latest login --token …</code> once to save your publishing identity in <code class="mono">~/.pgroast/auth.json</code>.
+        Tip: <code class="mono">npx pgroast@latest</code> always runs the latest release without installing globally. Run <code class="mono">npx pgroast@latest login</code> (opens browser once — zero copy-paste), <code class="mono">npx pgroast@latest whoami</code>, or <code class="mono">npx pgroast@latest logout</code> to manage your frontoffice connection.
       </div>
     </section>
 

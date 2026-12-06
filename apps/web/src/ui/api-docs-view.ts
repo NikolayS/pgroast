@@ -173,7 +173,7 @@ export const API_ENDPOINTS: ApiEndpointDef[] = [
     auth: "bearer",
     summary: "Publishes a sanitized roast from your local CLI or Personal Backoffice. Protected by a Bearer publish-only token and the server-side Public-Confidentiality Hard Gate (blocks secrets, cookies, and local paths with HTTP 422).",
     params: [],
-    cliExample: "PGROAST_PUBLISH_TOKEN=pgroast_pub_YOUR_TOKEN npx pgroast@latest publish ./out/cf-7508/roast.json",
+    cliExample: "npx pgroast@latest publish ./pgroast-out/cf-7508",
     samplePostBody: {
       cf_id: 7508,
       backend: "codex",

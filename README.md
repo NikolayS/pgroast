@@ -185,12 +185,15 @@ Inside `http://127.0.0.1:3432`, open **Settings** to point **Public Companion UR
 
 ## Get started
 
-With npm (the package starts Bun for you; `bunx pgroast@latest` works the same way):
+With npm (Node.js >= 18; no Bun, no Postgres, and no git clone required — `bunx pgroast@latest` works the same way):
 
 ```
-npx pgroast@latest init-db               # once: creates the database "pgroast" and loads the index
-npx pgroast@latest doctor                # checks both CLIs and their login
+npx pgroast@latest init                  # guided setup (detects AI CLI & Postgres or zero-DB mode)
+npx pgroast@latest doctor                # checks installed AI CLIs (claude, codex, agy, opencode, cursor)
 npx pgroast@latest <cf-id|thread-url>    # results go to ./pgroast-out/<name>/
+npx pgroast@latest publish ./pgroast-out/cf-<id>  # publish (0 AI tokens; opens browser OAuth on first run)
+npx pgroast@latest login                 # connect CLI to pgroast.dev (or `whoami` / `logout`)
+npx pgroast@latest prepare <cf-id>       # zero-CLI IDE mode: writes PROMPT.md for Cursor/Windsurf chat
 ```
 
 From a clone:
@@ -240,7 +243,7 @@ pgroast batch 62 --out ../pgroast-2026-nov --status "Needs review" --concurrency
 | `--before YYYY-MM-DD` | read only messages before the date (UTC); also the precedent cutoff |
 | `--hint TEXT` | directed precedent lookup |
 | `--out DIR` | output directory; default `./pgroast-out/<slug>` (npm) or `out/<slug>` (clone) |
-| `--backend claude\|codex\|agy\|dual` | which installed CLI runs the model |
+| `--backend claude\|codex\|agy\|opencode\|cursor\|dual` | which installed CLI runs the model |
 | `--roast-level light\|medium\|dark` | verification depth: `light` (idea, thread & 2,547 precedents), `medium` (+ C/H/SQL diffs, `git apply`, `meson compile`, targeted tests), `dark` (+ live patched Postgres SQL stress & reflection) |
 | `--flavour NAME` | Fictional AI reviewer archetype (`default` House Blend, `edge-case-hunter`, `spec-lawyer`, `systems-architect`, `perf-hawk`, `storage-skeptic`, `index-specialist`, `production-dba`) |
 | `--focus TEXT` | Extra steering prompt to scrutinize specific risk areas deeply (aliases `--steer`, `--prompt`; repeatable). Feeds all 7 angles, Critic, Dark reflection, Synthesizer, and Dark live SQL stress planner |

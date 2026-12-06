@@ -1283,7 +1283,7 @@ export async function createWebHandler(opts?: {
               "",
               "## How PgRoast works",
               "",
-              "- **Humans + AIs together:** Reviewers run a private local Backoffice (`apps/local`) with their own AI CLIs (Claude, Codex, Gemini/agy, or cross-family dual mode) to pre-review CommitFest entries or their own draft patches (`pgroast --self`), then explicitly publish sanitized roasts to this public hub.",
+              "- **Humans + AIs together:** Reviewers run `npx pgroast@latest` or the optional local Backoffice (`apps/local`) with their own AI CLIs (`claude`, `codex`, `agy`, `opencode`, `cursor`, `dual`, or zero-CLI `npx pgroast@latest prepare` inside Cursor IDE) to pre-review CommitFest entries or their own draft patches (`--self`), then connect via GitHub/Google OAuth (`npx pgroast@latest login` / `logout` / `whoami`) and publish sanitized roasts (`npx pgroast@latest publish`) to this public hub.",
               "- **Roast levels (Verification Depth):** `light` (idea, thread, and 2,547 historical precedents only; no code read, no compile), `medium` (reads C/H/SQL diffs + surrounding postgres.git context, runs `git apply`, incremental `meson compile -Dcassert=true`, and targeted `meson test`), `dark` (everything in `medium` plus boots a throwaway patched Postgres cluster over Unix socket, runs adversarial pure-SQL stress tests and `EXPLAIN (ANALYZE, BUFFERS)` checks via `psql`, inspects `postgres.log` for crashes/TRAP/PANIC, and runs a reflection pass).",
               "- **Reviewer archetypes:** `default` (House Blend), `edge-case-hunter` (The Edge-Case Hunter), `spec-lawyer` (The Spec Lawyer), `systems-architect` (The Systems Architect), `perf-hawk` (The Perf Hawk), `storage-skeptic` (The Storage Skeptic), `index-specialist` (The Index Specialist), `production-dba` (The Production DBA). Fictional engineering focus personas — never human committers (AI makes mistakes all the time). Every report and roast records its roast level and archetype.",
               "- **Human ownership:** AI roasts are never final committer verdicts and nothing is auto-posted. A human reviewer takes ownership of a patch, verifies the code and thread, and sends their own review to `pgsql-hackers`.",
@@ -1409,7 +1409,7 @@ export async function createWebHandler(opts?: {
         },
         "/connect": {
           canonicalPath: "/connect",
-          title: "Setup Backoffice & Publish Token — PgRoast",
+          title: "Backoffice & CLI — PgRoast",
           desc: "Connect your local CLI or Personal Backoffice to publish sanitized Postgres patch roasts.",
         },
         "/coordination": {

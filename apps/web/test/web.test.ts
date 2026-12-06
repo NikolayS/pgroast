@@ -958,7 +958,7 @@ describe("pgroast-web public companion API & security gates", () => {
     const entriesHtml = await (await req("/entries")).text();
     expect(entriesHtml).toContain("CommitFest Entries — PgRoast");
     const connectHtml = await (await req("/connect")).text();
-    expect(connectHtml).toContain("Setup Backoffice &amp; Publish Token — PgRoast");
+    expect(connectHtml).toContain("Backoffice &amp; CLI — PgRoast");
   });
 
   test("Mailing Lists Archive: catalog/since/mbox parsers, unified hacker linking, APIs, and /lists SSR", async () => {
