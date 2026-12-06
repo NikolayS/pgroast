@@ -85,6 +85,22 @@ export interface AuthorBeeswarmDot {
   subsystem: string;
 }
 
+export interface RfcNoCommitterRow {
+  cf_id: number;
+  title: string;
+  verdict: string;
+  authors: string;
+  authorSlug: string | null;
+  subsystem: string;
+  score: number;
+}
+
+export interface OpenLeaderboardPerson {
+  name: string;
+  slug: string | null;
+  count: number;
+}
+
 export interface CalibrationRow {
   verdict: string;
   committed: number;
@@ -131,6 +147,7 @@ export interface StatsOverviewData {
   statusVsEvidence: {
     committerWarnings: TriageTableRow[];
     cleanPickups: TriageTableRow[];
+    rfcNoCommitter: RfcNoCommitterRow[];
   };
   darkMatrix: DarkMatrixRow[];
   loadVsCapacity: LoadVsCapacityRow[];
@@ -253,6 +270,11 @@ export interface StatsOverviewData {
       open: number;
       committed: number;
     }>;
+    openLeaderboards: {
+      authors: OpenLeaderboardPerson[];
+      reviewers: OpenLeaderboardPerson[];
+      committers: OpenLeaderboardPerson[];
+    };
   };
   traffic: {
     total: number;
@@ -828,8 +850,36 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
   const queueUnits: QueueUnitPatch[] = [];
   const committerWarnings: TriageTableRow[] = [];
   const cleanPickups: TriageTableRow[] = [];
+  const rfcNoCommitter: RfcNoCommitterRow[] = [];
   const productionHits: TriageTableRow[] = [];
   const beeswarmDots: AuthorBeeswarmDot[] = [];
+  const openAuthorMap = new Map<string, OpenLeaderboardPerson>();
+  const openReviewerMap = new Map<string, OpenLeaderboardPerson>();
+  const openCommitterMap = new Map<string, OpenLeaderboardPerson>();
+
+  const bumpOpenPeople = (rawField: string, target: Map<string, OpenLeaderboardPerson>) => {
+    const raw = (rawField || "").trim();
+    if (!raw || raw === "—") return;
+    const seen = new Set<string>();
+    for (const part of raw.split(/,\s*/)) {
+      const clean = part.replace(/\s*\([^)]*\)\s*/g, "").trim();
+      if (clean.length < 2 || clean === "—") continue;
+      const matched = personByName.get(normNameKey(clean));
+      const key = matched ? `slug:${matched.slug}` : `raw:${normNameKey(clean)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cur = target.get(key);
+      if (cur) {
+        cur.count++;
+      } else {
+        target.set(key, {
+          name: matched ? matched.canonicalName : clean,
+          slug: matched ? matched.slug : null,
+          count: 1,
+        });
+      }
+    }
+  };
 
   const calMap = new Map<string, CalibrationRow>();
   for (const vk of VERDICT_KEYS.slice(0, 4)) {
@@ -1065,6 +1115,23 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
       cleanPickups.push(makeTriageRow(isDark ? "Dark verified" : ops.length > 0 ? "Light verified" : "Baseline clean"));
     }
 
+    if (!closed) {
+      bumpOpenPeople(e.authors, openAuthorMap);
+      bumpOpenPeople(e.reviewers, openReviewerMap);
+      bumpOpenPeople(e.committer, openCommitterMap);
+      if (isRfc && !(e.committer || "").trim()) {
+        rfcNoCommitter.push({
+          cf_id: cfId,
+          title: e.title,
+          verdict: effVerdict,
+          authors: (e.authors || "").trim() || authorDisplay,
+          authorSlug,
+          subsystem: sub,
+          score: Number(e.recommended_score || 0),
+        });
+      }
+    }
+
     if (e.seen_in_production) {
       productionHits.push(makeTriageRow(st));
     }
@@ -1164,6 +1231,12 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
       b.cf_id - a.cf_id,
   );
 
+  rfcNoCommitter.sort((a, b) => b.score - a.score || b.cf_id - a.cf_id);
+  const topOpenLeaderboard = (m: Map<string, OpenLeaderboardPerson>, limit = 10): OpenLeaderboardPerson[] =>
+    Array.from(m.values())
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, limit);
+
   // Build Review Load vs Committer Capacity (1-to-1 join with pg_commits 12-month active committers!)
   const commitSubMap = new Map(
     commitSubRows.map((r) => [String(r.subsystem), { commits: Number(r.commits || 0), committers: Number(r.committers || 0) }]),
@@ -1258,6 +1331,7 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
     statusVsEvidence: {
       committerWarnings: committerWarnings.slice(0, 14),
       cleanPickups: cleanPickups.slice(0, 14),
+      rfcNoCommitter: rfcNoCommitter.slice(0, 30),
     },
     darkMatrix,
     loadVsCapacity,
@@ -1338,6 +1412,11 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
         .sort((a, b) => b.total - a.total || b.dark - a.dark)
         .slice(0, 20),
       roleDistribution,
+      openLeaderboards: {
+        authors: topOpenLeaderboard(openAuthorMap, 10),
+        reviewers: topOpenLeaderboard(openReviewerMap, 10),
+        committers: topOpenLeaderboard(openCommitterMap, 10),
+      },
     },
     traffic: {
       total: pvSummary.total,

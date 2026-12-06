@@ -1063,7 +1063,7 @@ describe("pgroast-web public companion API & security gates", () => {
         closedBreakdown: { committed: number; moved: number; withdrawn: number; rejected: number; returned: number };
       };
       queueUnits: Array<{ cf_id: number; col: string; verdict: string }>;
-      statusVsEvidence: { committerWarnings: unknown[]; cleanPickups: unknown[] };
+      statusVsEvidence: { committerWarnings: unknown[]; cleanPickups: unknown[]; rfcNoCommitter: unknown[] };
       darkMatrix: Array<{ cf_id: number; breakRank: number }>;
       loadVsCapacity: Array<{ subsystem: string; openTotal: number; committers12m: number }>;
       authorBeeswarm: { dots: unknown[]; matchedCount: number; firstTimerCount: number };
@@ -1073,7 +1073,11 @@ describe("pgroast-web public companion API & security gates", () => {
       subsystems: unknown[];
       kindComparison: unknown[];
       verification: { byModel: unknown[]; radar: Record<string, unknown[]> };
-      contributors: { authors: unknown[]; roasters: unknown[] };
+      contributors: {
+        authors: unknown[];
+        roasters: unknown[];
+        openLeaderboards: { authors: unknown[]; reviewers: unknown[]; committers: unknown[] };
+      };
       traffic: { total: number; timeline: unknown[] };
     };
     expect(data.totals.total).toBeGreaterThanOrEqual(1);
@@ -1081,6 +1085,10 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(data.queueUnits.length).toBe(data.totals.total);
     expect(Array.isArray(data.statusVsEvidence.committerWarnings)).toBe(true);
     expect(Array.isArray(data.statusVsEvidence.cleanPickups)).toBe(true);
+    expect(Array.isArray(data.statusVsEvidence.rfcNoCommitter)).toBe(true);
+    expect(Array.isArray(data.contributors.openLeaderboards.authors)).toBe(true);
+    expect(Array.isArray(data.contributors.openLeaderboards.reviewers)).toBe(true);
+    expect(Array.isArray(data.contributors.openLeaderboards.committers)).toBe(true);
     expect(Array.isArray(data.darkMatrix)).toBe(true);
     expect(Array.isArray(data.loadVsCapacity)).toBe(true);
     expect(data.authorBeeswarm.dots.length).toBe(data.totals.open);

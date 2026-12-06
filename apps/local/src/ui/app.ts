@@ -20,12 +20,11 @@ import type {
   RoastRunRecord,
   SavedSearchRecord,
   ShortlistEntry,
-  StatsReport,
   Top50RejectEntry,
   WorkItemRecord,
 } from "../types.ts";
 
-type ViewId = "shortlist" | "stats" | "explorer" | "workbench" | "bugs" | "work_items" | "jobs" | "settings";
+type ViewId = "shortlist" | "explorer" | "workbench" | "bugs" | "work_items" | "jobs" | "settings";
 type WorkbenchTab = "roast" | "diff" | "build" | "reply" | "cf_fork";
 
 interface PatchDiffFileUi {
@@ -83,8 +82,6 @@ interface AppState {
   explorerSort: string;
   savedSearchPresets: Array<{ id: string; name: string; query: string; description: string }>;
   customSavedSearches: SavedSearchRecord[];
-
-  statsReport: StatsReport | null;
 
   selectedCfId: number | null;
   workbenchTab: WorkbenchTab;
@@ -214,7 +211,6 @@ interface AppState {
 
   loading: {
     shortlist: boolean;
-    stats: boolean;
     explorer: boolean;
     detail: boolean;
     bugs: boolean;
@@ -266,8 +262,6 @@ const state: AppState = {
   explorerSort: "score",
   savedSearchPresets: [],
   customSavedSearches: [],
-
-  statsReport: null,
 
   selectedCfId: null,
   workbenchTab: "roast",
@@ -337,7 +331,6 @@ const state: AppState = {
 
   loading: {
     shortlist: true,
-    stats: false,
     explorer: false,
     detail: false,
     bugs: false,
@@ -1226,22 +1219,6 @@ async function loadShortlist(): Promise<void> {
   }
 }
 
-async function loadStats(): Promise<void> {
-  state.loading.stats = true;
-  state.loadingMessage = "Computing CommitFest & Roast analytics…";
-  setTopProgress();
-  if (!state.statsReport) render();
-  try {
-    state.statsReport = await api<StatsReport>("/api/stats");
-  } catch (err) {
-    toastError(err);
-  } finally {
-    state.loading.stats = false;
-    setTopProgress();
-    render();
-  }
-}
-
 async function loadSavedSearches(): Promise<void> {
   try {
     const res = await api<{
@@ -1529,10 +1506,6 @@ const VIEW_META: Record<ViewId, { title: string; subtitle: string }> = {
     title: "Shortlist & Triage",
     subtitle: "Top 20 CommitFest Shortlist + Top 50 Worth Closing / Rethinking (open entries)",
   },
-  stats: {
-    title: "Stats & Insights",
-    subtitle: "CommitFest coverage, CF Status × Verdict matrix, novelty & reviewer bottlenecks",
-  },
   explorer: {
     title: "CommitFest Explorer",
     subtitle: "Saved searches, structured query syntax, novelty signals, stars, tags & CFBot status",
@@ -1575,7 +1548,6 @@ async function switchView(view: ViewId): Promise<void> {
   updateNavUi();
   render();
   if (view === "shortlist") await loadShortlist();
-  else if (view === "stats") await loadStats();
   else if (view === "explorer") {
     if (state.savedSearchPresets.length === 0) void loadSavedSearches();
     await loadEntries();
@@ -1840,296 +1812,6 @@ function renderShortlistView(): string {
         </table>
       </div>
     `
-    }
-  `;
-}
-
-function renderHbarRows(
-  rows: Array<{ label: string; count: number; color?: string; query?: string }>,
-  maxVal?: number,
-): string {
-  const max = maxVal ?? Math.max(1, ...rows.map((r) => r.count));
-  if (rows.length === 0) return `<div class="muted" style="font-size:12px;">No data yet.</div>`;
-  return `
-    <div class="hbar-list">
-      ${rows
-        .map((r) => {
-          const pct = Math.max(r.count > 0 ? 3 : 0, Math.round((r.count / max) * 100));
-          return `
-        <div class="hbar-row ${r.query ? "clickable" : ""}" ${r.query ? `data-stats-query="${esc(r.query)}"` : ""} title="${esc(r.label)}: ${r.count}">
-          <span class="hbar-label">${esc(r.label)}</span>
-          <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;${r.color ? `background:${r.color};` : ""}"></div></div>
-          <span class="mono muted" style="text-align:right;">${r.count}</span>
-        </div>
-      `;
-        })
-        .join("")}
-    </div>
-  `;
-}
-
-function renderStatsView(): string {
-  const r = state.statsReport;
-  if (state.loading.stats && !r) {
-    return renderLoader(state.loadingMessage || "Computing CommitFest & Roast statistics…");
-  }
-  if (!r) {
-    return `<div class="empty-state">No statistics available yet. Sync a CommitFest or import roasts first.</div>`;
-  }
-
-  const pct = (num: number, den: number) => (den > 0 ? Math.round((num / den) * 100) : 0);
-  const roastCovPct = pct(r.totals.roasted, r.totals.total);
-  const openRoastPct = pct(r.totals.openRoasted, r.totals.open);
-  const novelRate = pct(r.novelty.entriesWithNovel, Math.max(1, r.totals.roasted));
-
-  const segColors: Record<string, string> = {
-    "NO-FUNDAMENTAL-OBJECTION": "var(--ok)",
-    "NEEDS-COMMITTER-EYES": "var(--accent)",
-    "NEEDS-DESIGN-DISCUSSION": "var(--warn)",
-    "LIKELY-REJECT": "var(--danger)",
-    UNROASTED: "var(--text-dim)",
-  };
-
-  return `
-    <div class="toolbar" style="justify-content:space-between;">
-      <div class="muted" style="font-size:12px;">
-        Computed across <strong>${r.totals.total}</strong> entries (${r.totals.open} open, ${r.totals.closed} closed) · ${r.bugs.total} triaged <code>pgsql-bugs</code>
-      </div>
-      <div class="inline-row">
-        <button class="btn btn-secondary btn-sm" id="stats-refresh-btn">Refresh Stats</button>
-      </div>
-    </div>
-
-    <div class="kpi-grid">
-      <div class="kpi-card" data-stats-query="status:open">
-        <div class="kpi-label">Open / Total Entries</div>
-        <div class="kpi-value">${r.totals.open} <span class="dim" style="font-size:15px;font-weight:500;">/ ${r.totals.total}</span></div>
-        <div class="dim" style="font-size:11px;margin-top:2px;">${r.totals.closed} closed/committed</div>
-      </div>
-      <div class="kpi-card" data-stats-query="status:open is:unroasted">
-        <div class="kpi-label">Roast Coverage</div>
-        <div class="kpi-value" style="color:var(--accent)">${roastCovPct}%</div>
-        <div class="dim" style="font-size:11px;margin-top:2px;">${r.totals.openRoasted}/${r.totals.open} open (${openRoastPct}%) · ${r.totals.openUnroasted} unroasted</div>
-      </div>
-      <div class="kpi-card" data-stats-query="status:open has:novel">
-        <div class="kpi-label">Novel Findings Rate</div>
-        <div class="kpi-value" style="color:var(--purple)">${novelRate}%</div>
-        <div class="dim" style="font-size:11px;margin-top:2px;">${r.novelty.entriesWithNovel} entries · ${r.novelty.newCount} new + ${r.novelty.precedentCount} precedent</div>
-      </div>
-      <div class="kpi-card" data-stats-query="status:ready no:committer">
-        <div class="kpi-label">Ready, No Committer</div>
-        <div class="kpi-value" style="color:var(--warn)">${r.rfcNoCommitter.length}</div>
-        <div class="dim" style="font-size:11px;margin-top:2px;">Committer review bottleneck</div>
-      </div>
-      <div class="kpi-card" data-stats-query="is:starred">
-        <div class="kpi-label">Your Triage Progress</div>
-        <div class="kpi-value" style="color:var(--ok)">★ ${r.triage.starred}</div>
-        <div class="dim" style="font-size:11px;margin-top:2px;">${r.triage.visited} visited · ${r.triage.tagged} tagged · ${r.triage.drafts} drafts</div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-header">
-        <h3>Verdict Distribution (Click any segment to filter Explorer)</h3>
-        <span class="muted" style="font-size:11.5px;">${r.totals.roasted} roasted + ${r.totals.unroasted} unroasted = ${r.totals.total}</span>
-      </div>
-      <div class="stacked-bar">
-        ${r.verdicts
-          .filter((v) => v.all > 0)
-          .map((v) => {
-            const w = ((v.all / Math.max(1, r.totals.total)) * 100).toFixed(2);
-            return `<div class="stacked-seg" style="width:${w}%;background:${segColors[v.verdict] || "var(--accent)"};" data-jump-verdict="${esc(v.verdict)}" title="${esc(v.verdict)}: ${v.all} total (${v.open} open)"></div>`;
-          })
-          .join("")}
-      </div>
-      <div class="chip-row">
-        ${r.verdicts
-          .map(
-            (v) => `
-          <span class="preset-chip" data-jump-verdict="${esc(v.verdict)}">
-            <span class="dot" style="background:${segColors[v.verdict] || "var(--accent)"};"></span>
-            <span>${esc(humanVerdictLabel(v.verdict))}</span>
-            <strong class="mono">${v.all}</strong>
-            <span class="dim">(${v.open} open)</span>
-          </span>
-        `,
-          )
-          .join("")}
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-header">
-        <h3>CF Status × Verdict Matrix</h3>
-        <span class="muted" style="font-size:11.5px;">Click any number to inspect that exact slice in Explorer</span>
-      </div>
-      <div class="table-wrap" style="border:none;">
-        <table>
-          <thead>
-            <tr>
-              <th>CommitFest Status</th>
-              <th style="text-align:right;">Total</th>
-              <th style="text-align:right;color:var(--ok);">No Fund. Obj.</th>
-              <th style="text-align:right;color:var(--accent);">Committer Eyes</th>
-              <th style="text-align:right;color:var(--warn);">Design Disc.</th>
-              <th style="text-align:right;color:var(--danger);">Likely Reject</th>
-              <th style="text-align:right;">Unroasted</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${r.statusMatrix
-              .map((row) => {
-                const cols = [
-                  "NO-FUNDAMENTAL-OBJECTION",
-                  "NEEDS-COMMITTER-EYES",
-                  "NEEDS-DESIGN-DISCUSSION",
-                  "LIKELY-REJECT",
-                  "UNROASTED",
-                ];
-                return `
-              <tr>
-                <td>
-                  <strong>${esc(row.status)}</strong>
-                  ${row.isClosed ? `<span class="pill pill-neutral" style="margin-left:6px;font-size:10px;">closed</span>` : ""}
-                </td>
-                <td class="matrix-cell clickable" data-matrix-status="${esc(row.status)}" data-matrix-verdict="all"><strong>${row.total}</strong></td>
-                ${cols
-                  .map((col) => {
-                    const n = row.counts[col] ?? 0;
-                    return n > 0
-                      ? `<td class="matrix-cell clickable" data-matrix-status="${esc(row.status)}" data-matrix-verdict="${esc(col)}">${n}</td>`
-                      : `<td class="matrix-cell dim">·</td>`;
-                  })
-                  .join("")}
-              </tr>
-            `;
-              })
-              .join("")}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="split-pane">
-      <div class="card">
-        <div class="card-header">
-          <h3>Objection Novelty Breakdown</h3>
-          <span class="muted" style="font-size:11.5px;">${r.novelty.totalObjections} surviving objections</span>
-        </div>
-        ${renderHbarRows([
-          { label: "NEW (unraised on thread)", count: r.novelty.newCount, color: "var(--accent)", query: "has:novel" },
-          { label: "REVISITS PRECEDENT", count: r.novelty.precedentCount, color: "var(--purple)", query: "has:novel" },
-          { label: "OPEN IN THREAD", count: r.novelty.openInThreadCount, color: "var(--border-strong)" },
-        ])}
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h3>Open Patches CI / CFBot Health</h3>
-          <span class="muted" style="font-size:11.5px;">Open entries</span>
-        </div>
-        ${renderHbarRows([
-          { label: "Passing", count: r.cfbot.passing ?? 0, color: "var(--ok)", query: "status:open cfbot:pass" },
-          { label: "Needs Rebase", count: r.cfbot.needs_rebase ?? 0, color: "var(--warn)", query: "status:open cfbot:rebase" },
-          { label: "Failing", count: r.cfbot.failing ?? 0, color: "var(--danger)", query: "status:open cfbot:fail" },
-          { label: "Not synced / unknown", count: r.cfbot.unknown ?? 0, color: "var(--border-strong)" },
-        ])}
-      </div>
-    </div>
-
-    <div class="split-pane">
-      <div class="card">
-        <div class="card-header">
-          <h3>Top Topics / Subsystems (Open)</h3>
-          <span class="muted" style="font-size:11.5px;">Click to filter</span>
-        </div>
-        ${renderHbarRows(
-          r.topTopics.map((t) => {
-            const kw = t.topic.includes("/") ? (t.topic.split("/")[0] || "").trim().split(/\s+/)[0] || "" : "";
-            return {
-              label: `${t.topic} (${t.clean} clean)`,
-              count: t.open,
-              query: t.topic === "Core / Misc" ? "status:open" : kw ? `status:open ${kw}` : `status:open topic:"${t.topic}"`,
-            };
-          }),
-        )}
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h3>pgsql-bugs Triage Breakdown</h3>
-          <span class="muted" style="font-size:11.5px;">${r.bugs.total} triaged reports</span>
-        </div>
-        ${renderHbarRows([
-          { label: "🔥 Production Hit", count: r.bugs.byClassification.production_hit ?? 0, color: "var(--danger)" },
-          { label: "Unclear", count: r.bugs.byClassification.unclear ?? 0, color: "var(--warn)" },
-          { label: "Synthetic / AI Hunt", count: r.bugs.byClassification.synthetic_ai_hunt ?? 0, color: "var(--border-strong)" },
-        ])}
-        <div class="section-label" style="margin-top:14px;">By Severity</div>
-        <div class="chip-row">
-          ${Object.entries(r.bugs.bySeverity)
-            .sort((a, b) => b[1] - a[1])
-            .map(([sev, cnt]) => `<span class="pill ${sev === "data_loss" || sev === "crash" || sev === "wrong_results" ? "pill-danger" : "pill-neutral"}">${esc(sev)}: ${cnt}</span>`)
-            .join("") || `<span class="muted">No bugs scanned yet</span>`}
-        </div>
-      </div>
-    </div>
-
-    <div class="stats-grid-3">
-      <div class="card">
-        <div class="card-header"><h3>Top Open Authors</h3></div>
-        ${renderHbarRows(
-          r.leaderboards.authors.map((a) => ({ label: a.name, count: a.count, query: `status:open author:"${a.name}"` })),
-        )}
-      </div>
-      <div class="card">
-        <div class="card-header"><h3>Top Active Reviewers</h3></div>
-        ${renderHbarRows(
-          r.leaderboards.reviewers.map((a) => ({ label: a.name, count: a.count, color: "var(--ok)", query: `status:open reviewer:"${a.name}"` })),
-        )}
-      </div>
-      <div class="card">
-        <div class="card-header"><h3>Assigned Committers</h3></div>
-        ${renderHbarRows(
-          r.leaderboards.committers.map((a) => ({ label: a.name, count: a.count, color: "var(--purple)" })),
-        )}
-      </div>
-    </div>
-
-    ${
-      r.rfcNoCommitter.length > 0
-        ? `
-      <div class="card">
-        <div class="card-header">
-          <h3>Ready for Committer — No Committer Assigned (${r.rfcNoCommitter.length})</h3>
-          <button class="btn btn-secondary btn-sm" data-stats-query="status:ready no:committer">View all in Explorer →</button>
-        </div>
-        <div class="table-wrap" style="border:none;">
-          <table>
-            <thead>
-              <tr><th>CF</th><th>Proposal</th><th>Verdict</th><th>Authors</th><th>Score</th></tr>
-            </thead>
-            <tbody>
-              ${r.rfcNoCommitter
-                .slice(0, 10)
-                .map(
-                  (item) => `
-                <tr class="clickable" data-open-cf="${item.cf_id}">
-                  <td class="mono"><strong>${item.cf_id}</strong></td>
-                  <td><strong>${esc(item.title)}</strong></td>
-                  <td>${verdictPill(item.verdict === "UNROASTED" ? "" : item.verdict)}</td>
-                  <td class="muted">${esc(item.authors || "—")}</td>
-                  <td class="mono">${Math.round(item.score)}</td>
-                </tr>
-              `,
-                )
-                .join("")}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `
-        : ""
     }
   `;
 }
@@ -4350,7 +4032,6 @@ function render(): void {
   if (!root) return;
 
   if (state.view === "shortlist") root.innerHTML = renderShortlistView();
-  else if (state.view === "stats") root.innerHTML = renderStatsView();
   else if (state.view === "explorer") root.innerHTML = renderExplorerView();
   else if (state.view === "workbench") root.innerHTML = renderWorkbenchView();
   else if (state.view === "bugs") root.innerHTML = renderBugsView();
@@ -4432,31 +4113,6 @@ function bindViewEvents(): void {
       void switchView("explorer");
     });
   });
-  document.querySelectorAll<HTMLElement>("[data-stats-query]").forEach((el) => {
-    el.addEventListener("click", () => {
-      state.explorerSearch = el.dataset.statsQuery || "";
-      state.explorerVerdict = "all";
-      state.explorerStatus = "all";
-      state.explorerMine = false;
-      state.explorerStarred = false;
-      state.entries = [];
-      void switchView("explorer");
-    });
-  });
-  document.querySelectorAll<HTMLElement>("[data-matrix-status]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const st = el.dataset.matrixStatus || "all";
-      const vd = el.dataset.matrixVerdict || "all";
-      state.explorerSearch = "";
-      state.explorerStatus = st === "Unspecified" ? "all" : st;
-      state.explorerVerdict = vd;
-      state.explorerMine = false;
-      state.explorerStarred = false;
-      state.entries = [];
-      void switchView("explorer");
-    });
-  });
-  document.getElementById("stats-refresh-btn")?.addEventListener("click", () => void loadStats());
   document.getElementById("sl-tab-top20")?.addEventListener("click", () => {
     state.shortlistTab = "top20";
     render();
@@ -7251,7 +6907,6 @@ function initGlobalControls(): void {
       await loadHealth();
       if (state.view === "explorer") await loadEntries();
       else if (state.view === "shortlist") await loadShortlist();
-      else if (state.view === "stats") await loadStats();
     } catch (err) {
       console.error("[PgRoast] CommitFest sync failed:", err);
       toastError(err, "CommitFest Sync failed", () => void runGlobalSync());
@@ -7293,7 +6948,6 @@ function initGlobalControls(): void {
       await loadHealth();
       if (state.view === "shortlist") await loadShortlist();
       else if (state.view === "explorer") await loadEntries();
-      else if (state.view === "stats") await loadStats();
     } catch (err) {
       console.error("[PgRoast] Batch Import failed:", err);
       toastError(err, "Batch Import failed", () => void runGlobalImport());
@@ -7330,13 +6984,12 @@ function initGlobalControls(): void {
 
     const map: Record<string, ViewId> = {
       "1": "shortlist",
-      "2": "stats",
-      "3": "explorer",
-      "4": "workbench",
-      "5": "bugs",
-      "6": "work_items",
-      "7": "jobs",
-      "8": "settings",
+      "2": "explorer",
+      "3": "workbench",
+      "4": "bugs",
+      "5": "work_items",
+      "6": "jobs",
+      "7": "settings",
     };
     if (map[ev.key]) {
       ev.preventDefault();

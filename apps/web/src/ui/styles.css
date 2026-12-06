@@ -1222,6 +1222,41 @@ table.matrix td:first-child {
   background: var(--accent-soft);
   color: var(--accent-t);
 }
+.st-verdict-bar {
+  display: flex;
+  height: 11px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--hover);
+  border: 1px solid var(--border);
+}
+.st-verdict-seg {
+  height: 100%;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+.st-verdict-seg:hover {
+  opacity: 0.82;
+}
+.st-lb-bar-wrap {
+  width: 44px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.st-lb-bar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0.72;
+}
 
 /* ---- Linear Segmented Control & Filter Chips ---- */
 .seg-bar {

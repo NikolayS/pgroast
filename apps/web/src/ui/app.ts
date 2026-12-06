@@ -4519,6 +4519,34 @@ function render(): void {
         });
       }
     });
+    document.querySelectorAll<HTMLElement>("[data-stats-verdict]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const verdict = (el.dataset.statsVerdict || "all").trim();
+        jumpToEntries({ verdict, status: "all", search: "" });
+      });
+    });
+    document.querySelectorAll<HTMLElement>("[data-stats-matrix-status]").forEach((el) => {
+      const activate = () => {
+        const status = (el.dataset.statsMatrixStatus || "all").trim();
+        const verdict = (el.dataset.statsMatrixVerdict || "all").trim();
+        jumpToEntries({ status, verdict, search: "" });
+      };
+      el.addEventListener("click", activate);
+      if (el.tagName.toLowerCase() !== "button") {
+        el.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            activate();
+          }
+        });
+      }
+    });
+    document.querySelectorAll<HTMLElement>("[data-stats-person]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const name = (el.dataset.statsPerson || "").trim();
+        if (name) jumpToEntries({ search: name, verdict: "all", status: "all" });
+      });
+    });
     document.querySelectorAll<Element>("[data-stats-roaster]").forEach((el) => {
       const activate = () => {
         const handle = (el.getAttribute("data-stats-roaster") || "").trim();

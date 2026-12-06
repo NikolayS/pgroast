@@ -1,4 +1,10 @@
-import type { DarkMatrixRow, StatsOverviewData, TriageTableRow } from "../stats-queries.ts";
+import type {
+  DarkMatrixRow,
+  OpenLeaderboardPerson,
+  RfcNoCommitterRow,
+  StatsOverviewData,
+  TriageTableRow,
+} from "../stats-queries.ts";
 import {
   renderPostgresGitStatsSections,
   type HackersOverviewData,
@@ -47,6 +53,93 @@ function verdictLabel(v: string): string {
   if (v === "NEEDS-DESIGN-DISCUSSION") return "Design discussion";
   if (v === "LIKELY-REJECT") return "Likely reject";
   return "Unroasted";
+}
+
+const VERDICT_SEG_COLOR: Record<string, string> = {
+  "NO-FUNDAMENTAL-OBJECTION": "var(--ok, #4cb782)",
+  "NEEDS-COMMITTER-EYES": "var(--info, #5e6ad2)",
+  "NEEDS-DESIGN-DISCUSSION": "var(--warn, #e0a83c)",
+  "LIKELY-REJECT": "var(--danger, #eb5757)",
+  UNROASTED: "var(--border-s)",
+};
+
+function renderOpenLeaderboardList(rows: OpenLeaderboardPerson[], emptyMsg: string): string {
+  if (!rows || rows.length === 0) {
+    return `<div class="muted" style="font-size:12px;padding:8px 0;">${esc(emptyMsg)}</div>`;
+  }
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  return `
+    <div class="lb-list">
+      ${rows
+        .map((r, i) => {
+          const pct = Math.max(6, Math.round((r.count / max) * 100));
+          return `
+        <button type="button" class="lb-row" ${r.slug ? `data-open-hacker="${esc(r.slug)}"` : `data-stats-person="${esc(r.name)}"`} title="${r.slug ? `Open ${esc(r.name)}'s Postgres hacker profile` : `Filter CommitFest entries for ${esc(r.name)}`}">
+          <span class="lb-rank mono">${i + 1}</span>
+          <span class="lb-name">${esc(r.name)}</span>
+          <span class="st-lb-bar-wrap" aria-hidden="true"><span class="st-lb-bar" style="width:${pct}%;"></span></span>
+          <span class="lb-count mono">${fmtNum(r.count)}</span>
+        </button>
+      `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function renderRfcNoCommitterRows(rows: RfcNoCommitterRow[]): string {
+  if (!rows || rows.length === 0) {
+    return `<div class="muted" style="font-size:12.5px;padding:10px 0;">Every Ready-for-Committer patch currently has a committer assigned.</div>`;
+  }
+  const renderTable = (items: RfcNoCommitterRow[]) => `
+    <div class="table-scroll">
+      <table class="dm-table">
+        <thead>
+          <tr>
+            <th>Patch</th>
+            <th>Verdict</th>
+            <th>Authors</th>
+            <th class="num">Score</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${items
+            .map(
+              (item) => `
+            <tr class="dm-row" data-open-patch="${item.cf_id}" tabindex="0">
+              <td>
+                <div class="dm-patch-cell">
+                  <span class="mono" style="font-weight:700;color:var(--accent-t);">CF ${item.cf_id}</span>
+                  <span class="dm-patch-title">${esc(item.title)}</span>
+                </div>
+                <div class="dim" style="font-size:11px;">${esc(item.subsystem)}</div>
+              </td>
+              <td>${verdictPill(item.verdict)}</td>
+              <td class="muted" style="font-size:12px;">${esc(item.authors || "—")}</td>
+              <td class="num mono">${Math.round(item.score)}</td>
+            </tr>
+          `,
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+  const head = rows.slice(0, 8);
+  const rest = rows.slice(8);
+  return `
+    ${renderTable(head)}
+    ${
+      rest.length > 0
+        ? `
+      <details class="st-more-toggle" style="margin-top:8px;">
+        <summary>Show ${rest.length} more (all ${rows.length})</summary>
+        <div style="margin-top:8px;">${renderTable(rest)}</div>
+      </details>
+    `
+        : ""
+    }
+  `;
 }
 
 function renderTriageRows(rows: TriageTableRow[], emptyMsg: string, previewCount = 5): string {
@@ -241,6 +334,8 @@ export function renderStatsObservatory(params: {
   const cb = t?.closedBreakdown;
   const warnings = data?.statusVsEvidence.committerWarnings || [];
   const pickups = data?.statusVsEvidence.cleanPickups || [];
+  const rfcNoCommitter = data?.statusVsEvidence.rfcNoCommitter || [];
+  const openLb = data?.contributors.openLeaderboards || { authors: [], reviewers: [], committers: [] };
   const bs = data?.authorBeeswarm;
   const topBottle = data?.loadVsCapacity[0];
 
@@ -329,6 +424,89 @@ export function renderStatsObservatory(params: {
       ${renderQueueUnitChartSvg(data.queueUnits, queueFilter)}
     </section>
 
+    <!-- 1B. VERDICT DISTRIBUTION & CF STATUS × VERDICT MATRIX -->
+    <section class="card viz-card" id="stats-verdict-distribution">
+      <div class="card-head">
+        <div>
+          <div class="viz-kicker">1B. Verdict distribution &amp; CommitFest status matrix</div>
+          <h2 class="viz-headline">
+            ${fmtNum(t.roastedLive)} roasted (${pctWithN(t.roastedOpen, t.open)} open) · ${fmtNum(t.unroastedOpen)} open unroasted
+          </h2>
+          <div class="dim" style="font-size:12px;margin-top:2px;">
+            Click any verdict segment or matrix count to inspect that exact slice in CommitFest Entries
+          </div>
+        </div>
+      </div>
+      <div class="st-verdict-bar" role="group" aria-label="Verdict distribution">
+        ${data.verdicts
+          .filter((vx) => vx.all > 0)
+          .map((vx) => {
+            const w = ((vx.all / Math.max(1, t.total)) * 100).toFixed(2);
+            return `<button type="button" class="st-verdict-seg" style="width:${w}%;background:${VERDICT_SEG_COLOR[vx.verdict] || "var(--accent)"};" data-stats-verdict="${esc(vx.verdict)}" title="${esc(verdictLabel(vx.verdict))}: ${vx.all} total (${vx.open} open)" aria-label="${esc(verdictLabel(vx.verdict))}: ${vx.all} total, ${vx.open} open"></button>`;
+          })
+          .join("")}
+      </div>
+      <div class="chips" style="margin:10px 0 16px;">
+        ${data.verdicts
+          .map(
+            (vx) => `
+          <button type="button" class="chip" data-stats-verdict="${esc(vx.verdict)}">
+            <span class="dot" style="background:${VERDICT_SEG_COLOR[vx.verdict] || "var(--accent)"};"></span>
+            <span>${esc(verdictLabel(vx.verdict))}</span>
+            <strong class="mono">${fmtNum(vx.all)}</strong>
+            <span class="dim">(${fmtNum(vx.open)} open)</span>
+          </button>
+        `,
+          )
+          .join("")}
+      </div>
+      <div class="table-scroll">
+        <table class="dm-table matrix" id="stats-status-matrix">
+          <thead>
+            <tr>
+              <th>CommitFest Status</th>
+              <th class="num">Total</th>
+              <th class="num" style="color:var(--ok);">No objection</th>
+              <th class="num" style="color:var(--info);">Committer eyes</th>
+              <th class="num" style="color:var(--warn);">Design disc.</th>
+              <th class="num" style="color:var(--danger);">Likely reject</th>
+              <th class="num">Unroasted</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${data.statusMatrix
+              .map((row) => {
+                const cols = [
+                  "NO-FUNDAMENTAL-OBJECTION",
+                  "NEEDS-COMMITTER-EYES",
+                  "NEEDS-DESIGN-DISCUSSION",
+                  "LIKELY-REJECT",
+                  "UNROASTED",
+                ];
+                return `
+              <tr>
+                <td>
+                  <strong>${esc(row.status)}</strong>
+                  ${row.isClosed ? `<span class="tag-micro" style="margin-left:6px;">closed</span>` : ""}
+                </td>
+                <td class="num mono matrix-cell" data-stats-matrix-status="${esc(row.status)}" data-stats-matrix-verdict="all" tabindex="0"><strong>${fmtNum(row.total)}</strong></td>
+                ${cols
+                  .map((col) => {
+                    const n = row.counts[col] ?? 0;
+                    return n > 0
+                      ? `<td class="num mono matrix-cell" data-stats-matrix-status="${esc(row.status)}" data-stats-matrix-verdict="${esc(col)}" tabindex="0">${fmtNum(n)}</td>`
+                      : `<td class="num mono dim">·</td>`;
+                  })
+                  .join("")}
+              </tr>
+            `;
+              })
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- 2. STATUS VS. EVIDENCE: TWO ACTIONABLE RANKED TABLES -->
     <div class="grid2" style="margin-bottom:14px;">
       <section class="card viz-card" style="margin-bottom:0;">
@@ -353,6 +531,25 @@ export function renderStatsObservatory(params: {
         ${renderTriageRows(pickups, "No clean Needs-review candidates right now.", 5)}
       </section>
     </div>
+
+    ${
+      rfcNoCommitter.length > 0
+        ? `
+    <!-- 2C. READY FOR COMMITTER WITHOUT AN ASSIGNED COMMITTER -->
+    <section class="card viz-card" id="stats-rfc-no-committer">
+      <div class="card-head">
+        <div>
+          <div class="viz-kicker">2C. Committer review bottleneck</div>
+          <h2 class="viz-headline">Ready for Committer — no committer assigned (${rfcNoCommitter.length})</h2>
+          <div class="dim" style="font-size:12px;margin-top:2px;">Open patches marked Ready for Committer with no committer listed on CommitFest, sorted by priority score</div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-stats-matrix-status="Ready for Committer" data-stats-matrix-verdict="all">View all RFC in Entries →</button>
+      </div>
+      ${renderRfcNoCommitterRows(rfcNoCommitter)}
+    </section>
+    `
+        : ""
+    }
 
     <!-- 3. REVIEW LOAD VS. COMMITTER CAPACITY + 4. AUTHOR TRACK RECORD BEESWARM -->
     <section class="card viz-card">
@@ -387,6 +584,31 @@ export function renderStatsObservatory(params: {
         </div>
       </div>
       ${renderAuthorBeeswarmSvg(bs.dots)}
+    </section>
+
+    <!-- 4B. OPEN COMMITFEST PEOPLE LEADERBOARDS -->
+    <section class="card viz-card" id="stats-cf-leaderboards">
+      <div class="card-head">
+        <div>
+          <div class="viz-kicker">4B. Active CommitFest participants (open patches)</div>
+          <h2 class="viz-headline">Top open authors, active reviewers, and assigned committers</h2>
+          <div class="dim" style="font-size:12px;margin-top:2px;">Click any linked person to open their Postgres hacker profile, or filter CommitFest Entries</div>
+        </div>
+      </div>
+      <div class="lb-grid">
+        <div>
+          <div class="section-label" style="margin-bottom:6px;">Top Open Authors</div>
+          ${renderOpenLeaderboardList(openLb.authors, "No open authors listed.")}
+        </div>
+        <div>
+          <div class="section-label" style="margin-bottom:6px;">Top Active Reviewers</div>
+          ${renderOpenLeaderboardList(openLb.reviewers, "No reviewers listed on open patches.")}
+        </div>
+        <div>
+          <div class="section-label" style="margin-bottom:6px;">Assigned Committers</div>
+          ${renderOpenLeaderboardList(openLb.committers, "No committers assigned on open patches.")}
+        </div>
+      </div>
     </section>
 
     <!-- 5. PRODUCTION-REPORTED PATCHES (EXACT TABLE) + ROAST CALIBRATION (COUNTS ONLY) -->
