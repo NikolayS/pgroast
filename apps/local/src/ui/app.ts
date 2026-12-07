@@ -2347,11 +2347,11 @@ function renderWorkbenchView(): string {
             <div class="form-field">
               <label>Reasoning Effort (Claude / Codex)</label>
               <select id="roast-effort">
+                <option value="low">low</option>
+                <option value="medium">medium</option>
                 <option value="high" selected>high (default)</option>
                 <option value="xhigh">xhigh</option>
                 <option value="max">max</option>
-                <option value="medium">medium</option>
-                <option value="low">low</option>
               </select>
             </div>
             <div class="form-field">
