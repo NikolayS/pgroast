@@ -527,11 +527,11 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
       `SELECT slug, commitfest_label FROM ${db.t("published_briefs")} ORDER BY created_at DESC LIMIT 1`,
     ) as Promise<Array<{ slug: string; commitfest_label: string }>>,
     db.sql.unsafe(
-      `SELECT id, name, status FROM ${db.t("commitfests")}
-       WHERE LOWER(COALESCE(status, '')) NOT IN ('closed')
+      `SELECT id, name, state FROM ${db.t("commitfests")}
+       WHERE LOWER(COALESCE(state, '')) NOT IN ('closed')
        ORDER BY CASE WHEN name ILIKE '%draft%' THEN 1 ELSE 0 END ASC, id DESC
        LIMIT 1`,
-    ).catch(() => []) as Promise<Array<{ id: number; name: string; status: string }>>,
+    ).catch(() => []) as Promise<Array<{ id: number; name: string; state: string }>>,
     db.getPageViewSummary(),
     db.sql.unsafe(
       `SELECT left(created_at, 13) AS bucket, COUNT(*)::int AS hits
