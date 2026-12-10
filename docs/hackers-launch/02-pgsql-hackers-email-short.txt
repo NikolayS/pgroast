@@ -1,0 +1,38 @@
+Subject: [ALPHA] PgRoast: off-list CommitFest pre-reviews (free Dark Roast runs)
+
+Hi hackers,
+
+Kirk Wolak and I built an alpha off-list tool, PgRoast [1], that runs
+automated pre-reviews of CommitFest patches. It never posts to
+pgsql-hackers or CommitFest; everything stays on pgroast.dev.
+
+In Dark mode, it checks a patch against 2,547 past pgsql-hackers
+rejections and reverts, runs git apply + meson compile (-Dcassert=true)
++ targeted meson tests on master, boots a throwaway server for SQL
+edge-case checks, and runs a counter-check pass to cut noise.
+
+Three open Ready-for-Committer examples so you can judge signal vs
+noise quickly:
+
+- CF 6303 [2]: ACL merge on pg_get_indexdef(oid) removal and C ABI
+  hazard for stale DirectFunctionCall2(pg_get_expr, ...) callers.
+- CF 5879 [3]: AccessShareLock race with concurrent VACUUM leaf unlink
+  and skipped downlink verification after parent split.
+- CF 6898 [4]: mcv_can_cap() F_EQSEL assumption under case-insensitive
+  equality and sampling variance vs the last MCV entry.
+
+If you want us to run full Dark Roasts on 1 to 3 CommitFest patches
+you care about (on our compute/tokens), reply with the CF IDs. We will
+post one reply in this thread with the resulting links. Any patch can
+also be viewed directly at https://pgroast.dev/<CF_ID>, and each roast
+has a zero-login "Flag false positive" button for calibration. Source
+is Apache-2.0 [5].
+
+[1] https://pgroast.dev/
+[2] https://pgroast.dev/patch/6303
+[3] https://pgroast.dev/patch/5879
+[4] https://pgroast.dev/patch/6898
+[5] https://github.com/NikolayS/pgroast
+
+Regards,
+Nik
