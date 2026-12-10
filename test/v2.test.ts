@@ -1884,4 +1884,73 @@ describe("v2 CLI publish & weekly quota auto-contribute", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("unpublished patch banner, contradictory provisional_note suppression, and plain-text hackers-reply formatter", async () => {
+    const { buildOpinionPayloadFromRoast } = await import("../src/publish.ts");
+    const { formatHackersReply } = await import("../src/hackers-reply.ts");
+    const fakeRoast = {
+      schema_version: 2,
+      generated_at: "2026-12-09T20:00:00Z",
+      backend: "claude",
+      roast_level: "dark",
+      roast_flavour: "default",
+      models: { roaster: "opus", critic: "opus", synth: "opus", brief: "opus" },
+      input: { cf: { id: 5879, title: "amcheck: support for GiST", status: "Ready for Committer" }, subject: "amcheck: support for GiST", thread_url: "https://postgr.es/m/test" },
+      verdict: "NEEDS-DESIGN-DISCUSSION",
+      confidence: "high",
+      verdict_reasoning: "Concurrent VACUUM can race with check_index_page.",
+      objections: [],
+      other_surviving: [],
+      refuted: [],
+      questions: [],
+      prior_attempts: [],
+      provisional_note: "The material contains no build, test or live SQL output.",
+      verification: {
+        gitApply: "clean",
+        baseRef: "master",
+        applyDetail: "clean",
+        mesonCompile: "pass",
+        compileDurationMs: 9000,
+        compileDetail: "ok",
+        testsStatus: "pass",
+        testSuites: ["amcheck"],
+        testsRun: 11,
+        testsPassed: 11,
+        testsFailed: 0,
+        testDetail: "",
+        liveReproStatus: "pass",
+        liveReproCases: [],
+        evidenceBadges: ["git apply ✓", "meson compile ✓ (9s)"],
+      },
+      warnings: [],
+      rounds: [],
+      stats: { llm_calls: 14, wall_ms: 1000 },
+    } as unknown as Parameters<typeof buildOpinionPayloadFromRoast>[0];
+
+    const payload = buildOpinionPayloadFromRoast(fakeRoast, { unpublished: true, patchRef: "salma/gist-v4" });
+    expect(payload.models.unpublished).toBe("true");
+    expect(payload.models.patch_ref).toBe("salma/gist-v4");
+    expect(payload.summary).toContain("**[UNPUBLISHED PATCH]** (salma/gist-v4)");
+    expect(payload.summary).not.toContain("*Not checked:*");
+
+    const reply = formatHackersReply([
+      {
+        cfId: 6303,
+        title: "refactor handling optional argument in system functions",
+        status: "Ready for Committer",
+        verdict: "LIKELY-REJECT",
+        level: "dark",
+        evidence: "git apply ✓ · meson compile ✓ (9s) · tests ✗ (0 failed)",
+        url: "https://pgroast.dev/patch/6303",
+      },
+    ]);
+    expect(reply).toContain("CF 6303 [1]:");
+    expect(reply).toContain("[1] https://pgroast.dev/patch/6303");
+    expect(reply).toContain("tests fail (suite error)");
+    expect(reply).not.toContain("```");
+    expect(reply).not.toContain("—");
+    for (const ln of reply.split("\n")) {
+      if (!ln.startsWith("[")) expect(ln.length).toBeLessThanOrEqual(75);
+    }
+  });
 });

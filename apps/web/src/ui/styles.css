@@ -1257,6 +1257,91 @@ table.matrix td:first-child {
   background: var(--accent);
   opacity: 0.72;
 }
+.hero-jump-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 14px;
+  max-width: 640px;
+}
+.hero-jump-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-s);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.hero-jump-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.op-unpublished-banner {
+  margin-bottom: 10px;
+  padding: 8px 11px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--warn-b, var(--border-s));
+  background: var(--warn-bg, var(--hover));
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.op-feedback-bar {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.op-fb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-s);
+  background: var(--surface);
+  color: var(--muted);
+  font: 500 11.5px inherit;
+  cursor: pointer;
+}
+.op-fb-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.op-fb-btn.is-active-ok {
+  border-color: var(--ok);
+  color: var(--ok);
+  background: var(--hover);
+}
+.op-fb-btn.is-active-warn {
+  border-color: var(--warn);
+  color: var(--warn);
+  background: var(--hover);
+}
+.op-fp-note-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.op-fp-note-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-s);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
 
 /* ---- Linear Segmented Control & Filter Chips ---- */
 .seg-bar {

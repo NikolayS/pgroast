@@ -501,6 +501,17 @@ export class WebDatabase {
       )`,
       `CREATE INDEX IF NOT EXISTS idx_${this.schema}_page_views_created ON ${this.t("page_views")}(created_at DESC)`,
       `CREATE INDEX IF NOT EXISTS idx_${this.schema}_page_views_cf ON ${this.t("page_views")}(cf_id) WHERE cf_id IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS ${this.t("opinion_feedback")} (
+        id SERIAL PRIMARY KEY,
+        opinion_id INTEGER NOT NULL REFERENCES ${this.t("public_opinions")}(id) ON DELETE CASCADE,
+        cf_id INTEGER NOT NULL,
+        vote TEXT NOT NULL CHECK (vote IN ('useful', 'false_positive')),
+        note TEXT NOT NULL DEFAULT '',
+        ip_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_${this.schema}_opinion_feedback_uniq ON ${this.t("opinion_feedback")}(opinion_id, ip_hash)`,
+      `CREATE INDEX IF NOT EXISTS idx_${this.schema}_opinion_feedback_op ON ${this.t("opinion_feedback")}(opinion_id)`,
       // ---- Hacking Observatory: Unified People, Multi-Email Identities, Git Commits & Credits ----
       `CREATE TABLE IF NOT EXISTS ${this.t("people")} (
         id SERIAL PRIMARY KEY,
@@ -1250,6 +1261,57 @@ export class WebDatabase {
   async getCoordinationCount(): Promise<number> {
     const rows = (await this.sql.unsafe(`SELECT COUNT(*)::int AS cnt FROM ${this.t("shared_coordination")}`)) as Array<{ cnt: number }>;
     return Number(rows[0]?.cnt || 0);
+  }
+
+  async recordOpinionFeedback(input: {
+    opinionId: number;
+    vote: "useful" | "false_positive";
+    note?: string;
+    ipHash: string;
+  }): Promise<{ opinionId: number; cfId: number; useful: number; falsePositive: number; myVote: "useful" | "false_positive" } | null> {
+    const opRows = (await this.sql.unsafe(
+      `SELECT id, cf_id FROM ${this.t("public_opinions")} WHERE id = $1`,
+      [input.opinionId],
+    )) as Array<{ id: number; cf_id: number }>;
+    const op = opRows[0];
+    if (!op) return null;
+    const now = new Date().toISOString();
+    const cleanNote = (input.note || "").trim().slice(0, 400);
+    await this.sql.unsafe(
+      `INSERT INTO ${this.t("opinion_feedback")} (opinion_id, cf_id, vote, note, ip_hash, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (opinion_id, ip_hash) DO UPDATE SET
+         vote = EXCLUDED.vote,
+         note = CASE WHEN EXCLUDED.note != '' THEN EXCLUDED.note ELSE ${this.t("opinion_feedback")}.note END,
+         created_at = EXCLUDED.created_at`,
+      [op.id, op.cf_id, input.vote, cleanNote, input.ipHash, now],
+    );
+    const counts = await this.getOpinionFeedbackCounts([op.id]);
+    const c = counts.get(op.id) ?? { useful: 0, falsePositive: 0 };
+    this.notifyWrite();
+    return { opinionId: op.id, cfId: Number(op.cf_id), useful: c.useful, falsePositive: c.falsePositive, myVote: input.vote };
+  }
+
+  async getOpinionFeedbackCounts(
+    opinionIds: number[],
+  ): Promise<Map<number, { useful: number; falsePositive: number }>> {
+    const out = new Map<number, { useful: number; falsePositive: number }>();
+    const cleanIds = opinionIds.filter((id) => Number.isInteger(id) && id > 0);
+    if (cleanIds.length === 0) return out;
+    const placeholders = cleanIds.map((_, i) => `$${i + 1}`).join(",");
+    const rows = (await this.sql.unsafe(
+      `SELECT opinion_id,
+              COUNT(*) FILTER (WHERE vote = 'useful')::int AS useful,
+              COUNT(*) FILTER (WHERE vote = 'false_positive')::int AS false_positive
+       FROM ${this.t("opinion_feedback")}
+       WHERE opinion_id IN (${placeholders})
+       GROUP BY opinion_id`,
+      cleanIds,
+    )) as Array<{ opinion_id: number; useful: number; false_positive: number }>;
+    for (const r of rows) {
+      out.set(Number(r.opinion_id), { useful: Number(r.useful || 0), falsePositive: Number(r.false_positive || 0) });
+    }
+    return out;
   }
 
   async listEntries(opts?: { search?: string; verdict?: string; commitfest?: number; limit?: number; compact?: boolean }): Promise<PublicEntryRecord[]> {

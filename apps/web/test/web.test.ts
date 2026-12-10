@@ -1508,5 +1508,49 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(lbMentions.status).toBe(200);
     const lbBad = await req("/api/v1/hackers/leaderboard?window=PG20&kind=bogus");
     expect(lbBad.status).toBe(400);
+
+    // 11. Short patch URL redirects (/cf/:id, /p/:id, /:id -> 302 /patch/:id)
+    for (const shortPath of ["/cf/9301", "/p/9301", "/9301"]) {
+      const r = await req(shortPath);
+      expect(r.status).toBe(302);
+      expect(r.headers.get("location")).toBe("/patch/9301");
+    }
+
+    // 12. Lightweight opinion feedback API (/api/v1/opinions/:id/feedback) + counts on /api/v1/entries/:id
+    const ent9301Before = await req("/api/v1/entries/9301");
+    expect(ent9301Before.status).toBe(200);
+    const ent9301Data = (await ent9301Before.json()) as { opinions: Array<{ id: number; feedback?: { useful: number; falsePositive: number } }> };
+    const opId = ent9301Data.opinions[0]!.id;
+    expect(ent9301Data.opinions[0]!.feedback).toEqual({ useful: 0, falsePositive: 0 });
+
+    const fbUseful = await req(`/api/v1/opinions/${opId}/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vote: "useful" }),
+    });
+    expect(fbUseful.status).toBe(200);
+    const fbUsefulJson = (await fbUseful.json()) as { useful: number; falsePositive: number; myVote: string };
+    expect(fbUsefulJson.useful).toBe(1);
+    expect(fbUsefulJson.falsePositive).toBe(0);
+    expect(fbUsefulJson.myVote).toBe("useful");
+
+    // Same IP updating vote switches cleanly to false_positive + note
+    const fbFp = await req(`/api/v1/opinions/${opId}/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vote: "false_positive", note: "Fixed in v5" }),
+    });
+    expect(fbFp.status).toBe(200);
+    const fbFpJson = (await fbFp.json()) as { useful: number; falsePositive: number; myVote: string };
+    expect(fbFpJson.useful).toBe(0);
+    expect(fbFpJson.falsePositive).toBe(1);
+
+    // Confidentiality gate still blocks leaked local paths in feedback notes
+    const fbBad = await req(`/api/v1/opinions/${opId}/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vote: "false_positive", note: "see /Users/secret/file.sql" }),
+    });
+    expect(fbBad.status).toBe(422);
   });
 });

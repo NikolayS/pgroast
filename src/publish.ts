@@ -376,7 +376,17 @@ export function buildRichOpinionMarkdown(roast: Roast): string {
   }
 
   if (roast.provisional_note?.trim()) {
-    parts.push(`*Not checked:* ${roast.provisional_note.trim()}`);
+    const note = roast.provisional_note.trim();
+    const ranBuildOrSql = Boolean(
+      roast.verification &&
+        (roast.verification.mesonCompile === "pass" ||
+          roast.verification.mesonCompile === "fail" ||
+          roast.verification.liveReproCases.length > 0),
+    );
+    const contradictsVerification = ranBuildOrSql && /\bno\s+build(?:,\s*test)?(?:\s+or\s+live\s+sql)?\b/i.test(note);
+    if (!contradictsVerification) {
+      parts.push(`*Not checked:* ${note}`);
+    }
   }
 
   return parts.join("\n\n").slice(0, 16_000).trim();
@@ -384,7 +394,7 @@ export function buildRichOpinionMarkdown(roast: Roast): string {
 
 export function buildOpinionPayloadFromRoast(
   roast: Roast,
-  opts?: { cfIdOverride?: number; summaryTxt?: string; backendOverride?: string },
+  opts?: { cfIdOverride?: number; summaryTxt?: string; backendOverride?: string; unpublished?: boolean; patchRef?: string },
 ): PublishOpinionPayload {
   const cfId = opts?.cfIdOverride ?? roast.input?.cf?.id ?? 0;
   if (!Number.isInteger(cfId) || cfId <= 0) {
@@ -393,9 +403,14 @@ export function buildOpinionPayloadFromRoast(
   const backend = (opts?.backendOverride || roast.backend || "claude").toLowerCase().trim();
   const level = normalizeRoastLevel(roast.roast_level);
   const flavour = normalizeRoastFlavour(roast.roast_flavour);
+  const isUnpublished = Boolean(opts?.unpublished || opts?.patchRef?.trim());
+  const cleanPatchRef = (opts?.patchRef || "").trim().slice(0, 160);
 
   const richMd = buildRichOpinionMarkdown(roast);
-  const summary = (richMd || opts?.summaryTxt?.trim() || roast.verdict_reasoning || "").slice(0, 16_000).trim();
+  const baseSummary = (richMd || opts?.summaryTxt?.trim() || roast.verdict_reasoning || "").slice(0, 15_600).trim();
+  const summary = isUnpublished && !/^\s*(?:\*\*)?\[UNPUBLISHED PATCH\]/i.test(baseSummary)
+    ? `**[UNPUBLISHED PATCH]**${cleanPatchRef ? ` (${cleanPatchRef})` : ""} This roast reviewed a local or fork branch rather than a patch version posted to CommitFest/pgsql-hackers.\n\n${baseSummary}`.slice(0, 16_000)
+    : baseSummary;
 
   // Build structured models metadata including canonical provider/model:effort spec + verification badges
   const cleanModels: Record<string, string> = {};
@@ -410,6 +425,12 @@ export function buildOpinionPayloadFromRoast(
   if (spec) cleanModels.spec = spec;
   if (roast.verification?.evidenceBadges?.length) {
     cleanModels.evidence = roast.verification.evidenceBadges.join(" | ");
+  }
+  if (isUnpublished) {
+    cleanModels.unpublished = "true";
+    if (cleanPatchRef && checkPublishConfidentiality(cleanPatchRef).ok) {
+      cleanModels.patch_ref = cleanPatchRef;
+    }
   }
 
   const cf = roast.input?.cf as
@@ -447,6 +468,8 @@ export async function publishRoastOpinion(opts: {
   summaryTxt?: string;
   cfIdOverride?: number;
   backendOverride?: string;
+  unpublished?: boolean;
+  patchRef?: string;
   hubUrl: string;
   token: string;
   dryRun?: boolean;
@@ -460,6 +483,8 @@ export async function publishRoastOpinion(opts: {
     cfIdOverride: opts.cfIdOverride,
     summaryTxt: opts.summaryTxt,
     backendOverride: opts.backendOverride,
+    unpublished: opts.unpublished,
+    patchRef: opts.patchRef,
   });
 
   const gate = checkPublishConfidentiality(JSON.stringify(payload));
@@ -800,6 +825,8 @@ export async function publishMain(argv: string[]): Promise<number> {
   let hubUrl = normalizeHubUrl(process.env.PGROAST_PUBLIC_HUB_URL || resolved.hubUrl || DEFAULT_HUB_URL);
   let token = resolved.token;
   let cfIdOverride: number | undefined;
+  let unpublished = false;
+  let patchRef = "";
   let dryRun = false;
 
   const rest = [...argv];
@@ -814,6 +841,11 @@ export async function publishMain(argv: string[]): Promise<number> {
       token = rest.shift() || "";
     } else if (tok === "--cf-id") {
       cfIdOverride = Number(rest.shift() || 0);
+    } else if (tok === "--unpublished") {
+      unpublished = true;
+    } else if (tok === "--patch-ref") {
+      patchRef = (rest.shift() || "").trim();
+      if (patchRef) unpublished = true;
     } else if (tok === "--dry-run") {
       dryRun = true;
     } else if (tok.startsWith("-")) {
@@ -876,6 +908,8 @@ export async function publishMain(argv: string[]): Promise<number> {
     roast,
     summaryTxt,
     cfIdOverride,
+    unpublished,
+    patchRef: patchRef || undefined,
     hubUrl: resolvedHub,
     token: resolvedTok,
     dryRun,

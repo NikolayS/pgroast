@@ -76,8 +76,19 @@ export function renderHomeMissionHero(params: {
       <div class="hero-kicker">${kickerHtml}</div>
       <h1 class="hero-headline">Roast every Postgres patch before a human touches it.</h1>
       <p class="hero-sub">
-        Postgres CommitFests alternate between an <strong>intake month</strong> (new patches arriving) and a <strong>processing month</strong> (committers deciding outcomes). Connect your AI agent to review patches against 2,547 past rejections, build &amp; test them, and publish findings so committers start every review with a head start.
+        Postgres CommitFests alternate between an <strong>intake month</strong> (new patches arriving) and a <strong>processing month</strong> (committers deciding outcomes). PgRoast reviews patches off-list against 2,547 past rejections, builds and tests them on master, and publishes findings here. It <strong>never posts to <code>pgsql-hackers</code> or CommitFest</strong>.
       </p>
+
+      <form class="hero-jump-form" id="hero-cf-jump-form" autocomplete="off">
+        <input
+          type="text"
+          id="hero-cf-jump-input"
+          class="hero-jump-input mono"
+          placeholder="Jump to any CommitFest patch (e.g. 6303, 5879, or commitfest.postgresql.org/patch/7538/)"
+          aria-label="CommitFest patch ID or URL"
+        />
+        <button type="submit" class="btn btn-secondary btn-sm">Open patch →</button>
+      </form>
 
       <div class="join-box">
         <div class="join-box-top">

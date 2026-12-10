@@ -155,6 +155,8 @@ export interface CliArgs {
   pgRepo?: string;
   skipVerify?: boolean;
   publish?: boolean;
+  unpublished?: boolean;
+  patchRef?: string;
   hubUrl?: string;
   token?: string;
   roastLevel?: RoastLevel;
@@ -238,6 +240,13 @@ export function parseArgs(argv: string[]): CliArgs | "help" | "version" {
         break;
       case "--publish":
         a.publish = true;
+        break;
+      case "--unpublished":
+        a.unpublished = true;
+        break;
+      case "--patch-ref":
+        a.patchRef = value(flag, inline).trim();
+        a.unpublished = true;
         break;
       case "--hub":
         a.hubUrl = value(flag, inline);
@@ -420,6 +429,7 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
   if (rawArgs[0] === "bugs") return (await import("./bugs.ts")).bugsMain(rawArgs.slice(1));
   if (rawArgs[0] === "publish") return (await import("./publish.ts")).publishMain(rawArgs.slice(1));
   if (rawArgs[0] === "prepare") return (await import("./prepare.ts")).prepareMain(rawArgs.slice(1));
+  if (rawArgs[0] === "hackers-reply") return (await import("./hackers-reply.ts")).hackersReplyMain(rawArgs.slice(1));
   if (rawArgs[0] === "login") return (await import("./publish.ts")).loginMain(rawArgs.slice(1), "login");
   if (rawArgs[0] === "logout") return (await import("./publish.ts")).loginMain(rawArgs.slice(1), "logout");
   if (rawArgs[0] === "whoami") return (await import("./publish.ts")).loginMain(rawArgs.slice(1), "whoami");
@@ -634,6 +644,8 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
       const pub = await publishRoastOpinion({
         roast,
         summaryTxt: summaryText,
+        unpublished: Boolean(args.unpublished || args.proposal),
+        patchRef: args.patchRef,
         hubUrl: publishAuth.hubUrl,
         token: publishAuth.token,
       });

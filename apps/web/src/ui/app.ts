@@ -275,6 +275,7 @@ interface OpinionItem {
   entry_title?: string;
   entry_status?: string;
   entry_authors?: string;
+  feedback?: { useful: number; falsePositive: number };
 }
 
 interface LiveEntryVerdictCounts {
@@ -1539,6 +1540,7 @@ function extractOpinionEvidence(o: OpinionItem): string[] {
 
 function renderEvidenceStrip(badges: string[]): string {
   if (!badges.length) return "";
+  const normalizeBadge = (b: string): string => b.replace(/tests\s*✗\s*\(0 failed\)/i, "tests ✗ (suite error)");
   const clsFor = (b: string): string => {
     const low = b.toLowerCase();
     if (/(?:fail|crash|error|rejected)/.test(low)) return "ev-err";
@@ -1547,8 +1549,34 @@ function renderEvidenceStrip(badges: string[]): string {
     return "ev-neutral";
   };
   return `<div class="opinion-evidence-strip" aria-label="Verification evidence">${badges
+    .map(normalizeBadge)
     .map((b) => `<span class="ev-pill ${clsFor(b)}">${esc(b)}</span>`)
     .join("")}</div>`;
+}
+
+function parseOpinionUnpublished(o: OpinionItem): { unpublished: boolean; patchRef: string } {
+  try {
+    const m = JSON.parse(o.models_json || "{}") as Record<string, unknown>;
+    if (m.unpublished === true || m.unpublished === "true") {
+      return { unpublished: true, patchRef: typeof m.patch_ref === "string" ? m.patch_ref.trim() : "" };
+    }
+  } catch {
+    // ignore
+  }
+  const rawSummary = o.summary ?? o.summary_preview ?? "";
+  if (/^\s*(?:\*\*)?\[UNPUBLISHED PATCH\]/i.test(rawSummary)) {
+    return { unpublished: true, patchRef: "" };
+  }
+  return { unpublished: false, patchRef: "" };
+}
+
+function getLocalOpinionVote(opinionId: number): "useful" | "false_positive" | null {
+  try {
+    const v = localStorage.getItem(`pgroast-op-vote-${opinionId}`);
+    return v === "useful" || v === "false_positive" ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 function cleanVerifySnippet(raw: string): string {
@@ -2376,8 +2404,18 @@ function renderPatchPage(): string {
                 const initials = (o.contributor_name || o.contributor_handle || "?").slice(0, 2).toUpperCase();
                 const modelsText = formatModelsLabel(o.models_json);
                 const evidenceBadges = extractOpinionEvidence(o);
+                const unpub = parseOpinionUnpublished(o);
+                const fb = o.feedback || { useful: 0, falsePositive: 0 };
+                const myVote = getLocalOpinionVote(o.id);
                 return `
-              <article class="opinion-card">
+              <article class="opinion-card" data-opinion-id="${o.id}">
+                ${
+                  unpub.unpublished
+                    ? `<div class="op-unpublished-banner" role="note">
+                        <strong>Unpublished / draft patch:</strong> this roast reviewed a local or fork branch${unpub.patchRef ? ` (<code class="mono">${esc(unpub.patchRef)}</code>)` : ""}, not a patch version posted to CommitFest or <code>pgsql-hackers</code>.
+                      </div>`
+                    : ""
+                }
                 <div class="opinion-head">
                   <div class="opinion-who">
                     <div class="opinion-avatar">
@@ -2391,6 +2429,7 @@ function renderPatchPage(): string {
                   <div class="row" style="gap:6px;flex-wrap:wrap;">
                     <span class="opinion-model-badge mono">${esc(formatOpinionModelSpec(o.backend, o.models_json))}</span>
                     <span class="opinion-model-badge">${esc(formatOpinionProfile(o))}</span>
+                    ${unpub.unpublished ? `<span class="pill p-warn" style="font-size:10.5px;">Unpublished patch</span>` : ""}
                     ${o.focus_prompt?.trim() ? `<span class="tag-micro">Steered</span>` : ""}
                     ${verdictPill(o.verdict)}
                   </div>
@@ -2399,6 +2438,23 @@ function renderPatchPage(): string {
                 ${modelsText ? `<div class="dim mono" style="font-size:11.5px;">Models: ${esc(modelsText)} · Confidence: ${esc(o.confidence || "medium")}</div>` : `<div class="dim" style="font-size:11.5px;">Confidence: ${esc(o.confidence || "medium")}</div>`}
                 ${o.focus_prompt?.trim() ? `<div class="sheet-callout" style="margin:6px 0 8px;"><strong>Steering focus:</strong> <em style="color:var(--muted);">“${esc(o.focus_prompt.trim())}”</em></div>` : ""}
                 <div class="opinion-body">${renderOpinionMarkdown(o.focus_prompt?.trim() ? (o.summary ?? o.summary_preview ?? "").replace(/^\*\*Steering focus:\*\*[^\n]*\n+/m, "") : (o.summary ?? o.summary_preview ?? ""))}</div>
+                <div class="op-feedback-bar" data-op-fb-wrap="${o.id}">
+                  <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;">
+                    <span class="dim" style="font-size:11.5px;">Signal check:</span>
+                    <button type="button" class="op-fb-btn ${myVote === "useful" ? "is-active-ok" : ""}" data-op-vote="useful" data-op-id="${o.id}" title="This roast surfaced a real technical issue or saved review time">
+                      Helpful <span class="mono" data-op-useful-cnt="${o.id}">${fb.useful > 0 ? fb.useful : ""}</span>
+                    </button>
+                    <button type="button" class="op-fb-btn ${myVote === "false_positive" ? "is-active-warn" : ""}" data-op-vote="false_positive" data-op-id="${o.id}" title="Flag a false positive, outdated patch version, or wrong claim">
+                      Flag false positive <span class="mono" data-op-fp-cnt="${o.id}">${fb.falsePositive > 0 ? fb.falsePositive : ""}</span>
+                    </button>
+                    <span class="dim" style="font-size:11px;" data-op-fb-msg="${o.id}"></span>
+                  </div>
+                  <span class="dim" style="font-size:11px;">Alpha · off-list only (never posts to <code>pgsql-hackers</code>)</span>
+                </div>
+                <form class="op-fp-note-form" data-op-fp-form="${o.id}" hidden>
+                  <input type="text" class="op-fp-note-input" data-op-fp-input="${o.id}" maxlength="380" placeholder="Optional 1-line note (e.g. 'Fixed in v5' or 'B-tree scan key ignores hashfuncid')…" />
+                  <button type="submit" class="btn btn-secondary btn-sm">Send note</button>
+                </form>
               </article>
             `;
               })
@@ -3861,6 +3917,69 @@ function render(): void {
       el.addEventListener("click", () => navigateToTab("connect"));
     });
 
+    // Lightweight committers' signal-check feedback buttons on each published roast
+    const submitOpinionFeedback = async (opinionId: number, vote: "useful" | "false_positive", note = "") => {
+      try {
+        const res = await api<{ ok: boolean; useful: number; falsePositive: number; myVote: "useful" | "false_positive" }>(
+          `/api/v1/opinions/${opinionId}/feedback`,
+          { method: "POST", body: JSON.stringify({ vote, note }) },
+        );
+        try {
+          localStorage.setItem(`pgroast-op-vote-${opinionId}`, res.myVote);
+        } catch {
+          // ignore
+        }
+        const uEl = root.querySelector<HTMLElement>(`[data-op-useful-cnt="${opinionId}"]`);
+        const fEl = root.querySelector<HTMLElement>(`[data-op-fp-cnt="${opinionId}"]`);
+        if (uEl) uEl.textContent = res.useful > 0 ? String(res.useful) : "";
+        if (fEl) fEl.textContent = res.falsePositive > 0 ? String(res.falsePositive) : "";
+        root.querySelectorAll<HTMLButtonElement>(`[data-op-id="${opinionId}"][data-op-vote]`).forEach((b) => {
+          b.classList.toggle("is-active-ok", b.dataset.opVote === "useful" && res.myVote === "useful");
+          b.classList.toggle("is-active-warn", b.dataset.opVote === "false_positive" && res.myVote === "false_positive");
+        });
+        // Update cached opinion count in state
+        const cachedOp = state.patchData?.opinions?.find((o) => o.id === opinionId);
+        if (cachedOp) cachedOp.feedback = { useful: res.useful, falsePositive: res.falsePositive };
+        const msgEl = root.querySelector<HTMLElement>(`[data-op-fb-msg="${opinionId}"]`);
+        if (note) {
+          const form = root.querySelector<HTMLFormElement>(`[data-op-fp-form="${opinionId}"]`);
+          if (form) form.hidden = true;
+          if (msgEl) msgEl.textContent = "Note saved -- thanks.";
+        } else if (msgEl) {
+          msgEl.textContent = vote === "useful" ? "Thanks!" : "Flagged (optional note below)";
+        }
+      } catch (err) {
+        const msgEl = root.querySelector<HTMLElement>(`[data-op-fb-msg="${opinionId}"]`);
+        if (msgEl) msgEl.textContent = err instanceof Error ? err.message : "Could not record feedback";
+      }
+    };
+    root.querySelectorAll<HTMLButtonElement>("[data-op-vote][data-op-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const opId = Number(btn.dataset.opId || 0);
+        const vote = btn.dataset.opVote === "false_positive" ? "false_positive" : "useful";
+        if (!opId) return;
+        const form = root.querySelector<HTMLFormElement>(`[data-op-fp-form="${opId}"]`);
+        if (form) {
+          form.hidden = vote !== "false_positive";
+          if (vote === "false_positive") {
+            const inp = form.querySelector<HTMLInputElement>("input");
+            setTimeout(() => inp?.focus(), 30);
+          }
+        }
+        void submitOpinionFeedback(opId, vote);
+      });
+    });
+    root.querySelectorAll<HTMLFormElement>("[data-op-fp-form]").forEach((form) => {
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const opId = Number(form.dataset.opFpForm || 0);
+        const inp = form.querySelector<HTMLInputElement>("input");
+        const note = (inp?.value || "").trim();
+        if (!opId) return;
+        void submitOpinionFeedback(opId, "false_positive", note);
+      });
+    });
+
     const switchMrTab = (next: MrTabId) => {
       state.mrTab = next;
       try {
@@ -4625,6 +4744,17 @@ function render(): void {
   }
 
   // Brief / Home tab events
+  document.getElementById("hero-cf-jump-form")?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const raw = ((document.getElementById("hero-cf-jump-input") as HTMLInputElement | null)?.value || "").trim();
+    if (!raw) return;
+    const m = raw.match(/(?:patch\/|cf\/|#)?(\d{3,7})\b/i);
+    if (m) {
+      openPatchPage(Number(m[1]));
+      return;
+    }
+    jumpToEntries({ search: raw, verdict: "all", status: "all" });
+  });
   document.querySelectorAll<HTMLButtonElement>("[data-hero-join-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mode = btn.dataset.heroJoinMode === "cli" ? "cli" : "agent";

@@ -65,6 +65,14 @@ interface AppState {
   identity: ContributorIdentity | null;
   cfAuth: CfAuthStatus | null;
   hubStatus: HubStatusInfo | null;
+  hubEntryStatus: {
+    cfId: number;
+    ok: boolean;
+    patchUrl: string;
+    remoteOpinionCount: number;
+    latestRemoteVerdict: string;
+    latestRemoteLevel: string;
+  } | null;
 
   shortlistTab: "top20" | "top50";
   shortlistKindFilter: "all" | "bugfix" | "feature" | "prod" | "my_topics";
@@ -245,6 +253,7 @@ const state: AppState = {
   identity: null,
   cfAuth: null,
   hubStatus: null,
+  hubEntryStatus: null,
 
   shortlistTab: "top20",
   shortlistKindFilter: "all",
@@ -1280,12 +1289,26 @@ async function loadEntries(): Promise<void> {
   }
 }
 
+async function loadHubEntryStatus(cfId: number): Promise<void> {
+  try {
+    const st = await api<NonNullable<AppState["hubEntryStatus"]>>(`/api/hub/entry-status?cfId=${cfId}`);
+    if (state.selectedCfId === cfId) {
+      state.hubEntryStatus = st;
+      render();
+    }
+  } catch {
+    // ignore transient offline errors
+  }
+}
+
 async function loadEntryDetail(cfId: number): Promise<void> {
   state.selectedCfId = cfId;
+  state.hubEntryStatus = null;
   state.loading.detail = true;
   state.loadingMessage = `Loading CF #${cfId} & subsystem experts…`;
   setTopProgress();
   render();
+  void loadHubEntryStatus(cfId);
   try {
     const data = await api<NonNullable<AppState["detail"]>>(`/api/entries/${cfId}`);
     state.detail = data;
@@ -2883,10 +2906,21 @@ function renderWorkbenchView(): string {
       <div>
         <div class="card">
           <div class="card-header">
-            <h3>Model Roasts &amp; Agreement</h3>
+            <div class="inline-row" style="gap:8px;flex-wrap:wrap;">
+              <h3>Model Roasts &amp; Agreement</h3>
+              ${(() => {
+                const hs = state.hubEntryStatus && state.hubEntryStatus.cfId === entry.cf_id ? state.hubEntryStatus : null;
+                if (!hs) return `<span class="pill pill-neutral" style="font-size:10.5px;">Checking pgroast.dev…</span>`;
+                if (!hs.ok) return `<span class="pill pill-neutral" style="font-size:10.5px;">pgroast.dev offline</span>`;
+                if (hs.remoteOpinionCount > 0) {
+                  return `<a class="pill pill-ok" style="font-size:10.5px;text-decoration:none;" href="${esc(hs.patchUrl)}" target="_blank" rel="noopener">✓ Published on pgroast.dev (${hs.remoteOpinionCount}) ↗</a>`;
+                }
+                return `<span class="pill pill-warn" style="font-size:10.5px;" title="This local roast has 0 published opinions on pgroast.dev yet">● Local only — not on pgroast.dev</span>`;
+              })()}
+            </div>
             <div class="inline-row">
               ${opinionAgreement}
-              <button type="button" class="btn btn-secondary btn-sm" id="wb-hub-publish-op-btn" title="Publish sanitized roast to Public App">Publish…</button>
+              <button type="button" class="btn ${state.hubEntryStatus && state.hubEntryStatus.cfId === entry.cf_id && state.hubEntryStatus.ok && state.hubEntryStatus.remoteOpinionCount === 0 && opinionsList.length > 0 ? "btn-primary" : "btn-secondary"} btn-sm" id="wb-hub-publish-op-btn" title="Publish sanitized roast to Public App">${state.hubEntryStatus && state.hubEntryStatus.cfId === entry.cf_id && state.hubEntryStatus.ok && state.hubEntryStatus.remoteOpinionCount === 0 && opinionsList.length > 0 ? "Ship to pgroast.dev…" : "Publish…"}</button>
               <button type="button" class="btn btn-ghost btn-sm" id="wb-hub-pull-op-btn" title="Pull teammates' attributed roasts from Public Companion">Pull Team</button>
               <button type="button" class="btn btn-secondary btn-sm" id="wb-record-opinion-btn" title="Record or import a teammate's roast (e.g. Kirk, Andrey)">+ Record / Import</button>
               <button type="button" class="btn btn-ghost btn-sm" id="wb-export-opinions-btn" title="Export roasts as JSON to share with teammates">Export JSON</button>
@@ -4275,7 +4309,21 @@ function bindViewEvents(): void {
             </select>
           </div>
         </div>
-        <div class="form-field"><label>Public Summary (sanitized)</label><textarea id="hub-op-summary" rows="3">${esc((roast?.verdict_reasoning || "").slice(0, 500))}</textarea></div>
+        <div class="form-field"><label>Public Summary (used if full-report checkbox is off)</label><textarea id="hub-op-summary" rows="3">${esc((roast?.verdict_reasoning || "").slice(0, 500))}</textarea></div>
+        <div class="inline-row" style="margin-top:8px;gap:14px;flex-wrap:wrap;">
+          <label class="inline-row" style="cursor:pointer;font-size:12px;">
+            <input type="checkbox" id="hub-op-full-roast" ${roast ? "checked" : ""} ${roast ? "" : "disabled"} />
+            <span>Ship full sanitized report (objections, precedents &amp; build/SQL evidence)</span>
+          </label>
+          <label class="inline-row" style="cursor:pointer;font-size:12px;">
+            <input type="checkbox" id="hub-op-unpublished" />
+            <span>Mark as unpublished / draft patch</span>
+          </label>
+        </div>
+        <div class="form-field" style="margin-top:6px;">
+          <label>Optional unpublished branch / PR label (e.g. <code>fork/branch-v4</code>)</label>
+          <input type="text" id="hub-op-patch-ref" placeholder="Leave blank for official CommitFest patch" />
+        </div>
       `,
       confirmLabel: "Confirm & Publish Roast",
       onConfirm: async () => {
@@ -4289,10 +4337,14 @@ function bindViewEvents(): void {
             verdict: (document.getElementById("hub-op-verdict") as HTMLSelectElement).value,
             confidence: entry.confidence || "medium",
             summary: (document.getElementById("hub-op-summary") as HTMLTextAreaElement).value.trim(),
+            useFullRoast: Boolean((document.getElementById("hub-op-full-roast") as HTMLInputElement | null)?.checked),
+            unpublished: Boolean((document.getElementById("hub-op-unpublished") as HTMLInputElement | null)?.checked),
+            patchRef: ((document.getElementById("hub-op-patch-ref") as HTMLInputElement | null)?.value || "").trim(),
             confirm: true,
           }),
         });
         toast(`Published sanitized roast for CF #${entry.cf_id} to ${hubUrl}`, "ok");
+        void loadHubEntryStatus(entry.cf_id);
       },
     });
   });

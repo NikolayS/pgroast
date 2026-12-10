@@ -469,6 +469,7 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
     identRows,
     commitSubRows,
     briefRows,
+    activeCfRows,
     pvSummary,
     pvBucketRows,
   ] = await Promise.all([
@@ -525,6 +526,12 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
     db.sql.unsafe(
       `SELECT slug, commitfest_label FROM ${db.t("published_briefs")} ORDER BY created_at DESC LIMIT 1`,
     ) as Promise<Array<{ slug: string; commitfest_label: string }>>,
+    db.sql.unsafe(
+      `SELECT id, name, status FROM ${db.t("commitfests")}
+       WHERE LOWER(COALESCE(status, '')) NOT IN ('closed')
+       ORDER BY CASE WHEN name ILIKE '%draft%' THEN 1 ELSE 0 END ASC, id DESC
+       LIMIT 1`,
+    ).catch(() => []) as Promise<Array<{ id: number; name: string; status: string }>>,
     db.getPageViewSummary(),
     db.sql.unsafe(
       `SELECT left(created_at, 13) AS bucket, COUNT(*)::int AS hits
@@ -536,6 +543,10 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
   ]);
 
   const latestBrief = briefRows[0];
+  const activeCf = activeCfRows[0];
+  const activeCfLabel = activeCf?.name
+    ? `${activeCf.name} (#${activeCf.id})`
+    : latestBrief?.commitfest_label || "PostgreSQL CommitFest";
   const entryById = new Map(entriesRows.map((e) => [Number(e.cf_id), e]));
 
   // Unified person lookup with prior credited commits for Author Track Record beeswarm
@@ -1302,7 +1313,7 @@ export async function getStatsOverview(db: WebDatabase): Promise<StatsOverviewDa
 
   return {
     generatedAt: new Date().toISOString(),
-    commitfestLabel: latestBrief?.commitfest_label || "PostgreSQL CommitFest",
+    commitfestLabel: activeCfLabel,
     latestBriefSlug: latestBrief?.slug || "latest",
     totals: {
       total: entriesRows.length,

@@ -1363,6 +1363,20 @@ export async function createWebHandler(opts?: {
         );
         return cached!;
       }
+      // Convenient short URL redirects so hackers can type pgroast.dev/7538 or pgroast.dev/cf/7538
+      const shortPatchRedirect = path.match(/^\/(?:(?:cf|p)\/)?(\d{3,7})\/?$/i);
+      if (method === "GET" && shortPatchRedirect) {
+        const cfId = parsePositivePgInt(shortPatchRedirect[1]);
+        if (cfId) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: `/patch/${cfId}${url.search || ""}`,
+              "Cache-Control": "public, max-age=300",
+            },
+          });
+        }
+      }
       const patchPageMatch = path.match(/^\/patch\/(\d+)\/?$/);
       const hackerPageMatch = path.match(/^\/hacker\/([a-z0-9-]+)\/?$/i);
       const normSpaPath = path.replace(/\/+$/, "").toLowerCase();
@@ -2428,15 +2442,47 @@ export async function createWebHandler(opts?: {
               entry = await db.getEntry(cfId);
             }
           }
-          const peopleLinks = await resolvePeopleLinksForEntry(db, entry).catch(() => ({
-            authors: [],
-            reviewers: [],
-            committer: [],
+          const [peopleLinks, feedbackMap] = await Promise.all([
+            resolvePeopleLinksForEntry(db, entry).catch(() => ({
+              authors: [],
+              reviewers: [],
+              committer: [],
+            })),
+            db.getOpinionFeedbackCounts(opinions.map((o) => Number(o.id))).catch(() => new Map()),
+          ]);
+          const opinionsWithFeedback = opinions.map((o) => ({
+            ...o,
+            feedback: feedbackMap.get(Number(o.id)) ?? { useful: 0, falsePositive: 0 },
           }));
           const consensus = computePatchConsensus(opinions, entry?.verdict);
-          return { cf_id: cfId, entry, opinions, coordination, consensus, peopleLinks };
+          return { cf_id: cfId, entry, opinions: opinionsWithFeedback, coordination, consensus, peopleLinks };
         });
         return res!;
+      }
+
+      const opFeedbackMatch = path.match(/^\/api\/v1\/opinions\/(\d+)\/feedback$/);
+      if (method === "POST" && opFeedbackMatch) {
+        const rl = enforceRateLimit(`fb:${getClientIp(req)}`, rateLimit);
+        if (rl) return rl;
+        const opinionId = parsePositivePgInt(opFeedbackMatch[1]);
+        if (!opinionId) return errJson("Invalid opinion id", 400);
+        let body: { vote?: string; note?: string };
+        try {
+          body = await readJson<{ vote?: string; note?: string }>(req, 4_096);
+        } catch {
+          return errJson("Invalid JSON body", 400);
+        }
+        const vote = body.vote === "useful" || body.vote === "false_positive" ? body.vote : null;
+        if (!vote) return errJson("vote must be 'useful' or 'false_positive'", 400);
+        const note = typeof body.note === "string" ? body.note.trim().slice(0, 400) : "";
+        if (note) {
+          const safe = checkPublicPayloadSafe({ note });
+          if (!safe.safe) return errJson(`Feedback note blocked by confidentiality gate: ${safe.reasons.join("; ")}`, 422);
+        }
+        const ipHash = createHash("sha256").update(`fb:${getClientIp(req)}`, "utf8").digest("hex").slice(0, 24);
+        const saved = await db.recordOpinionFeedback({ opinionId, vote, note, ipHash });
+        if (!saved) return errJson("Roast not found", 404);
+        return json({ ok: true, ...saved }, 200, req);
       }
 
       const entryThreadMatch = path.match(/^\/api\/v1\/entries\/(\d+)\/thread$/);

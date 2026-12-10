@@ -24,7 +24,7 @@ import {
 } from "./services/github.ts";
 import { generateNikDraft, saveDraftToGmail, searchGmailThreads } from "./services/gmail.ts";
 import { detectAvailableAiBackends, runDoctor } from "./services/health.ts";
-import { buildHubCfAccessHeaders, publishBriefToHub, publishOpinionToHub, pullOpinionsFromHub } from "./services/hub.ts";
+import { buildHubCfAccessHeaders, checkHubEntryStatus, publishBriefToHub, publishOpinionToHub, pullOpinionsFromHub } from "./services/hub.ts";
 import {
   computeResetWindowStatus,
   fetchNextPatchFromHub,
@@ -1114,6 +1114,12 @@ export async function createAppHandler(opts?: {
           return json({ ok: true, hubStatus: await db.getHubStatus() });
         }
 
+        if (method === "GET" && path === "/api/hub/entry-status") {
+          const cfId = Number(url.searchParams.get("cfId") || 0);
+          if (!Number.isInteger(cfId) || cfId <= 0) return errorJson("Invalid cfId", 400);
+          return json(await checkHubEntryStatus(db, await db.getSettings(), cfId));
+        }
+
         if (method === "POST" && path === "/api/hub/publish-opinion") {
           const body = await readBody<{
             cfId?: number;
@@ -1123,6 +1129,9 @@ export async function createAppHandler(opts?: {
             verdict?: string;
             confidence?: string;
             summary?: string;
+            useFullRoast?: boolean;
+            unpublished?: boolean;
+            patchRef?: string;
             confirm?: boolean;
           }>(req);
           if (!body.cfId || !body.verdict) return errorJson("cfId and verdict are required", 400);
@@ -1134,6 +1143,9 @@ export async function createAppHandler(opts?: {
             verdict: body.verdict,
             confidence: body.confidence,
             summary: body.summary,
+            useFullRoast: Boolean(body.useFullRoast),
+            unpublished: Boolean(body.unpublished),
+            patchRef: body.patchRef,
             confirm: Boolean(body.confirm),
           });
           return json(res, 201);

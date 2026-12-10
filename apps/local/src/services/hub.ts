@@ -4,6 +4,31 @@ import { publicConfidentialityCheck } from "./gates.ts";
 import { buildShortlistAndTop50, classifyEntryKind, detectProductionSignal, extractWorkaroundFinding } from "./shortlist.ts";
 import { buildStatsReport } from "./stats.ts";
 
+function buildRichMarkdownFromLocalRoast(roast: RoastJson): string {
+  const parts: string[] = [];
+  if (roast.verdict_reasoning?.trim()) {
+    parts.push(`### Verdict Reasoning\n\n${roast.verdict_reasoning.trim()}`);
+  }
+  const objs = roast.objections || [];
+  if (objs.length > 0) {
+    const oLines: string[] = [`### Key Objections (${objs.length})`];
+    objs.slice(0, 8).forEach((o, idx) => {
+      const nov = o.novelty === "open_in_thread" ? "open in thread" : o.novelty === "revisits_precedent" ? "revisits precedent" : "new";
+      oLines.push(`**${idx + 1}. ${o.title}** \`[${o.severity || "moderate"} · ${nov}]\``);
+      if (o.failure_scenario?.trim()) oLines.push(o.failure_scenario.trim());
+      if (o.argument?.trim()) oLines.push(o.argument.trim());
+      if (o.author_must_show?.trim()) oLines.push(`*Author must show:* ${o.author_must_show.trim()}`);
+      oLines.push("");
+    });
+    parts.push(oLines.join("\n").trim());
+  }
+  const qs = (roast.questions || []).filter((q) => q && q.trim());
+  if (qs.length > 0) {
+    parts.push(`### Questions for the Author\n\n${qs.slice(0, 5).map((q, i) => `${i + 1}. ${q.trim()}`).join("\n")}`);
+  }
+  return parts.join("\n\n").slice(0, 15_600).trim();
+}
+
 const HUB_FETCH_TIMEOUT_MS = 15_000;
 
 export async function buildHubCfAccessHeaders(db: AppDatabase): Promise<Record<string, string>> {
@@ -56,6 +81,65 @@ function resolveHubBase(settings: AppSettings, overrideUrl?: string): string {
   return raw;
 }
 
+export interface HubEntryRemoteStatus {
+  ok: boolean;
+  cfId: number;
+  hubUrl: string;
+  patchUrl: string;
+  remoteOpinionCount: number;
+  latestRemoteVerdict: string;
+  latestRemoteLevel: string;
+  error?: string;
+}
+
+export async function checkHubEntryStatus(
+  db: AppDatabase,
+  settings: AppSettings,
+  cfId: number,
+): Promise<HubEntryRemoteStatus> {
+  let hubBase = "https://pgroast.dev";
+  try {
+    hubBase = resolveHubBase(settings);
+  } catch {
+    // fallback default
+  }
+  const patchUrl = `${hubBase}/patch/${cfId}`;
+  try {
+    const cfHeaders = await buildHubCfAccessHeaders(db);
+    const res = await fetch(`${hubBase}/api/v1/entries/${cfId}`, {
+      headers: { Accept: "application/json", ...cfHeaders },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) {
+      return { ok: false, cfId, hubUrl: hubBase, patchUrl, remoteOpinionCount: 0, latestRemoteVerdict: "", latestRemoteLevel: "", error: `HTTP ${res.status}` };
+    }
+    const data = await readSafeJson<{
+      opinions?: Array<{ verdict?: string; roast_level?: string }>;
+    }>(res);
+    const ops = data.opinions ?? [];
+    return {
+      ok: true,
+      cfId,
+      hubUrl: hubBase,
+      patchUrl,
+      remoteOpinionCount: ops.length,
+      latestRemoteVerdict: ops[0]?.verdict || "",
+      latestRemoteLevel: ops[0]?.roast_level || "",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      cfId,
+      hubUrl: hubBase,
+      patchUrl,
+      remoteOpinionCount: 0,
+      latestRemoteVerdict: "",
+      latestRemoteLevel: "",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function publishOpinionToHub(
   db: AppDatabase,
   settings: AppSettings,
@@ -67,6 +151,9 @@ export async function publishOpinionToHub(
     verdict: string;
     confidence?: string;
     summary?: string;
+    useFullRoast?: boolean;
+    unpublished?: boolean;
+    patchRef?: string;
     confirm: boolean;
   },
 ): Promise<{ ok: true; opinion: unknown; hubUrl: string }> {
@@ -77,10 +164,33 @@ export async function publishOpinionToHub(
   const hubBase = resolveHubBase(settings);
   const token = await db.getHubTokenDecrypted();
   if (!token) {
-    throw new Error("No publish-only token configured. Mint one on the public companion and paste it in Settings -> Public Companion Hub.");
+    throw new Error("No publish-only token configured. Sign in via Settings -> Frontoffice Connection.");
   }
 
   const entry = await db.getEntry(input.cfId);
+  let resolvedSummary = (input.summary || "").trim();
+  const extraModels: Record<string, string> = {};
+  if (input.useFullRoast && entry?.roast_json) {
+    try {
+      const parsed = JSON.parse(entry.roast_json) as RoastJson & { verification?: { evidenceBadges?: string[] } };
+      const rich = buildRichMarkdownFromLocalRoast(parsed);
+      if (rich) resolvedSummary = rich;
+      if (parsed.verification?.evidenceBadges?.length) {
+        extraModels.evidence = parsed.verification.evidenceBadges.join(" | ");
+      }
+    } catch {
+      // keep manual summary
+    }
+  }
+  const isUnpublished = Boolean(input.unpublished || input.patchRef?.trim());
+  const cleanPatchRef = (input.patchRef || "").trim().slice(0, 160);
+  if (isUnpublished) {
+    extraModels.unpublished = "true";
+    if (cleanPatchRef) extraModels.patch_ref = cleanPatchRef;
+    if (!/^\s*(?:\*\*)?\[UNPUBLISHED PATCH\]/i.test(resolvedSummary)) {
+      resolvedSummary = `**[UNPUBLISHED PATCH]**${cleanPatchRef ? ` (${cleanPatchRef})` : ""} This roast reviewed a local or fork branch rather than a patch version posted to CommitFest/pgsql-hackers.\n\n${resolvedSummary}`.slice(0, 16_000);
+    }
+  }
   const payload = {
     cf_id: input.cfId,
     entry: entry
@@ -101,9 +211,10 @@ export async function publishOpinionToHub(
     backend: (input.backend || "ai-harness").trim(),
     roast_level: (input.roastLevel || "medium").trim(),
     roast_flavour: (input.roastFlavour || "default").trim(),
+    ...(Object.keys(extraModels).length > 0 ? { models: extraModels, models_json: JSON.stringify(extraModels) } : {}),
     verdict: input.verdict.trim(),
     confidence: input.confidence || "medium",
-    summary: (input.summary || "").trim(),
+    summary: resolvedSummary,
   };
 
   // Check prose/entry with full confidentiality gate; validate backend tag separately so

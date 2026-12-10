@@ -288,7 +288,7 @@ function buildEvidenceBadges(r: Omit<VerificationReport, "evidenceBadges">): str
   if (r.testsStatus === "pass") {
     badges.push(`tests ✓ (${r.testsPassed}/${r.testsRun})`);
   } else if (r.testsStatus === "fail") {
-    badges.push(`tests ✗ (${r.testsFailed} failed)`);
+    badges.push(r.testsFailed > 0 ? `tests ✗ (${r.testsFailed} failed)` : "tests ✗ (suite error)");
   }
 
   if (r.liveReproStatus === "crash") {
@@ -584,6 +584,12 @@ async function runDarkLiveSqlStress(args: {
 }): Promise<void> {
   const { base, buildDir, instDir, proposal, codeHunks, focusPrompt, backend, model, log } = args;
 
+  const touchesServerCode = codeHunks.some((h) => /^(?:src\/backend\/|contrib\/|src\/include\/|src\/pl\/)/.test(h.path));
+  if (codeHunks.length > 0 && !touchesServerCode) {
+    log("verify(dark): patch modifies client/doc files only; skipping live SQL server stress cases");
+    return;
+  }
+
   // Install patched binaries into slot's isolated instDir (~2s)
   const instRes = runCmd("meson", ["install", "-C", buildDir, "--no-rebuild", "--quiet"], { timeoutMs: 60_000 });
   if (instRes.status !== 0) {
@@ -691,11 +697,20 @@ async function runDarkLiveSqlStress(args: {
         { timeoutMs: 22_000 },
       );
       const dur = Date.now() - t0;
+      const cleanStderr = r.stderr
+        .split(tmpRun + "/")
+        .join("")
+        .replace(/\/(?:var\/folders|private\/var\/folders|tmp)\/[^\s:]*pgroast-darkpg-[A-Za-z0-9_-]+\//g, "");
       const pgLog = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
       const crashed =
         /TRAP:|PANIC:|segmentation fault|was terminated by signal|server closed the connection unexpectedly/i.test(
-          `${r.stderr}\n${pgLog}`,
+          `${cleanStderr}\n${pgLog}`,
         );
+      const handledSubxact =
+        c.category === "subxact_error" &&
+        r.status === 0 &&
+        /\bROLLBACK\s+TO\b/i.test(safeSql) &&
+        !/current transaction is aborted/i.test(cleanStderr);
       let status: LiveSqlCaseResult["status"] = "pass";
       if (crashed) {
         status = "crash";
@@ -703,7 +718,7 @@ async function runDarkLiveSqlStress(args: {
       } else if (r.timedOut) {
         status = "timeout";
         anyError = true;
-      } else if (/ERROR:/i.test(r.stderr) || r.status !== 0) {
+      } else if ((/ERROR:/i.test(cleanStderr) || r.status !== 0) && !handledSubxact) {
         status = "error";
         anyError = true;
       }
@@ -714,7 +729,7 @@ async function runDarkLiveSqlStress(args: {
         status,
         durationMs: dur,
         outputExcerpt: r.stdout.trim().slice(0, 900),
-        errorExcerpt: (crashed ? `${r.stderr}\n${pgLog.slice(-600)}` : r.stderr).trim().slice(0, 900),
+        errorExcerpt: (crashed ? `${cleanStderr}\n${pgLog.slice(-600)}` : cleanStderr).trim().slice(0, 900),
       });
       log(`verify(dark):   case #${i + 1} "${c.name}" -> ${status} (${dur}ms)`);
       if (crashed) break;
