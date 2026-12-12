@@ -343,10 +343,9 @@ export function renderStatsObservatory(params: {
   const darkCleanCnt = (data?.darkMatrix || []).filter((r) => r.breakRank === 5).length;
 
   return `
-    <div class="page-head">
+    <div class="review-header stats-header">
       <div class="page-head-main">
-        <div class="viz-kicker">Postgres and CommitFest stats</div>
-        <h1 class="page-title">Postgres release trends, security, and CommitFest stats</h1>
+        <h1 class="review-title">Postgres stats</h1>
         <div class="page-sub">
           ${gitMeta ? `${fmtNum(gitMeta.totalCommitsAll || 0)} git commits (1996–2026) · ${fmtNum(gitMeta.totalPeople || 0)} contributors` : ""}
           ${gitMeta && t ? " · " : ""}
@@ -357,7 +356,7 @@ export function renderStatsObservatory(params: {
         <button type="button" class="btn btn-ghost btn-sm" data-open-about="#roast-levels">What is a roast?</button>
         <button type="button" class="btn btn-secondary btn-sm" id="stats-refresh-btn">Refresh live</button>
         <a class="btn btn-ghost btn-sm" href="/api/v1/stats/overview" target="_blank" rel="noopener">API JSON ↗</a>
-        ${data?.latestBriefSlug ? `<a class="btn btn-ghost btn-sm" href="/briefs/${encodeURIComponent(data.latestBriefSlug)}/download.html">HTML</a>` : ""}
+        ${data?.latestBriefSlug ? `<a class="btn btn-ghost btn-sm" href="/briefs/${encodeURIComponent(data.latestBriefSlug)}/download.html">Brief HTML</a>` : ""}
       </div>
     </div>
 
@@ -391,8 +390,8 @@ export function renderStatsObservatory(params: {
         ? `
     <div style="margin:22px 0 12px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;">
       <div>
-        <div class="viz-kicker">CommitFest intelligence</div>
-        <h2 style="margin:2px 0 0;font-size:18px;">${esc(data.commitfestLabel)} — queue, proof, and bottlenecks</h2>
+        <h2 style="margin:2px 0 0;font-size:18px;">All CommitFests</h2>
+        <span class="muted">Active · ${esc(data.commitfestLabel)}</span>
       </div>
       <div class="dim" style="font-size:12px;">
         ${fmtNum(t.total)} patches (${fmtNum(t.open)} open · ${fmtNum(t.closed)} closed: ${cb.committed} committed, ${cb.moved} moved, ${cb.withdrawn} withdrawn, ${cb.rejected + cb.returned} rejected/returned) · Open roast coverage: <strong>${pctWithN(t.roastedOpen, t.open)}</strong>
@@ -406,12 +405,12 @@ export function renderStatsObservatory(params: {
     <section class="card viz-card" id="stats-queue-hero">
       <div class="card-head">
         <div>
-          <div class="viz-kicker">1. The queue — every patch as one clickable square</div>
+          <div class="viz-kicker">Patch queue</div>
           <h2 class="viz-headline">
             ${fmtNum(t.open)} open patches (${fmtNum(t.needsReviewOpen)} Needs review · ${fmtNum(t.waitingOpen)} Waiting · ${fmtNum(t.rfcOpen)} Ready for Committer)
           </h2>
           <div class="dim" style="font-size:12px;margin-top:2px;">
-            Sorted by priority score top-to-bottom within each column · Color = effective AI verdict (Dark &gt; Light &gt; Baseline) · Bordered dot = Dark build+SQL verified · Hover or click any square
+            Each square opens a patch. Colors show AI verdicts, with higher priority patches at the top.
           </div>
         </div>
         <div class="chips" role="tablist" aria-label="Highlight patches in queue" style="margin:0;">
@@ -428,12 +427,12 @@ export function renderStatsObservatory(params: {
     <section class="card viz-card" id="stats-verdict-distribution">
       <div class="card-head">
         <div>
-          <div class="viz-kicker">1B. Verdict distribution &amp; CommitFest status matrix</div>
+          <div class="viz-kicker">Verdicts by CommitFest status</div>
           <h2 class="viz-headline">
             ${fmtNum(t.roastedLive)} roasted (${pctWithN(t.roastedOpen, t.open)} open) · ${fmtNum(t.unroastedOpen)} open unroasted
           </h2>
           <div class="dim" style="font-size:12px;margin-top:2px;">
-            Click any verdict segment or matrix count to inspect that exact slice in CommitFest Entries
+            Select a verdict or count to see matching patches.
           </div>
         </div>
       </div>
@@ -543,7 +542,7 @@ export function renderStatsObservatory(params: {
           <h2 class="viz-headline">Ready for Committer — no committer assigned (${rfcNoCommitter.length})</h2>
           <div class="dim" style="font-size:12px;margin-top:2px;">Open patches marked Ready for Committer with no committer listed on CommitFest, sorted by priority score</div>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" data-stats-matrix-status="Ready for Committer" data-stats-matrix-verdict="all">View all RFC in Entries →</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-stats-matrix-status="Ready for Committer" data-stats-matrix-verdict="all">Ready for committer →</button>
       </div>
       ${renderRfcNoCommitterRows(rfcNoCommitter)}
     </section>

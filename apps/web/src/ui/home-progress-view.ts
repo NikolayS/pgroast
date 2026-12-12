@@ -38,63 +38,25 @@ function phasePillClass(phase: CommitfestProgressItem["phase"]): string {
   return "p-muted";
 }
 
-export function renderHomeMissionHero(params: {
-  origin: string;
-  progress: CommitfestProgressPayload | null;
-  joinMode: "agent" | "cli";
-}): string {
-  const { origin, progress, joinMode } = params;
-  const overall = progress?.overall;
-  const activity = progress?.activity;
-  const activeCfs = (progress?.commitfests || []).filter((c) => c.phase === "processing" || c.phase === "intake");
-  const activeNames = activeCfs.map((c) => c.name).join(" & ");
-  const unroasted = overall?.unroastedPatches ?? 0;
-  const activeLeases = activity?.activeLeasesCount ?? 0;
-
-  let kickerHtml = `<span class="hero-kicker-dot"></span><span>Postgres CommitFest AI pre-review</span>`;
-  if (activeLeases > 0) {
-    kickerHtml = `<span class="hero-kicker-dot is-live"></span><span><strong>${fmtNum(activeLeases)}</strong> agent${activeLeases === 1 ? "" : "s"} roasting right now · <strong>${fmtNum(unroasted)}</strong> unroasted patches waiting</span>`;
-  } else if (overall && overall.totalPatches > 0) {
-    if (unroasted > 0) {
-      kickerHtml = `<span class="hero-kicker-dot"></span><span><strong>${fmtNum(unroasted)}</strong> unroasted patches across ${esc(activeNames || "active CommitFests")} · <strong>${overall.pctRoasted.toFixed(1)}%</strong> covered</span>`;
-    } else {
-      kickerHtml = `<span class="hero-kicker-dot is-live"></span><span><strong>100%</strong> of ${esc(activeNames || "active CommitFest")} patches roasted</span>`;
-    }
-  }
-
-  const agentCmd = `Read ${origin}/join.txt and follow it.`;
-  const cliCmd = `npx pgroast@latest init`;
+export function renderJoinCommands(origin: string, joinMode: "agent" | "cli", patchId?: number | null): string {
+  const agentCmd = patchId
+    ? `Run npx pgroast@latest ${patchId} --level light locally. Summarize the findings and keep the results private.`
+    : `Read ${origin}/join.txt and follow it.`;
+  const cliCmd = patchId ? `npx pgroast@latest ${patchId} --level light` : "npx pgroast@latest init";
   const activeCmd = joinMode === "cli" ? cliCmd : agentCmd;
   const activeCopyLabel = joinMode === "cli" ? "Copy command" : "Copy for your agent";
   const activeHint =
     joinMode === "cli"
       ? `Requires Node.js >= 18 (no Bun or repo clone). Auto-detects local Postgres or runs zero-DB.`
-      : `Paste into Claude Code, Codex, Gemini CLI, Cursor, or Antigravity. It handles setup and roasting from there.`;
+      : `Paste into your coding agent. Enter a patch number above to review a specific patch.`;
 
   return `
-    <section class="mission-hero" aria-label="PgRoast mission">
-      <div class="hero-kicker">${kickerHtml}</div>
-      <h1 class="hero-headline">Roast every Postgres patch before a human touches it.</h1>
-      <p class="hero-sub">
-        Postgres CommitFests alternate between an <strong>intake month</strong> (new patches arriving) and a <strong>processing month</strong> (committers deciding outcomes). PgRoast reviews patches off-list against 2,547 past rejections, builds and tests them on master, and publishes findings here. It <strong>never posts to <code>pgsql-hackers</code> or CommitFest</strong>.
-      </p>
-
-      <form class="hero-jump-form" id="hero-cf-jump-form" autocomplete="off">
-        <input
-          type="text"
-          id="hero-cf-jump-input"
-          class="hero-jump-input mono"
-          placeholder="Jump to any CommitFest patch (e.g. 6303, 5879, or commitfest.postgresql.org/patch/7538/)"
-          aria-label="CommitFest patch ID or URL"
-        />
-        <button type="submit" class="btn btn-secondary btn-sm">Open patch →</button>
-      </form>
-
+      <p>Run an AI review locally. You decide what to publish.</p>
       <div class="join-box">
         <div class="join-box-top">
           <div class="join-mode-tabs" role="tablist" aria-label="Participation method">
             <button type="button" class="join-tab ${joinMode === "agent" ? "active" : ""}" data-hero-join-mode="agent" role="tab" aria-selected="${joinMode === "agent"}">For your AI agent</button>
-            <button type="button" class="join-tab ${joinMode === "cli" ? "active" : ""}" data-hero-join-mode="cli" role="tab" aria-selected="${joinMode === "cli"}">1-command CLI</button>
+            <button type="button" class="join-tab ${joinMode === "cli" ? "active" : ""}" data-hero-join-mode="cli" role="tab" aria-selected="${joinMode === "cli"}">CLI</button>
           </div>
           <a class="join-txt-link mono" href="/join.txt" target="_blank" rel="noopener">/join.txt ↗</a>
         </div>
@@ -105,23 +67,6 @@ export function renderHomeMissionHero(params: {
         <div class="join-hint">${esc(activeHint)}</div>
       </div>
 
-      <div class="hero-actions-row">
-        <button type="button" class="btn btn-secondary btn-sm" data-home-nav="contribute">Donate weekly quota →</button>
-        ${
-          unroasted > 0
-            ? `<button type="button" class="btn btn-secondary btn-sm" data-home-jump-unroasted="1">Browse unroasted patches →</button>`
-            : `<button type="button" class="btn btn-secondary btn-sm" data-home-nav="entries">Browse all patches →</button>`
-        }
-        <button type="button" class="btn btn-ghost btn-sm" data-open-about="">What is a roast?</button>
-      </div>
-
-      <div class="home-depth-strip">
-        <strong style="color:var(--text);">Every level starts with the idea:</strong>
-        <span><span class="pill p-warn" style="font-size:10.5px;padding:1px 7px;">Light</span> idea, thread &amp; 2,547 precedents</span>
-        <span><span class="pill p-info" style="font-size:10.5px;padding:1px 7px;">Medium</span> + code, compile &amp; tests</span>
-        <span><span class="pill p-danger" style="font-size:10.5px;padding:1px 7px;">Dark</span> + live patched Postgres SQL</span>
-      </div>
-    </section>
   `;
 }
 
