@@ -1559,7 +1559,7 @@ export async function createWebHandler(opts?: {
             // Fetch the compact list in parallel with the UI bundle. Direct patch
             // links still load just the requested review.
             const preload = isHomeRoute || matchedStaticPage?.canonicalPath === "/entries"
-              ? '<link rel="preload" as="fetch" href="/api/v1/entries?limit=2500" crossorigin />'
+              ? '<link rel="preload" as="fetch" href="/api/v1/entries?limit=2500" crossorigin /><link rel="preload" as="fetch" href="/api/v1/opinions?limit=1000" crossorigin />'
               : "";
             return htmlTemplate
               .replace("</head>", () => `${preload}</head>`)

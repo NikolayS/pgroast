@@ -510,7 +510,6 @@ export function renderPostgresGitStatsSections(
 ): string {
   if (!overview.synced || !overview.totals) return "";
   const t = overview.totals;
-  const meta = overview.syncMeta;
   const isPgCycleWindow = win === "PG20" || win === "PG19" || win === "PG18";
   const focusMajor = isPgCycleWindow ? win : "PG20";
   const winLabel = HACKER_WINDOWS.find((w) => w.id === win)?.label || win;
@@ -987,7 +986,6 @@ export function renderPostgresGitStatsSections(
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;">
           <div>
             <div class="viz-kicker" style="margin-bottom:1px;">Postgres activity by time window · ${esc(winLabel)}</div>
-            <div class="dim" style="font-size:11.5px;">Every KPI and chart in this section updates when you switch period</div>
           </div>
           ${loading ? `<span class="loading-pill" role="status" aria-live="polite"><span class="inline-spinner" aria-hidden="true"></span>Loading ${esc(winLabel)}…</span>` : ""}
         </div>
@@ -1002,44 +1000,44 @@ export function renderPostgresGitStatsSections(
         <div class="kpi" style="cursor:default;">
           <div class="kpi-l">Active hackers</div>
           <div class="kpi-v">${fmtNum(t.activeHackers)}</div>
-          <div class="kpi-sub">+${fmtNum(t.newHackers)} first-time in window</div>
+          <div class="kpi-sub">${isPgCycleWindow || win === "all" ? fmtNum(t.authors) + " credited authors" : fmtNum(t.newHackers) + " first seen in this period"}</div>
         </div>
         <div class="kpi" style="cursor:default;">
-          <div class="kpi-l"><span class="dot" style="background:var(--accent)"></span>Commits landed</div>
+          <div class="kpi-l">Commits landed</div>
           <div class="kpi-v">${fmtNum(t.commits)}</div>
-          <div class="kpi-sub">${fmtNum(t.backpatches)} backpatched · ${t.reverts} reverts</div>
+          <div class="kpi-sub">${fmtNum(t.reverts)} reverts</div>
         </div>
         ${
           win === "all"
             ? `
         <div class="kpi" style="cursor:default;">
-          <div class="kpi-l"><span class="dot" style="background:var(--ok)"></span>Committers</div>
-          <div class="kpi-v" style="color:var(--ok)">${fmtNum(t.committers)}</div>
-          <div class="kpi-sub">${fmtNum(t.authors)} credited authors</div>
+          <div class="kpi-l">Committers</div>
+          <div class="kpi-v">${fmtNum(t.committers)}</div>
+          <div class="kpi-sub">Across indexed history</div>
         </div>
         `
             : `
         <div class="kpi" style="cursor:default;">
-          <div class="kpi-l"><span class="dot" style="background:var(--ok)"></span>Committed for others</div>
-          <div class="kpi-v" style="color:var(--ok)">${t.committedForOthersPct}%</div>
+          <div class="kpi-l">Committed for others</div>
+          <div class="kpi-v">${t.committedForOthersPct}%</div>
           <div class="kpi-sub">${fmtNum(t.committedForOthers)} of ${fmtNum(t.commits)} commits</div>
         </div>
         `
         }
         <div class="kpi" style="cursor:default;">
-          <div class="kpi-l"><span class="dot" style="background:#4cb782"></span>Reviewed-by credits</div>
+          <div class="kpi-l">Reviewed-by credits</div>
           <div class="kpi-v">${fmtNum(t.reviewsGiven)}</div>
           <div class="kpi-sub">${fmtNum(t.reviewers)} reviewers${win === "all" ? " (trailers ~2010+)" : ""}</div>
         </div>
         <div class="kpi" style="cursor:default;">
-          <div class="kpi-l"><span class="dot" style="background:var(--warn)"></span>Bugs reported → fixed</div>
+          <div class="kpi-l">Reported-by credits</div>
           <div class="kpi-v">${fmtNum(t.bugsReported)}</div>
           <div class="kpi-sub">${fmtNum(t.reporters)} reporters${win === "all" ? " (trailers ~2010+)" : ""}</div>
         </div>
         <div class="kpi" style="cursor:default;">
-          <div class="kpi-l">Multi-email unified</div>
-          <div class="kpi-v">${fmtNum(meta.multiEmailPeople || 0)}</div>
-          <div class="kpi-sub">${fmtNum(meta.totalIdentities || 0)} total identities linked</div>
+          <div class="kpi-l">Backpatches</div>
+          <div class="kpi-v">${fmtNum(t.backpatches)}</div>
+          <div class="kpi-sub">Commits mentioning a backpatch</div>
         </div>
       </div>
 
@@ -1353,7 +1351,7 @@ export function renderHackersTab(params: {
       <div class="kpi" style="cursor:default;">
         <div class="kpi-l">Active hackers</div>
         <div class="kpi-v">${fmtNum(t.activeHackers)}</div>
-        <div class="kpi-sub">+${fmtNum(t.newHackers)} first-time in window</div>
+        <div class="kpi-sub">${win.startsWith("PG") ? fmtNum(t.newHackers) + " first seen since " + esc(win) + " began" : fmtNum(t.newHackers) + " first seen in this period"}</div>
       </div>
       <div class="kpi" style="cursor:default;">
         <div class="kpi-l"><span class="dot" style="background:var(--ok)"></span>Credited authors</div>
@@ -1373,12 +1371,12 @@ export function renderHackersTab(params: {
       <div class="kpi" style="cursor:default;">
         <div class="kpi-l"><span class="dot" style="background:var(--warn)"></span>Bug hunters</div>
         <div class="kpi-v">${fmtNum(t.reporters)}</div>
-        <div class="kpi-sub">${fmtNum(t.bugsReported)} Reported-by fixes</div>
+        <div class="kpi-sub">${fmtNum(t.bugsReported)} Reported-by credits</div>
       </div>
       <div class="kpi" style="cursor:default;">
-        <div class="kpi-l">Multi-email unified</div>
+        <div class="kpi-l">People with multiple emails</div>
         <div class="kpi-v">${fmtNum(meta.multiEmailPeople || 0)}</div>
-        <div class="kpi-sub">${fmtNum(meta.totalIdentities || 0)} total identities linked</div>
+        <div class="kpi-sub">All time · ${fmtNum(meta.totalIdentities || 0)} identities</div>
       </div>
     </div>
 

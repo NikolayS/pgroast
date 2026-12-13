@@ -220,7 +220,7 @@ function renderDarkEvidenceTable(rows: DarkMatrixRow[], filter: StatsDarkFilter)
         : rows;
 
   if (shown.length === 0) {
-    return `<div class="muted" style="font-size:12.5px;padding:12px 0;">No Dark-verified patches match this filter.</div>`;
+    return `<div class="muted" style="font-size:12.5px;padding:12px 0;">No deep reviews match this filter.</div>`;
   }
 
   return `
@@ -347,9 +347,9 @@ export function renderStatsObservatory(params: {
       <div class="page-head-main">
         <h1 class="review-title">Postgres stats</h1>
         <div class="page-sub">
-          ${gitMeta ? `${fmtNum(gitMeta.totalCommitsAll || 0)} git commits (1996–2026) · ${fmtNum(gitMeta.totalPeople || 0)} contributors` : ""}
+          ${gitMeta ? `${fmtNum(gitMeta.totalCommitsAll || 0)} commits since 1996 · ${fmtNum(gitMeta.totalPeople || 0)} contributors` : ""}
           ${gitMeta && t ? " · " : ""}
-          ${t && v ? `${fmtNum(t.total)} CommitFest patches (${fmtNum(t.open)} open) · <strong>${fmtNum(t.withDark)}</strong> Dark-verified (${fmtNum(v.darkRuns)} runs)` : ""}
+          ${t && v ? `${fmtNum(t.total)} patches (${fmtNum(t.open)} open) · ${fmtNum(t.totalOpinions)} AI reviews on ${fmtNum(t.withOpinions)} patches` : ""}
         </div>
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;">
@@ -394,7 +394,7 @@ export function renderStatsObservatory(params: {
         <span class="muted">Active · ${esc(data.commitfestLabel)}</span>
       </div>
       <div class="dim" style="font-size:12px;">
-        ${fmtNum(t.total)} patches (${fmtNum(t.open)} open · ${fmtNum(t.closed)} closed: ${cb.committed} committed, ${cb.moved} moved, ${cb.withdrawn} withdrawn, ${cb.rejected + cb.returned} rejected/returned) · Open roast coverage: <strong>${pctWithN(t.roastedOpen, t.open)}</strong>
+        ${fmtNum(t.total)} patches (${fmtNum(t.open)} open · ${fmtNum(t.closed)} closed: ${cb.committed} committed, ${cb.moved} moved, ${cb.withdrawn} withdrawn, ${cb.rejected + cb.returned} rejected/returned) · Open patches with a verdict (including baselines) <strong>${pctWithN(t.roastedOpen, t.open)}</strong>
       </div>
     </div>
     `
@@ -415,7 +415,7 @@ export function renderStatsObservatory(params: {
         </div>
         <div class="chips" role="tablist" aria-label="Highlight patches in queue" style="margin:0;">
           <button type="button" class="chip ${queueFilter === "all" ? "active" : ""}" data-stats-qfilter="all">All (${fmtNum(t.total)})</button>
-          <button type="button" class="chip ${queueFilter === "dark" ? "active" : ""}" data-stats-qfilter="dark">Dark-verified (${fmtNum(t.withDark)})</button>
+          <button type="button" class="chip ${queueFilter === "dark" ? "active" : ""}" data-stats-qfilter="dark">Deep reviews (${fmtNum(t.withDark)})</button>
           <button type="button" class="chip ${queueFilter === "warnings" ? "active" : ""}" data-stats-qfilter="warnings">RFC warnings (${warnings.length})</button>
           <button type="button" class="chip ${queueFilter === "clean" ? "active" : ""}" data-stats-qfilter="clean">Clean pickups (${pickups.length})</button>
         </div>
@@ -429,7 +429,7 @@ export function renderStatsObservatory(params: {
         <div>
           <div class="viz-kicker">Verdicts by CommitFest status</div>
           <h2 class="viz-headline">
-            ${fmtNum(t.roastedLive)} roasted (${pctWithN(t.roastedOpen, t.open)} open) · ${fmtNum(t.unroastedOpen)} open unroasted
+            ${fmtNum(t.roastedLive)} with a verdict including baselines (${pctWithN(t.roastedOpen, t.open)} open) · ${fmtNum(t.unroastedOpen)} open without a verdict
           </h2>
           <div class="dim" style="font-size:12px;margin-top:2px;">
             Select a verdict or count to see matching patches.
@@ -853,7 +853,7 @@ export function renderStatsObservatory(params: {
     <section class="card viz-card" id="stats-verification-pipeline">
       <div class="card-head">
         <div>
-          <div class="viz-kicker">6. Build, test, and live SQL results (Dark roasts)</div>
+          <div class="viz-kicker">Build, test, and live SQL results · ${fmtNum(v.darkRuns)} deep reviews across ${fmtNum(t.withDark)} patches</div>
           <h2 class="viz-headline">
             ${fmtNum(v.gitApplyClean)}/${fmtNum(v.codeRead)} applied to master · ${fmtNum(v.compilePass)}/${fmtNum(v.compilePass + v.compileFail)} compiled (-Dcassert, median ${v.medianCompileSec} s) · ${fmtNum(v.testPass)}/${fmtNum(v.testPass + v.testFail)} passed meson test · ${fmtNum(v.totalSqlCases)} live SQL cases
           </h2>

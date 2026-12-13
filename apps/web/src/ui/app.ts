@@ -1,4 +1,4 @@
-import { filterPatches, patchIdFromSearch, patchListPath, readPatchFilters, roastLead, type EntryItem, type PatchFilters } from "./patch-list.ts";
+import { attachReviews, filterPatches, findingSentence, patchIdFromSearch, patchListPath, readPatchFilters, roastLead, type EntryItem, type PatchFilters } from "./patch-list.ts";
 import { renderAboutTab } from "./about-view.ts";
 import {
   AGENT_GUIDES,
@@ -461,7 +461,7 @@ const VERDICT_META: Record<string, { label: string; short: string; color: string
   "NO-FUNDAMENTAL-OBJECTION": { label: "No fundamental objection", short: "No objection", color: "#4cb782", pillClass: "p-ok" },
   "NEEDS-COMMITTER-EYES": { label: "Needs committer eyes", short: "Needs committer", color: "#5e6ad2", pillClass: "p-info" },
   "NEEDS-DESIGN-DISCUSSION": { label: "Needs design discussion", short: "Design discussion", color: "#e0a83c", pillClass: "p-warn" },
-  "LIKELY-REJECT": { label: "Likely reject", short: "Likely reject", color: "#eb5757", pillClass: "p-danger" },
+  "LIKELY-REJECT": { label: "Likely reject", short: "Objection", color: "#eb5757", pillClass: "p-danger" },
   UNROASTED: { label: "Not roasted", short: "Not roasted", color: "#737682", pillClass: "" },
 };
 
@@ -1083,24 +1083,9 @@ function renderFooterDbInfo(): void {
   const f = document.getElementById("footer-db-info");
   if (!f || !health) return;
   const ver = health.version ? `v${health.version}` : "";
-  const buildParts: string[] = [];
-  if (ver) {
-    buildParts.push(
-      `<a class="footer-ver mono" href="https://github.com/NikolayS/pgroast/releases/tag/${encodeURIComponent(ver)}" target="_blank" rel="noopener">${esc(ver)}</a>`,
-    );
-  }
-  if (health.buildDate) {
-    buildParts.push(`<span class="mono">${esc(health.buildDate)}</span>`);
-  }
-  if (health.gitSha) {
-    buildParts.push(
-      `<a class="footer-ver mono" href="https://github.com/NikolayS/pgroast/commit/${encodeURIComponent(health.gitSha)}" target="_blank" rel="noopener" title="Commit ${esc(health.gitSha)} on GitHub">${esc(health.gitSha)}</a>`,
-    );
-  }
-  const verLink = buildParts.length ? `${buildParts.join(" · ")} · ` : "";
   const viewTotal = safeInt(state.views?.total ?? health.views?.total ?? 0);
   const viewsPart = ` · <a class="footer-ver" href="/stats#site-traffic" id="footer-views-link">${viewTotal} view${viewTotal === 1 ? "" : "s"}</a>`;
-  f.innerHTML = `${verLink}${esc(health.database.version || "PostgreSQL")} · ${safeInt(health.counts.entries)} entries · ${safeInt(health.counts.opinions)} roasts${viewsPart}`;
+  f.innerHTML = `<span title="PgRoast backend ${esc(ver)} · Database server ${esc(health.database.version || "PostgreSQL")}">Site totals</span> · ${safeInt(health.counts.entries).toLocaleString()} patches · ${safeInt(health.counts.opinions).toLocaleString()} reviews${viewsPart}`;
   document.getElementById("footer-views-link")?.addEventListener("click", (ev) => {
     ev.preventDefault();
     navigateToTab("stats", true, "#site-traffic");
@@ -1145,8 +1130,11 @@ async function loadEntries(force = false): Promise<void> {
   state.entryError = false;
   if (state.tab === "entries" && !state.activePatchId && !state.activeHackerSlug) render();
   try {
-    const res = await api<{ entries: EntryItem[] }>("/api/v1/entries?limit=2500");
-    state.entries = res.entries;
+    const [res] = await Promise.all([
+      api<{ entries: EntryItem[] }>("/api/v1/entries?limit=2500"),
+      loadOpinions(force),
+    ]);
+    state.entries = attachReviews(res.entries, state.opinions);
     state.entriesLoaded = true;
     state.entriesLoading = false;
     if (state.tab === "entries" && !state.activePatchId && !state.activeHackerSlug) render();
@@ -1157,13 +1145,31 @@ async function loadEntries(force = false): Promise<void> {
   }
 }
 
-async function loadOpinions(force = false): Promise<void> {
-  if (state.opinionsLoading || (state.opinionsLoaded && !force)) return;
+let pendingOpinions: Promise<void> | undefined;
+function loadOpinions(force = false): Promise<void> {
+  if (pendingOpinions) return pendingOpinions;
+  if (state.opinionsLoaded && !force) return Promise.resolve();
+  pendingOpinions = fetchOpinions().finally(() => { pendingOpinions = undefined; });
+  return pendingOpinions;
+}
+
+async function fetchOpinions(): Promise<void> {
   state.opinionsLoading = true;
   if (state.tab === "opinions" && !state.activePatchId && !state.activeHackerSlug) render();
   try {
-    const res = await api<{ opinions: OpinionItem[] }>("/api/v1/opinions?limit=1000");
-    state.opinions = res.opinions;
+    const reviews = new Map<number, OpinionItem>();
+    let offset = 0;
+    while (true) {
+      const res = await api<{ opinions: OpinionItem[]; total: number }>(
+        "/api/v1/opinions?limit=1000" + (offset ? `&offset=${offset}` : ""));
+      const previous = reviews.size;
+      for (const item of res.opinions) reviews.set(item.id, item);
+      offset += res.opinions.length;
+      if (offset >= res.total || res.opinions.length < 1000) break;
+      if (reviews.size === previous) throw new Error("Could not load all reviews");
+    }
+    state.opinions = [...reviews.values()];
+    if (state.entriesLoaded) state.entries = attachReviews(state.entries, state.opinions);
     state.opinionsLoaded = true;
     state.opinionsLoading = false;
     if (state.tab === "opinions" && !state.activePatchId && !state.activeHackerSlug) render();
@@ -2282,8 +2288,8 @@ function renderPatchPage(): string {
             <button type="button" class="about-link-inline" id="patch-goto-quickstart-btn">Review this patch →</button></div>` : ""}
         ${consensus && consensus.totalOpinions > 1 ? `
           <details class="review-summary">
-            <summary>${consensus.status === "split" ? "Roasts disagree" : consensus.status === "unanimous" ? "All roasts agree" : "Majority agreement"}
-              <span>${consensus.uniqueReviewers} reviewer${consensus.uniqueReviewers === 1 ? "" : "s"} · ${consensus.uniqueModels} model${consensus.uniqueModels === 1 ? "" : "s"}</span>
+            <summary>${consensus.status === "split" ? "Reviews differ" : consensus.status === "unanimous" ? "Reviews agree" : "Majority agreement"}
+              <span>${consensus.uniqueReviewers} contributor${consensus.uniqueReviewers === 1 ? "" : "s"} · ${consensus.uniqueModels} model${consensus.uniqueModels === 1 ? "" : "s"}</span>
             </summary>
             <div class="consensus-bar" aria-label="Verdict breakdown">
               ${breakdown.map(([key, count]) =>
@@ -2295,12 +2301,15 @@ function renderPatchPage(): string {
             ).join("")}</div>
           </details>` : ""}
         <div class="opinion-feed">
+            ${opinions.length ? '<p class="revision-note">Revision not recorded. <a href="/patch/' + cfId + '?view=discussion" data-revision-thread>Check for updates in the thread</a></p>' : ""}
             ${opinions
               .map((o) => {
                 const initials = (o.contributor_name || o.contributor_handle || "?").slice(0, 2).toUpperCase();
                 const markdown = o.summary || o.summary_preview || "";
                 const lead = roastLead(markdown);
+                const model = formatOpinionModelSpec(o.backend, o.models_json);
                 const modelsText = formatModelsLabel(o.models_json);
+                const shortModel = model === "claude" ? "Claude (version unknown)" : model.split("/").pop()!.split(":")[0];
                 const evidenceBadges = extractOpinionEvidence(o);
                 const unpub = parseOpinionUnpublished(o);
                 const fb = o.feedback || { useful: 0, falsePositive: 0 };
@@ -2317,8 +2326,9 @@ function renderPatchPage(): string {
                 <div class="opinion-head">
                   ${reviewVerdict(o.verdict)}
                   <span class="roast-credit">
-                    ${esc(formatOpinionModelSpec(o.backend, o.models_json))} · ${esc(o.roast_level || "light")} ·
-                    ${esc(o.contributor_handle ? "@" + o.contributor_handle : o.contributor_name)}
+                    <span title="${esc(model)}">${esc(shortModel)}</span>
+                    · ${o.roast_level === "dark" ? "Deep review" : o.roast_level === "medium" ? "Standard review" : "Light review"}
+                    · <time datetime="${esc(o.created_at)}">${esc(o.created_at.slice(0,10))}</time>
                   </span>
                 </div>
                 ${lead ? `<div class="opinion-body review-lead">${renderOpinionMarkdown(lead)}</div>` : ""}
@@ -2329,11 +2339,11 @@ function renderPatchPage(): string {
                       ${safeHttpUrl(o.contributor_avatar) ? `<img loading="lazy" src="${esc(safeHttpUrl(o.contributor_avatar))}" alt="" />` : esc(initials)}
                     </div>
                     <div>
-                      <div class="opinion-name">${esc(o.contributor_name || o.contributor_handle)} · ${esc(o.created_at.slice(0,10))}</div>
+                      <div class="opinion-name">${esc(o.contributor_name || o.contributor_handle)}</div>
                       <div class="opinion-sub">${esc(o.contributor_provider)} · ${esc(formatOpinionProfile(o))} · ${esc(o.confidence || "unknown")} confidence</div>
                     </div>
                   </div>
-                  ${modelsText ? `<p class="muted mono">${esc(modelsText)}</p>` : ""}
+                  <p class="muted mono">${esc(model)}${modelsText ? " · " + esc(modelsText) : ""}</p>
                   ${renderEvidenceStrip(evidenceBadges)}
                   ${o.focus_prompt?.trim() ? `<p>Steering focus · ${esc(o.focus_prompt.trim())}</p>` : ""}
                   <div class="opinion-body">${renderOpinionMarkdown(markdown
@@ -2361,15 +2371,15 @@ function renderPatchPage(): string {
               })
               .join("")}
 
+            ${!opinions.length && hasBaseline ? '<p class="muted">No individual AI review yet. The brief below is a preliminary assessment.</p>' : ""}
             ${hasBaseline ? `
-              <details class="review-detail baseline" ${opinions.length ? "" : "open"}>
-                <summary>Baseline review${slMatch || clMatch ? ` · ${esc(state.briefDetail?.commitfest_label)}` : ""}</summary>
-                ${baselineVerdict ? reviewVerdict(baselineVerdict) : ""}
+              <details class="review-detail baseline">
+                <summary>Baseline assessment${slMatch || clMatch ? ` · ${esc(state.briefDetail?.commitfest_label)}` : ""}</summary>
+                ${baselineVerdict ? `<p>${esc(getVerdictMeta(baselineVerdict).label)}</p>` : ""}
                 ${failingSummary ? `<p>${esc(failingSummary)}</p>` : ""}
                 ${workaround ? `<p>Workaround · ${esc(workaround)}</p>` : ""}
                 ${reasons.length ? `<ul>${reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
                 ${nextStep ? `<p>${esc(nextStep)}</p>` : ""}
-                ${!opinions.length ? `<p class="muted">No individual roast published yet.</p>` : ""}
               </details>` : ""}
           </div>
       </div>
@@ -2753,7 +2763,7 @@ const VERDICT_ICONS: Record<string, string> = {
   "NO-FUNDAMENTAL-OBJECTION": '<circle cx="10" cy="10" r="8"/><path d="m6 10 3 3 5-6"/>',
   "NEEDS-COMMITTER-EYES": '<path d="M1 10Q10-3 19 10Q10 23 1 10Z"/><circle cx="10" cy="10" r="2.6"/>',
   "NEEDS-DESIGN-DISCUSSION": '<path d="M2 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-2-2zM6 7h8m-8 4h5"/>',
-  "LIKELY-REJECT": '<circle cx="10" cy="10" r="8"/><path d="m7 7 6 6m0-6-6 6"/>',
+  "LIKELY-REJECT": '<circle cx="10" cy="10" r="8"/><path d="M10 5.5v5.8m0 3v.2"/>',
 };
 
 function reviewVerdict(verdict: string): string {
@@ -2761,13 +2771,38 @@ function reviewVerdict(verdict: string): string {
   const symbol = VERDICT_ICONS[verdict] ?? '<circle cx="10" cy="10" r="7" stroke-dasharray="3 3"/>';
   return `<span class="review-verdict ${meta.pillClass}" title="${esc(meta.label)}">
     <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6">${symbol}</svg>
-    ${esc(meta.short)}</span>`;
+    <span><span class="ai-prefix">AI · </span>${esc(meta.short)}</span></span>`;
 }
 
 function patchByline(authors: string): string {
   const names = (authors || "").split(/,\s*/).filter(Boolean);
   const first = names[0]?.replace(/\s+\([^()]*\)$/, "") || "";
   return first ? `<span title="${esc(authors)}">${esc(first)}${names.length > 1 ? ` +${names.length - 1}` : ""}</span>` : "";
+}
+
+type PatchResults = ReturnType<typeof filterPatches>;
+
+function coverageBreakdown({ total, reviewed, baseline }: PatchResults): string {
+  return state.opinionsLoaded
+    ? `These results include ${reviewed} with individual AI reviews, ${baseline} with baseline assessments only and ${total - reviewed - baseline} without either. The charts below cover all CommitFests.`
+    : "Individual review counts unavailable.";
+}
+
+function reviewCoverage({ total, reviewed, baseline }: PatchResults): string {
+  if (!state.opinionsLoaded) return "Review data unavailable";
+  const pct = total ? reviewed * 100 / total : 0;
+  return `
+    <span><span>AI-reviewed patches <b>${reviewed.toLocaleString()} / ${total.toLocaleString()}</b></span>
+      <b>${total > 1 ? Number(pct.toFixed(1)) + "%" : ""} <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 4 6 8 10 4"/></svg></b></span>
+    ${total > 1 ? `<span class="coverage-track"><i style="width:${pct}%"></i></span>` : ""}
+    <span class="sr-only">Patches with a published review in these results. ${baseline} have a baseline assessment only. Show CommitFest statistics.</span>`;
+}
+
+function reviewCell(e: EntryItem): string {
+  if (!state.opinionsLoaded) return '<span class="review-status">Unavailable</span>';
+  if (!e.review) return `<span class="review-status">${e.verdict && e.verdict !== "UNROASTED" ? "Baseline only" : "No review"}</span>`;
+  return `<span class="review-result">${reviewVerdict(e.verdict)}
+    ${e.review.count > 1 ? `<span class="review-split">${e.review.split ? "Reviews differ" : e.review.count + " reviews"}</span>` : ""}</span>`;
 }
 
 function renderEntriesRowsHtml(filtered: EntryItem[]): string {
@@ -2783,17 +2818,21 @@ function renderEntriesRowsHtml(filtered: EntryItem[]): string {
   const shown = filtered.slice(0, state.entryLimit);
   return `
     <div class="patch-columns column-head">
-      <span>Patches <span class="result-count" aria-live="polite">(${filtered.length.toLocaleString()})</span></span>
+      <span>Patch &amp; AI finding <span class="result-count" aria-live="polite">(${filtered.length.toLocaleString()})</span></span>
       <span>CommitFest status</span><span>AI verdict</span>
     </div>
     ${shown.map(e => `
       <a class="patch-columns patch-line" data-open-patch="${e.cf_id}" href="/patch/${e.cf_id}">
         <span class="patch-subject">
-          <strong>${esc(e.title || `Patch #${e.cf_id}`)}</strong>
-          <span class="patch-byline"><span class="mono">#${e.cf_id}</span> ${patchByline(e.authors)}</span>
+          <strong>${esc(e.title || "Untitled patch")}</strong>
+          <span class="patch-number">#${e.cf_id}</span>
+          ${e.review?.finding ? `<span class="patch-finding">${esc(e.review.finding)}</span>` : ""}
         </span>
-        <span class="review-status">${esc(e.status || "—")}</span>
-        ${reviewVerdict(e.verdict)}
+        <span class="review-stage">
+          <span class="review-status">${esc(e.status || "—")}</span>
+          <span class="patch-byline"><span class="sr-only">Author </span>${patchByline(e.authors)}</span>
+        </span>
+        ${reviewCell(e)}
         ${CHEVRON_SVG}
       </a>`).join("")}
     ${filtered.length > shown.length ? `<div class="load-more-wrap"><button type="button" class="btn btn-secondary" id="entries-load-more">Show more (${filtered.length - shown.length} remaining)</button></div>` : ""}`;
@@ -2810,19 +2849,21 @@ function renderEntriesTab(): string {
   if (!state.entriesLoaded || state.bootLoading) return renderListPageSkeleton("Loading patches");
   const f = state.filters;
   const festival = currentFestivalId();
-  const { matches, open, closed, total, roasted } = filterPatches(state.entries, f, festival);
-  const pct = total ? (roasted * 100 / total).toFixed(1) : "0";
+  const results = filterPatches(state.entries, f, festival);
+  const { matches, open, closed, concerns } = results;
   const festivals = (state.progress?.commitfests ?? []).filter(cf => cf.id > 0).map(cf => [String(cf.id), cf.name]);
   if (festival && !festivals.some(([id]) => id === String(festival))) festivals.push([String(festival), `CF #${festival}`]);
   festivals.push(["0", "All CommitFests"]);
-  const tabs = [["open", "Open", open], ["closed", "Closed", closed], ["all", "All", open + closed]] as const;
-  const exactStatus = !tabs.some(([key]) => key === f.status);
+  const tabs = [["open", "Open", open], ["closed", "Closed", closed], ["all", "All", open + closed], ["concerns", "Concerns", concerns]] as const;
+  const selectedStatus = f.status === "auto" ? results.status : f.status;
+  const exactStatus = !tabs.some(([key]) => key === selectedStatus);
+  const committers = f.role === "committer" ? [...new Set(state.entries.map(e =>
+    e.committer?.replace(/\s+\([^()]*\)$/, "").trim()).filter(Boolean))].sort() : [];
   const statuses = [...new Set(state.entries.map(e => e.status).filter(Boolean))].sort();
   if (exactStatus && !statuses.includes(f.status)) statuses.push(f.status);
   const activeFilters = [
     exactStatus && f.status,
     f.verdict !== "all" && getVerdictMeta(f.verdict).label,
-    f.role !== "any" && `By ${f.role}`,
     f.order !== "rank" && (f.order === "newest" ? "Highest ID first" : "Lowest ID first"),
   ].filter(Boolean);
   const extras = activeFilters.length;
@@ -2834,23 +2875,24 @@ function renderEntriesTab(): string {
         <h1>CommitFest patches</h1>
         <select id="entry-festival" aria-label="CommitFest">${selectOptions(festivals, String(festival))}</select>
       </div>
-      ${total ? `<button type="button" class="coverage" id="coverage-toggle" aria-expanded="${state.coverageOpen}" aria-controls="coverage-detail">
-        <span><span>AI reviews · <b>${roasted.toLocaleString()}</b> of ${total.toLocaleString()}</span><b>${pct}% <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m2 4 4 4 4-4"/></svg></b></span>
-        <span class="coverage-track" aria-hidden="true"><i style="width:${pct}%"></i></span>
-      </button>` : ""}
+      <button type="button" class="coverage" id="coverage-toggle" title="Only individual reviews count. Expand for baseline coverage." aria-expanded="${state.coverageOpen}" aria-controls="coverage-detail">
+        ${reviewCoverage(results)}
+      </button>
     </div>
     <div id="coverage-detail" ${state.coverageOpen ? "" : "hidden"}>
-      ${state.coverageOpen ? `${renderActivityPulseCard(state.progress)}${renderCommitfestProgressBoard(state.progress)}
+      ${state.coverageOpen ? `<p class="filter-note" id="review-breakdown">${coverageBreakdown(results)}</p>${renderActivityPulseCard(state.progress)}${renderCommitfestProgressBoard(state.progress)}
         <button type="button" class="btn btn-secondary" data-home-nav="stats">View all stats →</button>` : ""}
     </div>
     ${state.health && state.health.counts.entries > state.entries.length ? `<p role="status">Showing the first ${state.entries.length.toLocaleString()} of ${state.health.counts.entries.toLocaleString()} patches. Counts reflect the loaded patches.</p>` : ""}
+    ${!state.opinionsLoaded ? `<p role="status">Showing patches without review data. <button class="about-link-inline" id="entry-retry">Retry</button></p>` : ""}
     <div class="review-tools">
       <div class="review-tabs" role="group" aria-label="Patch status">
-        ${tabs.map(([key,label,n]) => `<button type="button" data-entry-status="${key}" aria-pressed="${f.status === key}">${label} <span>${n.toLocaleString()}</span></button>`).join("")}
+        ${tabs.map(([key,label,n]) => `<button type="button" data-entry-status="${key}" ${key === "concerns" ? 'title="Open patches with an individual review calling for design discussion or likely rejection"' : ""} aria-pressed="${selectedStatus === key}">${label} <span>${n.toLocaleString()}</span></button>`).join("")}
       </div>
       <form id="patch-search" class="search-box" role="search">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
-        <input id="pub-entry-search" type="search" autocomplete="off" aria-label="Search patches, people or CF ID" placeholder="${f.role === "any" ? "Patch, person or #ID" : `Search by ${f.role}`}" value="${esc(f.query)}" />
+        <select id="entry-role" aria-label="Search in">${selectOptions([["any","All fields"],["author","Author"],["reviewer","Reviewer"],["committer","Committer"]],f.role)}</select>
+        <input id="pub-entry-search" type="search" autocomplete="off" aria-label="Search patches, people or CF ID" placeholder="${f.role === "any" ? "Patch, person or #ID" : "Name"}" value="${esc(f.query)}" ${committers.length ? 'list="committer-suggestions"' : ""} />
+        ${committers.length ? `<datalist id="committer-suggestions">${committers.map(name => `<option value="${esc(name)}"></option>`).join("")}</datalist>` : ""}
       </form>
       <button type="button" class="tool-btn" id="filter-toggle" aria-controls="patch-filters" aria-expanded="${state.filtersOpen}">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h4m5 0h9M3 17h10m5 0h3"/><circle cx="9" cy="7" r="2.4"/><circle cx="15" cy="17" r="2.4"/></svg>
@@ -2858,10 +2900,9 @@ function renderEntriesTab(): string {
       </button>
     </div>
     <div class="review-filters" id="patch-filters" ${state.filtersOpen ? "" : "hidden"}>
-      <label>Search in<select id="entry-role">${selectOptions([["any","All fields"],["author","Author"],["reviewer","Reviewer"],["committer","Committer"]],f.role)}</select></label>
-      <label>CommitFest status<select id="entry-status">${selectOptions([...tabs.map(([val,label]) => [val,label]),...statuses.map(st => [st,st])], f.status)}</select></label>
+      <label>CommitFest status<select id="entry-status">${selectOptions([...tabs.map(([val,label]) => [val,label]),...statuses.map(st => [st,st])], selectedStatus)}</select></label>
       <label>AI verdict<select id="entry-verdict">${selectOptions([["all","All verdicts"], ...Object.entries(VERDICT_META).map(([key,m]) => [key,m.short])],f.verdict)}</select></label>
-      <label>Order<select id="entry-order">${selectOptions([["rank","Recommended"],["newest","Highest ID first"],["oldest","Lowest ID first"]],f.order)}</select></label>
+      <label>Order<select id="entry-order">${selectOptions([["rank","Open concerns first"],["newest","Highest ID first"],["oldest","Lowest ID first"]],f.order)}</select></label>
       <button type="button" class="about-link-inline" id="filters-reset">Reset</button>
     </div>
     ${extras && !state.filtersOpen ? `
@@ -2869,6 +2910,8 @@ function renderEntriesTab(): string {
         ${activeFilters.map(esc).join(" · ")}
         <button type="button" class="about-link-inline" id="filters-clear">Clear</button>
       </div>` : ""}
+    ${f.role === "committer" ? '<p class="filter-note">Only assigned CommitFest committers match this filter.</p>' : ""}
+    ${f.status === "concerns" ? '<p class="filter-note">Open patches where an AI review calls for design discussion or suggests rejection.</p>' : ""}
     <div id="entries-list-mount">${renderEntriesRowsHtml(matches)}</div>
     ${festival ? `<details class="batch-copy"><summary>Batch review via CLI · ${esc(statusArg === "open" ? "open patches" : f.status)}</summary>
     <div class="cli-bar"><code class="mono cli-bar-cmd">${esc(batch)}</code><button class="btn btn-ghost btn-sm" data-copy-cli="${esc(batch)}">Copy</button></div></details>` : ""}`;
@@ -2905,12 +2948,22 @@ function bindEntryRows(): void {
 function updateEntriesListOnly(): void {
   const mount = document.getElementById("entries-list-mount");
   if (!mount) return;
-  const { matches, open, closed } = filterPatches(state.entries, state.filters, currentFestivalId());
-  const counts = { open, closed, all: open + closed };
+  const results = filterPatches(state.entries, state.filters, currentFestivalId());
+  const { matches, open, closed, concerns } = results;
+  const counts = { open, closed, concerns, all: open + closed };
+  const coverage = document.getElementById("coverage-toggle");
+  if (coverage) coverage.innerHTML = reviewCoverage(results);
+  const breakdown = document.getElementById("review-breakdown");
+  if (breakdown) breakdown.textContent = coverageBreakdown(results);
   for (const [key, count] of Object.entries(counts)) {
     const node = document.querySelector(`[data-entry-status="${key}"] span`);
-    if (node) node.textContent = count.toLocaleString();
+    if (node) {
+      node.textContent = count.toLocaleString();
+      node.parentElement?.setAttribute("aria-pressed", String(results.status === key));
+    }
   }
+  const status = document.querySelector<HTMLSelectElement>("#entry-status");
+  if (status && state.filters.status === "auto") status.value = results.status;
   mount.innerHTML = renderEntriesRowsHtml(matches);
   bindEntryRows();
 }
@@ -2961,12 +3014,18 @@ function bindEntryControls(root: HTMLElement): void {
       root.querySelector<HTMLButtonElement>('[data-entry-status][aria-pressed="true"]')?.focus({ preventScroll: true });
     });
   });
-  root.querySelectorAll<HTMLSelectElement>("#entry-festival, #patch-filters select").forEach(select => {
+  root.querySelectorAll<HTMLSelectElement>("#entry-festival, #entry-role, #patch-filters select").forEach(select => {
     select.addEventListener("change", () => {
       switch (select.id) {
         case "entry-festival": f.festival = Number(select.value); break;
         case "entry-status": f.status = select.value; break;
-        case "entry-role": f.role = select.value as PatchFilters["role"]; break;
+        case "entry-role":
+          f.role = select.value as PatchFilters["role"];
+          if (f.role === "committer") {
+            if (f.festival === "active") f.festival = 0;
+            if (f.status === "open" || f.status === "all") f.status = "auto";
+          } else if (f.status === "auto") f.status = "open";
+          break;
         case "entry-verdict": f.verdict = select.value; break;
         case "entry-order": f.order = select.value as PatchFilters["order"]; break;
       }
@@ -2974,8 +3033,8 @@ function bindEntryControls(root: HTMLElement): void {
     });
   });
   root.querySelectorAll("#filters-reset, #filters-clear").forEach(btn => btn.addEventListener("click", () => {
-    Object.assign(f, { verdict: "all", role: "any", order: "rank" });
-    if (!["open", "closed", "all"].includes(f.status)) f.status = "all";
+    Object.assign(f, { verdict: "all", order: "rank" });
+    if (!["open", "concerns", "closed", "all", "auto"].includes(f.status)) f.status = "all";
     refresh(btn);
   }));
   bindEntryRows();
@@ -3054,7 +3113,7 @@ function renderOpinionsRowsHtml(filtered: OpinionItem[]): string {
   const rowsHtml = slice
     .map((o) => {
       const title = resolveOpinionTitle(o);
-      const preview = o.summary_preview || summarizeOpinionPreview(o.summary || "");
+      const preview = findingSentence(o.summary_preview || summarizeOpinionPreview(o.summary || ""));
       return `
         <a href="/patch/${o.cf_id}#roast-${o.id}" data-open-patch="${o.cf_id}" class="patch-line roast-line">
           <span class="patch-subject">
@@ -3675,6 +3734,10 @@ function render(): void {
     const cfId = state.activePatchId;
     const publicShareHref = `${window.location.origin}/patch/${cfId}${location.hash.match(/^#roast-\d+$/)?.[0] || ""}`;
 
+    root.querySelector("[data-revision-thread]")?.addEventListener("click", ev => {
+      ev.preventDefault();
+      root.querySelector<HTMLButtonElement>('[data-mr-tab="discussion"]')?.click();
+    });
     document.getElementById("patch-retry")?.addEventListener("click", () => void openPatchPage(cfId, false, state.mrTab));
     document.getElementById("patch-back-btn")?.addEventListener("click", () => {
       navigateToTab(state.returnTab);

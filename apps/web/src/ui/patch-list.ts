@@ -14,6 +14,72 @@ export interface EntryItem {
   workaround?: string;
   failing_summary?: string;
   commitfest_ids?: number[];
+  review?: PatchReview;
+}
+
+interface ReviewPreview {
+  cf_id: number;
+  verdict: string;
+  roast_level?: string;
+  summary_preview?: string;
+  created_at: string;
+}
+
+interface PatchReview {
+  finding: string;
+  split: boolean;
+  count: number;
+}
+
+// Use the same depth and recency order as the public entries API. Never pair a
+// verdict with a different model's reasoning when multiple reviews disagree.
+export function attachReviews(entries: EntryItem[], opinions: ReviewPreview[]): EntryItem[] {
+  const byPatch = new Map<number, ReviewPreview[]>();
+  for (const opinion of opinions) {
+    const list = byPatch.get(opinion.cf_id) ?? [];
+    list.push(opinion);
+    byPatch.set(opinion.cf_id, list);
+  }
+  const depth = (r: ReviewPreview) => r.roast_level === "dark" ? 3 : r.roast_level === "medium" ? 2 : 1;
+  return entries.map(entry => {
+    const list = byPatch.get(entry.cf_id);
+    if (!list?.length) return entry.review ? { ...entry, review: undefined } : entry;
+    const primary = list.filter(r => r.verdict === entry.verdict)
+      .sort((a, b) => depth(b) - depth(a) || b.created_at.localeCompare(a.created_at))[0];
+    return { ...entry, review: {
+      count: list.length,
+      split: new Set(list.map(r => r.verdict).filter(Boolean)).size > 1,
+      finding: findingSentence(primary?.summary_preview || ""),
+    }};
+  });
+}
+
+// Keep complete sentences (including qualifiers) wherever the compact API
+// provides them. A period inside a version or a name is not a sentence break.
+export function findingSentence(text: string): string {
+  const clean = text.replace(/`/g, "").replace(/\s+/g, " ").trim();
+  const end = /[.!?](?=\s+[A-Z0-9(]|$)/.exec(clean);
+  if (end) return clean.slice(0, end.index + 1);
+  return clean.replace(/\s+\S*…$/, "…");
+}
+
+function hasConcern(entry: EntryItem): boolean {
+  return !!entry.review && (entry.verdict === "NEEDS-DESIGN-DISCUSSION" || entry.verdict === "LIKELY-REJECT");
+}
+
+function priority(entry: EntryItem) {
+  // Stable ties retain the CommitFest recommendation order. These are review
+  // dispositions, not estimates of the likelihood or severity of a bug.
+  const history = isClosed(entry) ? 100 : 0;
+  const stage = entry.status === "Ready for Committer" ? 0 : entry.status === "Waiting on Author" ? 2 : 1;
+  if (!entry.review) return history + 12 + stage;
+  if (hasConcern(entry)) {
+    // Leave objections awaiting the author behind work ready for a reviewer.
+    const discussion = entry.verdict === "NEEDS-DESIGN-DISCUSSION";
+    if (stage === 2) return history + (discussion ? 5 : 4);
+    return history + (discussion ? 2 : 0) + stage;
+  }
+  return history + (entry.verdict === "NEEDS-COMMITTER-EYES" ? 6 : 9) + stage;
 }
 
 // Keep URLs independent of the current CommitFest until a specific one is selected.
@@ -36,7 +102,7 @@ export function readPatchFilters(url: URL): PatchFilters {
   const role = (["author", "reviewer", "committer"] as const).find((key) => params.has(key)) ?? "any";
   return {
     festival: Number.isSafeInteger(festival) && festival > 0 ? festival : directory ? 0 : "active",
-    status: params.get("status") || (directory ? "all" : "open"),
+    status: params.get("status") || (role === "committer" ? "auto" : directory ? "all" : "open"),
     verdict: params.get("verdict") || "all",
     query: params.get(role === "any" ? "q" : role) || "",
     role,
@@ -48,7 +114,8 @@ export function patchListPath(filters: PatchFilters): string {
   const params = new URLSearchParams();
   const directory = filters.festival !== "active";
   if (filters.festival !== "active" && filters.festival > 0) params.set("commitfest", String(filters.festival));
-  if (filters.status !== (directory ? "all" : "open") || (!directory && filters.role === "committer")) params.set("status", filters.status);
+  const defaultStatus = filters.role === "committer" ? "auto" : directory ? "all" : "open";
+  if (filters.status !== defaultStatus) params.set("status", filters.status);
   if (filters.verdict !== "all") params.set("verdict", filters.verdict);
   if (filters.role !== "any") params.set(filters.role, filters.query);
   else if (filters.query) params.set("q", filters.query);
@@ -68,28 +135,35 @@ export function isClosed(entry: EntryItem): boolean {
 
 export function filterPatches(entries: EntryItem[], filters: PatchFilters, festivalId: number) {
   const scope = festivalId ? entries.filter(e => e.commitfest_ids?.includes(festivalId)) : entries;
-  const status = filters.status.toLowerCase();
   const q = filters.query.trim().toLowerCase();
   const id = patchIdFromSearch(q);
   const candidates = scope.filter(e => {
     if (filters.verdict !== "all" && (e.verdict || "UNROASTED") !== filters.verdict) return false;
-    if (!q) return true;
+    if (!q) return filters.role !== "committer" || !!e.committer?.trim();
     if (filters.role === "any" && id) return e.cf_id === id;
     const field = filters.role === "author" ? e.authors : filters.role === "reviewer" ? e.reviewers :
       filters.role === "committer" ? e.committer : [e.cf_id, e.title, e.authors, e.reviewers, e.committer, e.topic].join(" ");
     return (field || "").toLowerCase().includes(q);
   });
+  const closedCount = candidates.filter(isClosed).length;
+  const open = candidates.length - closedCount;
+  // A committer link opens on current work, or history when there is none.
+  // An explicit status always wins, including an empty Open view.
+  const status = filters.status === "auto" ? (open || !closedCount ? "open" : "closed") : filters.status.toLowerCase();
   const matches = candidates.filter(e => {
     if (status === "all") return true;
     if (status === "open") return !isClosed(e);
     if (status === "closed") return isClosed(e);
+    if (status === "concerns") return !isClosed(e) && hasConcern(e);
     return (e.status || "").trim().toLowerCase() === status;
   });
   if (filters.order === "newest") matches.sort((a, b) => b.cf_id - a.cf_id);
   if (filters.order === "oldest") matches.sort((a, b) => a.cf_id - b.cf_id);
-  const closedCount = candidates.filter(isClosed).length;
-  const roasted = scope.filter(e => e.verdict && e.verdict !== "UNROASTED").length;
-  return { matches, total: scope.length, open: candidates.length - closedCount, closed: closedCount, roasted };
+  if (filters.order === "rank") matches.sort((a, b) => priority(a) - priority(b));
+  const reviewed = matches.filter(e => e.review).length;
+  const baseline = matches.filter(e => !e.review && e.verdict && e.verdict !== "UNROASTED").length;
+  const concerns = candidates.filter(e => !isClosed(e) && hasConcern(e)).length;
+  return { matches, total: matches.length, status, open, closed: closedCount, concerns, reviewed, baseline };
 }
 
 // Show the author's reasoning verbatim, before test logs and model metadata.
