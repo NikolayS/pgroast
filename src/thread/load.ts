@@ -1,7 +1,7 @@
 // Resolve a CLI argument to a CommitFest entry and/or a mailing-list thread, fetch it
 // (cached, polite), apply --blind / --before, and collect the prose of the proposal's patches.
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { cachePath, fetchText } from "./fetch.ts";
 import {
   flatThreadUrl,
@@ -24,6 +24,8 @@ import type {
 
 /** Attachments larger than this are not downloaded. */
 export const MAX_ATTACHMENT_BYTES = 1536 * 1024;
+const LIVE_PAGE_TTL = 15 * 60_000;
+
 /** At most this many attachments are read per run. */
 export const MAX_ATTACHMENTS = 8;
 /** Default cap on individual /message-id/ pages fetched when /message-id/flat/ falls back. */
@@ -167,7 +169,19 @@ export function pickProposalMessages(messages: ThreadMessage[]): ThreadMessage[]
   }
   if (withPatch.length === 0) return [];
   const first = withPatch[0]!;
-  const latest = withPatch[withPatch.length - 1]!;
+  // A reviewer can attach an unversioned diagnostic helper after a real
+  // series. Require an explicit diagnostic signal, not just a sender change.
+  let i = withPatch.length - 1;
+  while (i > 0) {
+    const msg = withPatch[i]!;
+    const patches = msg.attachments.filter(a => isCfbotPatchAttachment(a.name, a.contentType));
+    const prose = msg.body.split("\n").filter(line => !/^\s*>/.test(line)).join(" ");
+    if (!patches.length || inferPatchVersion(patches.map(a => a.name)) ||
+        !patches.every(a => /(?:injection[-_]?point|repro(?:ducer)?|diagnostic|debug)[-_.]/i.test(a.name)) ||
+        !/\b(?:only to help reproduce|for reproduction only|diagnostic only|only for reproducing|not for commit)\b/i.test(prose)) break;
+    i--;
+  }
+  const latest = withPatch[i]!;
   return latest === first ? [first] : [latest, first];
 }
 
@@ -287,6 +301,7 @@ async function loadPatchProse(
 export async function loadCfEntry(id: number, opts: LoadOptions = {}): Promise<CfEntry> {
   const url = `https://commitfest.postgresql.org/patch/${id}/`;
   const html = await fetchText(url, {
+    maxAgeMs: LIVE_PAGE_TTL,
     offline: opts.offline,
     cacheDir: opts.cacheDir,
     fetchImpl: opts.fetchImpl,
@@ -315,7 +330,7 @@ export async function loadThreadViaMessages(messageId: string, opts: LoadOptions
     initialDelayMs: 2000,
   };
 
-  const seedHtml = await fetchText(seedUrl, fetchBase);
+  const seedHtml = await fetchText(seedUrl, { ...fetchBase, maxAgeMs: LIVE_PAGE_TTL });
   if (seedHtml == null) throw new Error(`thread not found: ${seedUrl}`);
   const seed = parseSingleMessagePage(seedHtml);
 
@@ -368,7 +383,7 @@ export async function loadThread(messageId: string, opts: LoadOptions = {}): Pro
   const cachedFlatPath = cachePath(url, opts.cacheDir);
 
   // Fast path: already cached on disk (or offline mode).
-  if (existsSync(cachedFlatPath)) {
+  if (existsSync(cachedFlatPath) && (opts.offline || Date.now() - statSync(cachedFlatPath).mtimeMs < LIVE_PAGE_TTL)) {
     const html = await fetchText(url, { offline: true, cacheDir: opts.cacheDir });
     if (html != null) {
       try {
@@ -389,6 +404,7 @@ export async function loadThread(messageId: string, opts: LoadOptions = {}): Pro
   if (!breakerOpen) {
     let lastStatus: number | null = null;
     const html = await fetchText(url, {
+      maxAgeMs: LIVE_PAGE_TTL,
       offline: opts.offline,
       cacheDir: opts.cacheDir,
       fetchImpl: opts.fetchImpl,

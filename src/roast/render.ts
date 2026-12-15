@@ -1,5 +1,6 @@
 // roast.md is rendered from roast.json by code: same content, never a second LLM call.
 
+import { renderCodeCheck } from "./code-check.ts";
 import { formatFlavourDisclaimer, formatRoastProfile } from "./flavours.ts";
 import { LEVEL_NAMES, TOUCH_POINTS, type FinalObjection, type Roast, type SelfAdvice } from "./schema.ts";
 
@@ -144,6 +145,7 @@ export function renderMarkdown(r: Roast): string {
     out.push("This is a private check of your own proposal before you send it. It lists the objections you are most likely to meet, and for each one whether to fix the proposal or to answer the objection in the cover letter. The check is one-sided on purpose: it looks only for objections.", "");
   }
 
+  if (r.verification?.codeCheck) out.push(renderCodeCheck(r.verification.codeCheck), "");
   // Input
   const src: string[] = [];
   if (r.input.cf) {
@@ -162,7 +164,7 @@ export function renderMarkdown(r: Roast): string {
   if (r.focus_prompt) src.push(`- Steering focus: ${oneLine(r.focus_prompt)}`);
   const flavourNote = formatFlavourDisclaimer(r.roast_flavour);
   if (flavourNote) src.push(`- ${flavourNote}`);
-  src.push(`- Patch prose read: ${r.input.attachments_read.length ? r.input.attachments_read.join(", ") : "none"} (commit message, file list and doc hunks only; no code review)`);
+  src.push(`- Patch prose read: ${r.input.attachments_read.length ? r.input.attachments_read.join(", ") : "none"}${r.verification?.codeRead ? " (code diff included)" : " (commit message, file list and doc hunks only; no code review)"}`);
   if (r.input.hint) src.push(`- Directed precedent lookup: "${oneLine(r.input.hint)}"`);
   if (r.invariants_loaded.length) src.push(`- Subsystem invariants checked: ${r.invariants_loaded.join(", ")}`);
   out.push(...src, "");
@@ -374,22 +376,6 @@ export function renderCompactMarkdown(r: Roast, fullName = "roast-full.md"): str
   if (compactFlavourNote) out.push(`> ${compactFlavourNote}`, "");
   if (r.focus_prompt) out.push(`**Steering focus:** ${oneLine(r.focus_prompt)}`, "");
 
-  if (r.verification && (r.verification.gitApply !== "skipped" || r.verification.liveReproCases.length > 0)) {
-    const v = r.verification;
-    out.push("## Verification & Build Evidence", "");
-    out.push(`- **Evidence:** ${v.evidenceBadges.join(" · ")}`);
-    if (v.gitApply !== "skipped") out.push(`- **git apply (${v.baseRef || "master"}):** ${v.gitApply} — ${oneLine(v.applyDetail)}`);
-    if (v.mesonCompile !== "skipped") out.push(`- **meson compile (-Dcassert=true):** ${v.mesonCompile} (${Math.round(v.compileDurationMs / 1000)}s) — ${oneLine(v.compileDetail)}`);
-    if (v.testsStatus !== "skipped") out.push(`- **meson test (${v.testSuites.join(", ")}):** ${v.testsStatus} (${v.testsPassed}/${v.testsRun} passed)`);
-    if (v.liveReproCases.length > 0) {
-      out.push(`- **Live patched PostgreSQL SQL stress tests (${v.liveReproStatus}):**`);
-      for (const c of v.liveReproCases) {
-        out.push(`  - \`[${c.status}]\` **${oneLine(c.name)}** (${c.category}, ${c.durationMs}ms)${c.errorExcerpt ? ` — \`${oneLine(c.errorExcerpt).slice(0, 160)}\`` : ""}`);
-      }
-    }
-    out.push("");
-  }
-
   const verdict = [
     `**${r.verdict}** (confidence: ${r.confidence}). ${stripInternalIds(r.verdict_reasoning)}`,
     ...(r.provisional_note.trim() ? ["", `Not checked: ${r.provisional_note.trim()}`] : []),
@@ -397,6 +383,7 @@ export function renderCompactMarkdown(r: Roast, fullName = "roast-full.md"): str
   ];
   if (!self) out.push("## Verdict", "", ...verdict);
 
+  if (r.verification?.codeCheck) out.push(renderCodeCheck(r.verification.codeCheck), "");
   const adviceFor = (o: FinalObjection) => r.self_advice.find((a) => a.objection_id === o.id);
   const fresh = r.objections
     .filter((o) => (o.novelty ?? "new") !== "open_in_thread")
@@ -434,6 +421,23 @@ export function renderCompactMarkdown(r: Roast, fullName = "roast-full.md"): str
   if (r.questions.length === 0) out.push("None.");
   else r.questions.forEach((q, i) => out.push(`${i + 1}. ${oneLine(stripInternalIds(q))}`));
   out.push("");
+
+  if (r.verification && (r.verification.gitApply !== "skipped" || r.verification.liveReproCases.length > 0)) {
+    const v = r.verification;
+    out.push("## Verification & Build Evidence", "");
+    out.push(`- **Evidence:** ${v.evidenceBadges.join(" · ")}`);
+    if (v.gitApply !== "skipped") out.push(`- **git apply (${v.baseRef || "master"}):** ${v.gitApply} — ${oneLine(v.applyDetail)}`);
+    if (v.mesonCompile !== "skipped") out.push(`- **meson compile (-Dcassert=true):** ${v.mesonCompile} (${Math.round(v.compileDurationMs / 1000)}s) — ${oneLine(v.compileDetail)}`);
+    if (v.testsStatus !== "skipped") out.push(`- **meson test (${v.testSuites.join(", ")}):** ${v.testsStatus} (${v.testsPassed}/${v.testsRun} passed)`);
+    for (const note of v.coverageNotes ?? []) out.push("- " + note);
+    if (v.liveReproCases.length > 0) {
+      out.push(`- **Live patched PostgreSQL SQL stress tests (${v.liveReproStatus}):**`);
+      for (const c of v.liveReproCases) {
+        out.push(`  - \`[${c.status}]\` **${oneLine(c.name)}** (${c.category}, ${c.durationMs}ms)${c.errorExcerpt ? ` — \`${oneLine(c.errorExcerpt).slice(0, 160)}\`` : ""}`);
+      }
+    }
+    out.push("");
+  }
 
   out.push("## Prior attempts", "");
   if (r.precedent_backend === "none") out.push("Not searched: the precedent index was not available in this run.");
@@ -486,7 +490,8 @@ export function renderSummary(r: Roast): string {
   const customProfile =
     (r.roast_level && r.roast_level !== "medium") || (r.roast_flavour && r.roast_flavour !== "default");
   const profileNote = customProfile ? ` (${formatRoastProfile(r.roast_level, r.roast_flavour)})` : "";
-  lines.push(`${clip(r.input.cf?.title ?? r.brief.title ?? r.input.subject, 120)}${self ? " (self check)" : ""}: ${r.verdict}, confidence ${r.confidence}${profileNote}. Idea and design only; no code was read.`);
+  lines.push(`${clip(r.input.cf?.title ?? r.brief.title ?? r.input.subject, 120)}${self ? " (self check)" : ""}: ${r.verdict}, confidence ${r.confidence}${profileNote}. ${r.verification?.codeRead ? "Code diff reviewed." : "Idea and design only; no code was read."}`);
+  for (const f of r.verification?.codeCheck?.findings ?? []) lines.push(`Source review (${f.origin}): ${clip(f.title, 140)}`);
   const sumFlavourNote = formatFlavourDisclaimer(r.roast_flavour);
   if (sumFlavourNote) lines.push(sumFlavourNote);
   const top = r.objections.slice(0, 3);

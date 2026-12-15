@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { normalizeRoastFlavour, normalizeRoastLevel } from "./roast/flavours.ts";
+import { renderCodeCheck } from "./roast/code-check.ts";
 import type { Roast } from "./roast/schema.ts";
 
 /** Optional Cloudflare Access authentication headers when the hub is behind a CF Access gate. */
@@ -311,6 +312,33 @@ export function buildRichOpinionMarkdown(roast: Roast): string {
     parts.push(`### Verdict Reasoning\n\n${roast.verdict_reasoning.trim()}`);
   }
 
+  const patch = roast.input?.latest_patch;
+  if (patch?.version && /^v[\d.-]+$/.test(patch.version)) {
+    const date = patch.date?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+    parts.push("**Patch reviewed** " + patch.version + (date ? " · " + date : ""));
+  }
+  if (roast.verification?.codeCheck) parts.push(renderCodeCheck(roast.verification.codeCheck));
+  const objs = roast.objections || [];
+  if (objs.length > 0) {
+    const oLines: string[] = [`### Key Objections (${objs.length})`];
+    objs.slice(0, 8).forEach((o, idx) => {
+      const nov = o.novelty === "open_in_thread" ? "open in thread" : o.novelty === "revisits_precedent" ? "revisits precedent" : "new";
+      oLines.push(`**${idx + 1}. ${o.title}** \`[${o.severity} · ${nov}]\``);
+      if (o.failure_scenario?.trim()) oLines.push(o.failure_scenario.trim());
+      if (o.argument?.trim()) oLines.push(o.argument.trim());
+      if (o.author_must_show?.trim()) oLines.push(`*Author must show:* ${o.author_must_show.trim()}`);
+      oLines.push("");
+    });
+    parts.push(oLines.join("\n").trim());
+  } else {
+    parts.push("### Objections\n\nNo material objection survived the counter-check.");
+  }
+
+  const qs = (roast.questions || []).filter((q) => q && q.trim());
+  if (qs.length > 0) {
+    parts.push(`### Questions for the Author\n\n${qs.slice(0, 5).map((q, i) => `${i + 1}. ${q.trim()}`).join("\n")}`);
+  }
+
   if (roast.verification && (roast.verification.gitApply !== "skipped" || roast.verification.liveReproCases.length > 0)) {
     const v = roast.verification;
     const vLines: string[] = ["### Build, Test & Live Verification"];
@@ -335,35 +363,15 @@ export function buildRichOpinionMarkdown(roast: Roast): string {
       vLines.push(`- **Live patched Postgres SQL stress tests (\`${v.liveReproStatus}\`):**`);
       for (const c of v.liveReproCases) {
         const detail = c.errorExcerpt
-          ? ` — Error: \`${cleanSqlSnippet(c.errorExcerpt, 220)}\``
+          ? ` — Log: \`${cleanSqlSnippet(c.errorExcerpt, 220)}\``
           : c.outputExcerpt
             ? ` — Output: \`${cleanSqlSnippet(c.outputExcerpt, 180)}\``
             : "";
         vLines.push(`  - \`[${c.status}]\` **${c.name}** (${c.category}, ${c.durationMs}ms)${detail}`);
       }
     }
+    for (const note of v.coverageNotes ?? []) vLines.push("- " + note);
     parts.push(vLines.join("\n"));
-  }
-
-  const objs = roast.objections || [];
-  if (objs.length > 0) {
-    const oLines: string[] = [`### Key Objections (${objs.length})`];
-    objs.slice(0, 8).forEach((o, idx) => {
-      const nov = o.novelty === "open_in_thread" ? "open in thread" : o.novelty === "revisits_precedent" ? "revisits precedent" : "new";
-      oLines.push(`**${idx + 1}. ${o.title}** \`[${o.severity} · ${nov}]\``);
-      if (o.failure_scenario?.trim()) oLines.push(o.failure_scenario.trim());
-      if (o.argument?.trim()) oLines.push(o.argument.trim());
-      if (o.author_must_show?.trim()) oLines.push(`*Author must show:* ${o.author_must_show.trim()}`);
-      oLines.push("");
-    });
-    parts.push(oLines.join("\n").trim());
-  } else {
-    parts.push("### Objections\n\nNo material objection survived the counter-check.");
-  }
-
-  const qs = (roast.questions || []).filter((q) => q && q.trim());
-  if (qs.length > 0) {
-    parts.push(`### Questions for the Author\n\n${qs.slice(0, 5).map((q, i) => `${i + 1}. ${q.trim()}`).join("\n")}`);
   }
 
   const priors = (roast.prior_attempts || []).slice(0, 4);
