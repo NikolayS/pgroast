@@ -2605,6 +2605,8 @@ export async function createWebHandler(opts?: {
           verdict?: string;
           confidence?: string;
           summary?: string;
+          revision_label?: string;
+          report_json?: string;
         }>(req, 256 * 1024);
         const cfId = parsePositivePgInt(body.cf_id);
         if (!cfId || !body.verdict?.trim()) {
@@ -2632,6 +2634,8 @@ export async function createWebHandler(opts?: {
           verdict: body.verdict.trim(),
           confidence: body.confidence || "medium",
           summary: body.summary || "",
+          revision_label: body.revision_label || "",
+          report_json: body.report_json || "",
         });
         return json({ opinion: saved }, 201);
       }

@@ -17,17 +17,31 @@ export interface EntryItem {
   review?: PatchReview;
 }
 
+interface FindingCountsPreview {
+  open: number;
+  bug: number;
+  risky: number;
+  design: number;
+  nitpick: number;
+  reproduced: number;
+  fixed: number;
+}
+
 interface ReviewPreview {
   cf_id: number;
   verdict: string;
   roast_level?: string;
   summary_preview?: string;
+  revision_label?: string;
+  finding_counts?: FindingCountsPreview;
   created_at: string;
 }
 
 interface PatchReview {
   finding: string;
   reviewedAt?: string;
+  revision?: string;
+  findingCounts?: FindingCountsPreview;
   split: boolean;
   count: number;
 }
@@ -52,6 +66,8 @@ export function attachReviews(entries: EntryItem[], opinions: ReviewPreview[]): 
       split: new Set(list.map(r => r.verdict).filter(Boolean)).size > 1,
       finding: findingSentence(primary?.summary_preview || ""),
       reviewedAt: primary?.created_at,
+      ...(primary?.revision_label ? { revision: primary.revision_label } : {}),
+      ...(primary?.finding_counts ? { findingCounts: primary.finding_counts } : {}),
     }};
   });
 }

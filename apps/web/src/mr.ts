@@ -60,6 +60,9 @@ export interface MrDiscussionResult {
   subject: string;
   lists: string[];
   messageCount: number;
+  archivePartial?: boolean;
+  archiveTotalCount?: number;
+  archiveWarning?: string;
   participants: MrParticipant[];
   revisions: Array<{ tag: string; date: string; from: string; messageIndex: number; fileCount: number }>;
   tldr: MrThreadTldr;
@@ -298,7 +301,14 @@ async function resolveThreadMessageIdFromCommitfest(cfId: number): Promise<strin
   return cf.threads[0]?.url ? extractMessageIdFromUrl(cf.threads[0].url) : null;
 }
 
-async function fetchThreadViaSingleMessagesWeb(rootMsgId: string): Promise<Thread> {
+interface FetchedThreadWithMeta {
+  thread: Thread;
+  archivePartial: boolean;
+  archiveTotalCount?: number;
+  archiveWarning?: string;
+}
+
+async function fetchThreadViaSingleMessagesWeb(rootMsgId: string): Promise<FetchedThreadWithMeta> {
   const headers = { "User-Agent": USER_AGENT, Accept: "text/html" };
   const seedRes = await fetchTextBounded(messageUrl(rootMsgId), headers);
   if (!seedRes.ok) {
@@ -308,12 +318,14 @@ async function fetchThreadViaSingleMessagesWeb(rootMsgId: string): Promise<Threa
   const byId = new Map<string, ThreadMessage>([[seed.message.messageId, seed.message]]);
   const lists = new Set<string>(seed.lists);
 
+  const totalKnown = seed.threadMessages.length > 0 ? seed.threadMessages.length : undefined;
   const targetIds =
     seed.threadMessages.length > 0
       ? selectNonFlatMessageIds(seed.threadMessages, MAX_WEB_NONFLAT_MESSAGES).selected
       : [seed.message.messageId, ...seed.responseIds.slice(0, MAX_WEB_NONFLAT_MESSAGES - 1)];
 
   const toFetch = targetIds.filter((id) => !byId.has(id));
+  let failedCount = 0;
   for (let i = 0; i < toFetch.length; i += WEB_NONFLAT_CONCURRENCY) {
     const chunk = toFetch.slice(i, i + WEB_NONFLAT_CONCURRENCY);
     const results = await Promise.all(
@@ -328,7 +340,10 @@ async function fetchThreadViaSingleMessagesWeb(rootMsgId: string): Promise<Threa
       }),
     );
     for (const parsed of results) {
-      if (!parsed) continue;
+      if (!parsed) {
+        failedCount++;
+        continue;
+      }
       byId.set(parsed.message.messageId, parsed.message);
       for (const l of parsed.lists) lists.add(l);
     }
@@ -340,16 +355,31 @@ async function fetchThreadViaSingleMessagesWeb(rootMsgId: string): Promise<Threa
   const all = [...byId.values()].sort((a, b) => a.date.localeCompare(b.date));
   const messages = all.map((m, idx) => ({ ...m, index: idx + 1 }));
   const root = messages[0]!;
+  const truncatedByCap = totalKnown != null && messages.length < totalKnown;
+  const archivePartial = truncatedByCap || failedCount > 0;
+  const reasonParts: string[] = [];
+  if (totalKnown != null && messages.length < totalKnown) {
+    reasonParts.push(`showing ${messages.length} of ${totalKnown} messages via single-message archive fallback`);
+  } else if (failedCount > 0) {
+    reasonParts.push(`${failedCount} archive message${failedCount === 1 ? "" : "s"} could not be loaded`);
+  }
   return {
-    threadUrl: messageUrl(root.messageId),
-    rootMessageId: root.messageId,
-    subject: root.subject,
-    lists: [...lists],
-    messages,
+    thread: {
+      threadUrl: messageUrl(root.messageId),
+      rootMessageId: root.messageId,
+      subject: root.subject,
+      lists: [...lists],
+      messages,
+    },
+    archivePartial,
+    archiveTotalCount: totalKnown,
+    archiveWarning: archivePartial
+      ? `Incomplete archive thread (${reasonParts.join("; ")}). Open the full thread on postgresql.org to verify.`
+      : undefined,
   };
 }
 
-async function fetchThreadWithFallbackWeb(rootMsgId: string): Promise<Thread> {
+async function fetchThreadWithFallbackWeb(rootMsgId: string): Promise<FetchedThreadWithMeta> {
   const now = Date.now();
   const breakerOpen = webFlatConsecutiveFails >= FLAT_FAIL_THRESHOLD && now < webFlatBypassUntilMs;
   if (!breakerOpen) {
@@ -362,7 +392,7 @@ async function fetchThreadWithFallbackWeb(rootMsgId: string): Promise<Thread> {
         const parsed = parseFlatThread(res.text);
         webFlatConsecutiveFails = 0;
         webFlatBypassUntilMs = 0;
-        return parsed;
+        return { thread: parsed, archivePartial: false };
       }
       if (res.status === 404 || res.status === 410) {
         throw new Error(`Could not load pgsql-hackers thread (HTTP ${res.status} from postgresql.org).`);
@@ -444,7 +474,8 @@ export async function fetchMrDiscussionForCf(
         throw new Error(`No pgsql-hackers thread linked to CF ${cfId}.`);
       }
 
-      const parsed = await fetchThreadWithFallbackWeb(rootMsgId);
+      const fetched = await fetchThreadWithFallbackWeb(rootMsgId);
+      const parsed = fetched.thread;
 
       const starterName = (parsed.messages[0]?.from || "").trim().toLowerCase();
       const cfAuthorTokens = parseCfAuthorTokens(cfAuthors);
@@ -515,6 +546,13 @@ export async function fetchMrDiscussionForCf(
         subject: parsed.subject,
         lists: parsed.lists,
         messageCount: messages.length,
+        ...(fetched.archivePartial
+          ? {
+              archivePartial: true,
+              archiveTotalCount: fetched.archiveTotalCount,
+              archiveWarning: fetched.archiveWarning,
+            }
+          : {}),
         participants,
         revisions,
         tldr: buildThreadTldr(messages),

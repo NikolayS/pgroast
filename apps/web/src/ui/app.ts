@@ -1,4 +1,5 @@
 import { attachReviews, filterPatches, findingSentence, patchIdFromSearch, patchListPath, readPatchFilters, roastLead, type EntryItem, type PatchFilters } from "./patch-list.ts";
+import { parseReportV2, renderFindingCountsPills, renderReportV2Body, type CompactCountsView } from "./report-v2-view.ts";
 import { renderAboutTab } from "./about-view.ts";
 import {
   AGENT_GUIDES,
@@ -116,6 +117,9 @@ interface MrDiscussionData {
   subject: string;
   lists: string[];
   messageCount: number;
+  archivePartial?: boolean;
+  archiveTotalCount?: number;
+  archiveWarning?: string;
   participants: Array<{ name: string; count: number; isAuthor: boolean; isThreadStarter?: boolean }>;
   revisions: Array<{ tag: string; date: string; from: string; messageIndex: number; fileCount: number }>;
   tldr?: MrThreadTldr;
@@ -272,6 +276,9 @@ interface OpinionItem {
   confidence: string;
   summary?: string;
   summary_preview?: string;
+  revision_label?: string;
+  report_json?: string;
+  finding_counts?: CompactCountsView;
   created_at: string;
   entry_title?: string;
   entry_status?: string;
@@ -352,6 +359,7 @@ const state = {
   browserConnectedLoaded: false,
   returnTab: "entries" as TabId,
   activePatchId: null as number | null,
+  activePatchRev: "all" as string,
   activeHackerSlug: null as string | null,
   hackerProfile: null as HackerProfileData | null,
   hackerProfileLoading: false,
@@ -722,6 +730,7 @@ async function openPatchPage(cfId: number, pushHistory = true, initialMrTab: MrT
   state.hackerProfile = null;
   state.hackerProfileLoading = false;
   state.activePatchId = cfId;
+  state.activePatchRev = "all";
   state.mrTab = initialMrTab;
   state.patchLoading = true;
   state.patchData = null;
@@ -1781,6 +1790,15 @@ function renderMrDiscussionTab(cfId: number, backofficeHref: string): string {
 
   return `
     ${
+      disc.archivePartial || disc.archiveWarning
+        ? `
+      <div class="rv2-archive-notice" role="status">
+        <strong>Partial archive data:</strong> ${esc(disc.archiveWarning || `Showing ${disc.messageCount} loaded message(s).`)}
+        ${safeHttpUrl(disc.threadUrl) ? ` <a href="${esc(safeHttpUrl(disc.threadUrl))}" target="_blank" rel="noopener">Open full thread on postgresql.org ↗</a>` : ""}
+      </div>`
+        : ""
+    }
+    ${
       tldr
         ? `
       <section class="mr-tldr-card" aria-label="Thread summary and history">
@@ -2281,7 +2299,7 @@ function renderPatchPage(): string {
           : `
     <div class="patch-grid">
       <div class="patch-main">
-        ${state.patchLoading ? renderPatchOverviewSkeleton() : !state.patchData ?
+        ${state.patchLoading && !opinions.length ? renderPatchOverviewSkeleton() : !state.patchLoading && !state.patchData ?
           `<div class="empty-state">Couldn’t load this review. <button class="btn btn-secondary" id="patch-retry">Try again</button></div>` :
           !opinions.length && !hasBaseline ?
           `<div class="card">${dbEntry ? "No roast published yet." : "No patch data available."}
@@ -2301,12 +2319,30 @@ function renderPatchPage(): string {
             ).join("")}</div>
           </details>` : ""}
         <div class="opinion-feed">
-            ${opinions.length ? '<p class="revision-note">Revision not recorded. <a href="/patch/' + cfId + '?view=discussion" data-revision-thread>Check for updates in the thread</a></p>' : ""}
+            ${(() => {
+              const revLabels = [...new Set(opinions.map((o) => o.revision_label || parseReportV2(o.report_json)?.revision?.label || "").filter(Boolean))];
+              if (revLabels.length > 1) {
+                const activeRev = state.activePatchRev === "all" || revLabels.includes(state.activePatchRev) ? state.activePatchRev : "all";
+                return `<div class="rv2-rev-switcher" role="group" aria-label="Filter by patch revision">
+                  <button type="button" class="rv2-rev-btn ${activeRev === "all" ? "active" : ""}" data-patch-rev="all">All revisions (${opinions.length})</button>
+                  ${revLabels.map((rv, idx) => `<button type="button" class="rv2-rev-btn ${activeRev === rv ? "active" : ""}" data-patch-rev="${esc(rv)}">${esc(rv)}${idx === 0 ? " · latest" : ""}</button>`).join("")}
+                </div>`;
+              }
+              return opinions.length && revLabels.length === 0
+                ? '<p class="revision-note">Revision not recorded. <a href="/patch/' + cfId + '?view=discussion" data-revision-thread>Check for updates in the thread</a></p>'
+                : "";
+            })()}
             ${opinions
+              .filter((o) => {
+                if (state.activePatchRev === "all") return true;
+                const rv = o.revision_label || parseReportV2(o.report_json)?.revision?.label || "";
+                return rv === state.activePatchRev;
+              })
               .map((o) => {
                 const initials = (o.contributor_name || o.contributor_handle || "?").slice(0, 2).toUpperCase();
+                const reportV2 = parseReportV2(o.report_json);
                 const markdown = o.summary || o.summary_preview || "";
-                const lead = roastLead(markdown);
+                const lead = reportV2 ? "" : roastLead(markdown);
                 const model = formatOpinionModelSpec(o.backend, o.models_json);
                 const modelsText = formatModelsLabel(o.models_json);
                 const shortModel = model === "claude" ? "Claude (version unknown)" : model.split("/").pop()!.split(":")[0];
@@ -2314,8 +2350,9 @@ function renderPatchPage(): string {
                 const unpub = parseOpinionUnpublished(o);
                 const fb = o.feedback || { useful: 0, falsePositive: 0 };
                 const myVote = getLocalOpinionVote(o.id);
+                const revBadge = o.revision_label || reportV2?.revision?.label || "";
                 return `
-              <article class="opinion-card" id="roast-${o.id}" data-opinion-id="${o.id}">
+              <article class="opinion-card ${reportV2 ? "opinion-card-v2" : ""}" id="roast-${o.id}" data-opinion-id="${o.id}">
                 ${
                   unpub.unpublished
                     ? `<div class="op-unpublished-banner" role="note">
@@ -2326,12 +2363,13 @@ function renderPatchPage(): string {
                 <div class="opinion-head">
                   ${reviewVerdict(o.verdict)}
                   <span class="roast-credit">
-                    <span title="${esc(model)}">${esc(shortModel)}</span>
-                    · ${o.roast_level === "dark" ? "Deep review" : o.roast_level === "medium" ? "Standard review" : "Light review"}
+                    ${revBadge ? `<span class="rv2-pill rv2-pill-muted">${esc(revBadge)}</span> · ` : ""}
+                    <span title="${esc(model)}">${esc(reportV2 ? (reportV2.agents.runs.filter((r) => r.status === "ok").map((r) => r.display_name).join(" + ") || shortModel) : shortModel)}</span>
+                    · ${reportV2 ? "Verified review" : o.roast_level === "dark" ? "Deep review" : o.roast_level === "medium" ? "Standard review" : "Light review"}
                     · <time datetime="${esc(o.created_at)}">${esc(o.created_at.slice(0,10))}</time>
                   </span>
                 </div>
-                ${lead ? `<div class="opinion-body review-lead">${renderOpinionMarkdown(lead)}</div>` : ""}
+                ${reportV2 ? renderReportV2Body(reportV2, o.id) : `${lead ? `<div class="opinion-body review-lead">${renderOpinionMarkdown(lead)}</div>` : ""}
                 <details class="review-detail">
                   <summary>Full roast &amp; evidence</summary>
                   <div class="opinion-who">
@@ -2349,7 +2387,7 @@ function renderPatchPage(): string {
                   <div class="opinion-body">${renderOpinionMarkdown(markdown
                     .replace(/^\*\*Verification:\*\*[^\n]*\n+/m, line => evidenceBadges.length ? "" : line)
                     .replace(/^\*\*Steering focus:\*\*[^\n]*\n+/m, line => o.focus_prompt?.trim() ? "" : line))}</div>
-                </details>
+                </details>`}
                 <div class="op-feedback-bar" data-op-fb-wrap="${o.id}">
                   <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;">
                     <button type="button" class="op-fb-btn ${myVote === "useful" ? "is-active-ok" : ""}" data-op-vote="useful" data-op-id="${o.id}" title="This roast surfaced a real technical issue or saved review time">
@@ -2829,6 +2867,7 @@ function renderEntriesRowsHtml(filtered: EntryItem[]): string {
         <span class="patch-subject">
           <strong>${esc(e.title || "Untitled patch")}</strong>
           <span class="patch-number">#${e.cf_id}</span>
+          ${renderFindingCountsPills(e.review?.findingCounts, e.review?.revision)}
           ${e.review?.finding ? `<span class="patch-finding">${esc(e.review.finding)}</span>` : ""}
         </span>
         <span class="review-stage">
@@ -3751,6 +3790,23 @@ function render(): void {
     });
     document.getElementById("patch-copy-url-btn")?.addEventListener("click", (ev) => {
       copyTextWithFeedback(ev.currentTarget as HTMLElement, publicShareHref, "Copy link");
+    });
+    root.querySelectorAll<HTMLButtonElement>("[data-patch-rev]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.activePatchRev = btn.dataset.patchRev || "all";
+        render();
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>("[data-copy-repro]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const targetId = btn.dataset.copyRepro || "";
+        const pre = targetId ? document.getElementById(targetId) : null;
+        if (pre?.textContent) {
+          copyTextWithFeedback(btn, pre.textContent, "Copy script");
+        }
+      });
     });
     bindCliCopyButtons(root);
     document.querySelectorAll<HTMLElement>("[data-goto-connect]").forEach((el) => {
