@@ -48,7 +48,7 @@ interface PatchReview {
 
 export function parseRevisionRank(label?: string): number {
   if (!label) return -1;
-  const m = /^v?(\d+)(?:\.(\d+))?/i.exec(label.trim());
+  const m = /^v?(\d{1,9})(?:\.(\d{1,3}))?(?:[^0-9]|$)/i.exec(label.trim());
   if (!m) return -1;
   return Number(m[1]) * 1000 + Number(m[2] || 0);
 }

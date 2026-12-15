@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../thread/fetch.ts";
@@ -947,13 +947,17 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     const priorOpen = (opts.priorReport?.findings ?? []).filter((f) => f.state === "open");
     const timeoutMs = opts.timeoutMs ?? 900_000;
 
-    // Recursively SHA-256 hash ALL files & symlink targets under instDir/{bin,lib} (including lib/postgresql/*.so)
-    // BEFORE launching agents, and fail closed if fingerprinting fails.
+    // Recursively SHA-256 hash ALL files, symlinked files, and symlinked directories under instDir/{bin,lib,share}
+    // BEFORE launching agents, failing closed if fingerprinting fails.
     const binFingerprint = (instDir: string | null | undefined): string | null => {
       if (!instDir || !existsSync(join(instDir, "bin", "postgres"))) return null;
       try {
         const hash = createHash("sha256");
+        const seenRealDirs = new Set<string>();
         const walk = (dir: string, relPrefix: string) => {
+          const realDir = realpathSync(dir);
+          if (seenRealDirs.has(realDir)) return;
+          seenRealDirs.add(realDir);
           const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
           for (const ent of entries) {
             const fp = join(dir, ent.name);
@@ -964,8 +968,13 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
             } else if (ent.isSymbolicLink()) {
               const target = readlinkSync(fp);
               hash.update(`L:${rel}->${target}\0`);
-              if (existsSync(fp) && statSync(fp).isFile()) {
-                hash.update(readFileSync(fp));
+              if (existsSync(fp)) {
+                const st = statSync(fp);
+                if (st.isDirectory()) {
+                  walk(fp, rel);
+                } else if (st.isFile()) {
+                  hash.update(readFileSync(fp));
+                }
               }
             } else if (ent.isFile()) {
               hash.update(`F:${rel}\0`);
@@ -973,7 +982,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
             }
           }
         };
-        for (const sub of ["bin", "lib"]) {
+        for (const sub of ["bin", "lib", "share"]) {
           const dir = join(instDir, sub);
           if (existsSync(dir)) walk(dir, sub);
         }
@@ -1223,7 +1232,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
             f.repro_script = prev.repro_script;
             f.repro_result = recheck;
             if (recheck.master?.status === "OK") f.origin = "introduced";
-            else if (recheck.master?.status === recheck.patched.status) f.origin = "pre-existing";
+            else if (recheck.master?.status === "BUG" || recheck.master?.status === "CRASH") f.origin = "pre-existing";
             checkedItems.add(`Prior verified script for ${f.id} still FAILS on ${revLabel} (patched=${recheck.patched.status})`);
           }
         }
@@ -1260,7 +1269,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
             const nextOrigin: FindingOrigin =
               recheck.master?.status === "OK"
                 ? "introduced"
-                : recheck.master?.status === recheck.patched.status
+                : recheck.master?.status === "BUG" || recheck.master?.status === "CRASH"
                   ? "pre-existing"
                   : prev.origin;
             findings.push({

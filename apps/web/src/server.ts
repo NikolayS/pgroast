@@ -2639,8 +2639,8 @@ export async function createWebHandler(opts?: {
         if (summaryStr instanceof Response) return summaryStr;
         const revLabelStr = optStr(body.revision_label, "revision_label");
         if (revLabelStr instanceof Response) return revLabelStr;
-        if (revLabelStr.trim() && (revLabelStr.trim().length > 32 || /\d{7,}/.test(revLabelStr))) {
-          return errJson("Invalid revision_label: must be <= 32 chars and contain no numbers over 6 digits.", 400);
+        if (revLabelStr.trim() && (revLabelStr.trim().length > 32 || /\d{10,}/.test(revLabelStr))) {
+          return errJson("Invalid revision_label: must be <= 32 chars and contain no numbers over 9 digits.", 400);
         }
         const reportJsonStr = optStr(body.report_json, "report_json");
         if (reportJsonStr instanceof Response) return reportJsonStr;
@@ -2698,7 +2698,11 @@ export async function createWebHandler(opts?: {
                 if (f.evidence === "reproduced") {
                   const rr = f.repro_result as Record<string, unknown> | undefined;
                   const patched = rr?.patched as Record<string, unknown> | undefined;
-                  if (!patched || (patched.status !== "BUG" && patched.status !== "CRASH")) return false;
+                  if (f.state === "fixed") {
+                    if (!patched || patched.status !== "OK") return false;
+                  } else {
+                    if (!patched || (patched.status !== "BUG" && patched.status !== "CRASH")) return false;
+                  }
                 }
                 return true;
               });
@@ -2717,10 +2721,14 @@ export async function createWebHandler(opts?: {
             if (repLegacyVerdict !== body.verdict.trim()) {
               return errJson("Outer verdict does not match report_json.verdicts.legacy_verdict.", 400);
             }
-            const repRevLabel =
+            const revObj =
               rep.revision && typeof rep.revision === "object" && !Array.isArray(rep.revision)
-                ? String((rep.revision as Record<string, unknown>).label || "").trim()
-                : "";
+                ? (rep.revision as Record<string, unknown>)
+                : null;
+            if (revObj && revObj.label !== undefined && typeof revObj.label !== "string") {
+              return errJson("Invalid report_json.revision.label: must be a string.", 400);
+            }
+            const repRevLabel = typeof revObj?.label === "string" ? revObj.label.trim() : "";
             if (revLabelStr.trim() !== repRevLabel) {
               return errJson("Outer revision_label does not match report_json.revision.label.", 400);
             }

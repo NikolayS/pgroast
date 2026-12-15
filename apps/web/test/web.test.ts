@@ -1847,5 +1847,47 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(ent9303Res.status).toBe(200);
     const ent9303Data = (await ent9303Res.json()) as { entry: { verdict: string } };
     expect(ent9303Data.entry.verdict).toBe("NO-FUNDAMENTAL-OBJECTION");
+
+    // 16. Fixed finding round-trip (state=fixed, evidence=reproduced, patched=OK) -> 201; date revision v20240115 -> 201; numeric revision.label -> 400
+    const fixedReport = {
+      ...v2Report,
+      revision: { ...v2Report.revision, label: "v20240115" },
+      findings: [
+        {
+          ...v2Report.findings[0],
+          state: "fixed",
+          fixed_in_rev: "v20240115",
+          repro_result: {
+            patched: { status: "OK", exitCode: 0, reason: "Passes on v20240115", durationMs: 200 },
+            master: { status: "BUG", exitCode: 1, reason: "Still fails on master", durationMs: 200 },
+          },
+        },
+      ],
+    };
+    const pubFixed = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        backend: "multi-agent",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "v20240115",
+        summary: "Carried fixed finding passes.",
+        report_json: JSON.stringify(fixedReport),
+      }),
+    });
+    expect(pubFixed.status).toBe(201);
+
+    const numInnerRev = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "4",
+        report_json: JSON.stringify({ ...v2Report, revision: { ...v2Report.revision, label: 4 } }),
+      }),
+    });
+    expect(numInnerRev.status).toBe(400);
   });
 });

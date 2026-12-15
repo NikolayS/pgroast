@@ -1284,9 +1284,9 @@ export class WebDatabase {
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
            CASE
-             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,6}(?:\.[0-9]{1,3})?(?:[^0-9]|$)' THEN
-               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,6})(?:\.([0-9]{1,3}))?', 'i'))[1]::bigint * 1000) +
-               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,6})(?:\.([0-9]{1,3}))?', 'i'))[2]::bigint, 0)
+             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,9}(?:[.][0-9]{1,3})?(?:[^0-9]|$)' THEN
+               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3}))?', 'i'))[1]::bigint * 1000) +
+               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3}))?', 'i'))[2]::bigint, 0)
              ELSE -1
            END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
@@ -1317,9 +1317,9 @@ export class WebDatabase {
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
            CASE
-             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,6}(?:\.[0-9]{1,3})?(?:[^0-9]|$)' THEN
-               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,6})(?:\.([0-9]{1,3}))?', 'i'))[1]::bigint * 1000) +
-               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,6})(?:\.([0-9]{1,3}))?', 'i'))[2]::bigint, 0)
+             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,9}(?:[.][0-9]{1,3})?(?:[^0-9]|$)' THEN
+               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3}))?', 'i'))[1]::bigint * 1000) +
+               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3}))?', 'i'))[2]::bigint, 0)
              ELSE -1
            END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
@@ -1435,9 +1435,9 @@ export class WebDatabase {
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
            CASE
-             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,6}(?:\.[0-9]{1,3})?(?:[^0-9]|$)' THEN
-               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,6})(?:\.([0-9]{1,3}))?', 'i'))[1]::bigint * 1000) +
-               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,6})(?:\.([0-9]{1,3}))?', 'i'))[2]::bigint, 0)
+             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,9}(?:[.][0-9]{1,3})?(?:[^0-9]|$)' THEN
+               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3}))?', 'i'))[1]::bigint * 1000) +
+               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3}))?', 'i'))[2]::bigint, 0)
              ELSE -1
            END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
