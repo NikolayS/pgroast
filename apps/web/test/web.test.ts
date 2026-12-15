@@ -987,6 +987,9 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(hackersHtml).toContain("Postgres Hackers — Leaderboards &amp; Contributor Catalog — PgRoast");
     const statsHtml = await (await req("/stats")).text();
     expect(statsHtml).toContain("Postgres &amp; CommitFest Stats Observatory — PgRoast");
+    const briefHtml = await (await req("/brief")).text();
+    expect(briefHtml).toContain("CommitFest Brief — PgRoast");
+    expect(briefHtml).not.toContain('rel="preload" as="fetch"');
     const entriesHtml = await (await req("/entries")).text();
     expect(entriesHtml).toContain("CommitFest Entries — PgRoast");
     const connectHtml = await (await req("/connect")).text();
@@ -1425,6 +1428,10 @@ describe("pgroast-web public companion API & security gates", () => {
     expect(homeRes.headers.get("etag")).toBeTruthy();
     const homeHtml = await homeRes.text();
     expect(homeHtml).toContain("<title>PgRoast — Postgres CommitFest Collaboration &amp; Hacking Observatory</title>");
+    expect(homeHtml).toContain('rel="preload" as="fetch" href="/api/v1/entries?limit=2500"');
+    expect(homeHtml).toContain('data-tab="entries">Patches');
+    const patchPage = await (await req("/patch/9301")).text();
+    expect(patchPage).not.toContain('rel="preload" as="fetch"');
     const bootMatch = homeHtml.match(/<script id="pgroast-bootstrap" type="application\/json">([\s\S]*?)<\/script>/);
     expect(bootMatch).not.toBeNull();
     const rawBootScript = bootMatch![1]!;

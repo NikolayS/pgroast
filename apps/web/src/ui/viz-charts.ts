@@ -151,7 +151,9 @@ export function renderReleaseCycleRaceSvg(
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const maxWeek = 53;
-  const maxCum = Math.max(100, ...cycles.flatMap((c) => c.points.map((p) => p.cumCommits)));
+  const peak = Math.max(100, ...cycles.flatMap((c) => c.points.map((p) => p.cumCommits)));
+  const tick = 10 ** Math.floor(Math.log10(peak / 4));
+  const maxCum = Math.ceil(peak / (4 * tick)) * 4 * tick;
 
   const xOf = (wk: number) => padL + ((wk - 1) / (maxWeek - 1)) * plotW;
   const yOf = (val: number) => padT + plotH - (val / maxCum) * plotH;

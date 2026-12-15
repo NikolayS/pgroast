@@ -649,6 +649,7 @@ export async function createWebHandler(opts?: {
   const watchedUiPaths = [
     join(WEB_ROOT, "src", "ui", "app.ts"),
     join(WEB_ROOT, "src", "ui", "home-progress-view.ts"),
+    join(WEB_ROOT, "src", "ui", "patch-list.ts"),
     join(WEB_ROOT, "src", "ui", "hackers-view.ts"),
     join(WEB_ROOT, "src", "ui", "docs-view.ts"),
     join(WEB_ROOT, "src", "ui", "api-docs-view.ts"),
@@ -712,7 +713,7 @@ export async function createWebHandler(opts?: {
   let jsAsset = makeStaticEntry(bundleJs, "application/javascript; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "app", jsHash);
   let cssAsset = makeStaticEntry(cssText, "text/css; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "app", cssHash);
   let favAsset = makeStaticEntry(favText, "image/svg+xml; charset=utf-8", PUBLIC_ASSET_CACHE_CONTROL, "static", favHash);
-  const themeInitScript = `(function(){try{var v={dark:"#0b0c0e",light:"#ffffff",paper:"#f7f3ea",espresso:"#14100d",nord:"#2e3440",tokyo:"#1a1b26",postgres:"#f6f9fc",contrast:"#000000"};var m=localStorage.getItem("pgroast-web-theme")||"system";var d=localStorage.getItem("pgroast-web-theme-day");var n=localStorage.getItem("pgroast-web-theme-night");if(!v[d])d="paper";if(!v[n])n="espresso";var dark=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;var r=m==="system"?(dark?n:d):(v[m]?m:(dark?n:d));document.documentElement.setAttribute("data-theme",r);var meta=document.getElementById("meta-theme-color");if(meta&&v[r])meta.setAttribute("content",v[r]);}catch(e){}})();`;
+  const themeInitScript = `(function(){try{var v={dark:"#0b0c0e",light:"#ffffff",paper:"#faf8f4",espresso:"#14100d",nord:"#2e3440",tokyo:"#1a1b26",postgres:"#f6f9fc",contrast:"#000000"};var m=localStorage.getItem("pgroast-web-theme")||"system";var d=localStorage.getItem("pgroast-web-theme-day");var n=localStorage.getItem("pgroast-web-theme-night");if(!v[d])d="paper";if(!v[n])n="espresso";var dark=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;var r=m==="system"?(dark?n:d):(v[m]?m:(dark?n:d));document.documentElement.setAttribute("data-theme",r);var meta=document.getElementById("meta-theme-color");if(meta&&v[r])meta.setAttribute("content",v[r]);}catch(e){}})();`;
   const themeInitAsset = makeStaticEntry(themeInitScript, "application/javascript; charset=utf-8", "public, max-age=3600", "app");
   const touchIconAsset = touchBuf
     ? makeStaticEntry(touchBuf, "image/png", PUBLIC_ASSET_CACHE_CONTROL, "static", touchHash, false)
@@ -1218,6 +1219,7 @@ export async function createWebHandler(opts?: {
               { loc: `${origin}/hackers`, lastmod: latestDate, changefreq: "daily", priority: "0.9" },
               { loc: `${origin}/lists`, lastmod: latestDate, changefreq: "hourly", priority: "0.9" },
               { loc: `${origin}/stats`, lastmod: latestDate, changefreq: "daily", priority: "0.8" },
+              { loc: `${origin}/brief`, lastmod: latestDate, changefreq: "weekly", priority: "0.7" },
               { loc: `${origin}/entries`, lastmod: latestDate, changefreq: "daily", priority: "0.8" },
               { loc: `${origin}/roasts`, lastmod: latestDate, changefreq: "hourly", priority: "0.8" },
               { loc: `${origin}/coordination`, lastmod: latestDate, changefreq: "daily", priority: "0.6" },
@@ -1396,6 +1398,11 @@ export async function createWebHandler(opts?: {
           title: "Postgres & CommitFest Stats Observatory — PgRoast",
           desc: "PG11–PG20 release trends, backpatch depth, CVE & AI security wave, quality under load, monthly inflection, CommitFest queue, bottlenecks, and Dark build/SQL verification.",
         },
+        "/brief": {
+          canonicalPath: "/brief",
+          title: "CommitFest Brief — PgRoast",
+          desc: "Browse published PostgreSQL patch shortlists and closing candidates, or download a brief.",
+        },
         "/entries": {
           canonicalPath: "/entries",
           title: "CommitFest Entries — PgRoast",
@@ -1549,7 +1556,13 @@ export async function createWebHandler(opts?: {
               }
             }
 
+            // Fetch the compact list in parallel with the UI bundle. Direct patch
+            // links still load just the requested review.
+            const preload = isHomeRoute || matchedStaticPage?.canonicalPath === "/entries"
+              ? '<link rel="preload" as="fetch" href="/api/v1/entries?limit=2500" crossorigin /><link rel="preload" as="fetch" href="/api/v1/opinions?limit=1000" crossorigin />'
+              : "";
             return htmlTemplate
+              .replace("</head>", () => `${preload}</head>`)
               .replace(/<title>[^<]*<\/title>/, () => `<title>${escAttr(title)}</title>\n  ${ogTags}`)
               .replace("/favicon.svg", () => `/favicon.svg?v=${favHash}`)
               .replace("/apple-touch-icon.png", () => `/apple-touch-icon.png?v=${touchHash}`)

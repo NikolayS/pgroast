@@ -34,11 +34,21 @@ interface FeatureDocItem {
 const ALL_FEATURES: FeatureDocItem[] = [
   // Front Office
   {
+    id: "patches",
+    category: "front-office",
+    categoryLabel: "Front Office",
+    title: "CommitFest patches",
+    summary: "The home page opens the current CommitFest. Filter by status, AI verdict, author, reviewer or committer, then share the URL. Select coverage to see progress across CommitFests.",
+    status: "live",
+    actionLabel: "Browse patches →",
+    actionTab: "entries",
+  },
+  {
     id: "brief",
     category: "front-office",
     categoryLabel: "Front Office",
     title: "CommitFest Brief, Shortlist & Closing Candidates",
-    summary: "Daily triage view of the active CommitFest. Filter shortlisted patches by bug fix, feature, or production signal, and inspect patches worth closing or rethinking. Export any brief as offline HTML, Markdown, or JSON.",
+    summary: "Open the published snapshot from More → CommitFest brief. Filter shortlisted patches by bug fix, feature, or production signal, and inspect patches worth closing or rethinking. Export any brief as offline HTML, Markdown, or JSON.",
     status: "live",
     actionLabel: "Open Brief →",
     actionTab: "brief",
@@ -50,7 +60,7 @@ const ALL_FEATURES: FeatureDocItem[] = [
     title: "Per-Patch Collaboration Page (/patch/<cf-id>)",
     summary: "Shareable review hub for every CommitFest entry: multi-model verdict consensus bar, readable pgsql-hackers thread timeline with TL;DR and v1→vN revision chips, and live CFBot unified diff with inline matched -hackers comments and Viewed checkboxes.",
     status: "live",
-    actionLabel: "Browse Entries →",
+    actionLabel: "Browse patches →",
     actionTab: "entries",
   },
   {
