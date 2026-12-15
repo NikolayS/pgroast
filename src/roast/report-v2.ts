@@ -270,18 +270,16 @@ export function findingSimilarityScore(
   const normB = (b.title || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (normA && normA === normB) return 1.0;
 
-  const sameAgentOnly =
+  const sharesAgent =
     !opts?.allowSameAgent &&
     Boolean(a.found_by?.length && b.found_by?.length) &&
-    a.found_by!.length === 1 &&
-    b.found_by!.length === 1 &&
-    a.found_by![0] === b.found_by![0];
+    a.found_by!.some((x) => b.found_by!.includes(x));
 
   const titleA = normTokens(a.title);
   const titleB = normTokens(b.title);
   const tStats = overlapStats(titleA, titleB);
   if (tStats.jaccard >= 0.5) return 0.8 + tStats.jaccard * 0.19;
-  if (sameAgentOnly) return 0;
+  if (sharesAgent) return 0;
 
   const fa = fileOf(a.location);
   const fb = fileOf(b.location);
@@ -297,11 +295,13 @@ export function findingSimilarityScore(
   const cStats = overlapStats(conciseA, conciseB);
   if (cStats.containment >= 0.38 && cStats.inter >= 4) return 0.5 + cStats.containment * 0.1;
 
-  // Shared C function symbol in title/location-after-colon + at least 3 shared domain tokens in title+summary
+  // Shared C function symbol in title/location-after-colon + meaningful title overlap (not just shared dispatcher/setup words)
   const symA = extractSymbols(`${locationSymbolsOnly(a.location)} ${a.title}`);
   const symB = extractSymbols(`${locationSymbolsOnly(b.location)} ${b.title}`);
   const symStats = overlapStats(symA, symB);
-  if (symStats.inter >= 1 && cStats.inter >= 3) return 0.45 + Math.min(0.1, cStats.containment * 0.1);
+  if (symStats.inter >= 1 && (tStats.inter >= 2 || (cStats.containment >= 0.35 && cStats.inter >= 4))) {
+    return 0.45 + Math.min(0.1, cStats.containment * 0.1);
+  }
 
   return 0;
 }
