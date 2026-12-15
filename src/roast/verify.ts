@@ -20,13 +20,15 @@ import { join, resolve } from "node:path";
 import type { ProposalInput } from "../thread/types.ts";
 import type { RoastLevel } from "./flavours.ts";
 import type { LlmBackend } from "./llm.ts";
+import { checkCode, codePacket, slotSyncTouched, type CodeCheck } from "./code-check.ts";
+import { mesonCounts, mesonPlan, sqlSkipped } from "./test-plan.ts";
 import type { JsonSchema } from "./schema.ts";
 
 export interface LiveSqlCaseResult {
   name: string;
   category: string;
   sql: string;
-  status: "pass" | "error" | "crash" | "timeout";
+  status: "pass" | "error" | "crash" | "timeout" | "skipped";
   durationMs: number;
   outputExcerpt: string;
   errorExcerpt: string;
@@ -52,6 +54,8 @@ export interface VerificationReport {
   testDetail: string;
   liveReproStatus: "pass" | "issue_found" | "crash" | "skipped";
   liveReproCases: LiveSqlCaseResult[];
+  codeCheck?: CodeCheck;
+  coverageNotes?: string[];
   surroundingContext: string;
   evidenceBadges: string[];
 }
@@ -235,7 +239,7 @@ function extractSurroundingSourceContext(worktreeDir: string, touchedFiles: stri
     const full = join(worktreeDir, rel);
     if (!existsSync(full)) continue;
     // Get modified line numbers via git diff -U0
-    const diff = runCmd("git", ["-C", worktreeDir, "diff", "-U0", "--", rel], { timeoutMs: 5_000 });
+    const diff = runCmd("git", ["-C", worktreeDir, "diff", "-U0", "HEAD", "--", rel], { timeoutMs: 5_000 });
     const hunkStarts = Array.from(diff.stdout.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm))
       .map((m) => ({ start: Number(m[1]), len: Number(m[2] || 1) }))
       .slice(0, 3);
@@ -291,17 +295,19 @@ function buildEvidenceBadges(r: Omit<VerificationReport, "evidenceBadges">): str
     badges.push(r.testsFailed > 0 ? `tests ✗ (${r.testsFailed} failed)` : "tests ✗ (suite error)");
   }
 
+  const skips = r.liveReproCases.filter(c => c.status === "skipped").length;
+  if (skips) badges.push(`live SQL skipped (${skips}/${r.liveReproCases.length})`);
   if (r.liveReproStatus === "crash") {
     badges.push(`live SQL stress ✗ CRASH/ASSERT`);
   } else if (r.liveReproStatus === "issue_found") {
     badges.push(`live SQL stress ⚠ (${r.liveReproCases.length} cases)`);
-  } else if (r.liveReproStatus === "pass") {
+  } else if (r.liveReproStatus === "pass" && !skips) {
     badges.push(`live SQL stress ✓ (${r.liveReproCases.length} cases)`);
   }
   return badges;
 }
 
-export async function runPatchVerification(opts: {
+interface VerificationOptions {
   proposal: ProposalInput;
   level: RoastLevel;
   pgRepo?: string;
@@ -309,7 +315,25 @@ export async function runPatchVerification(opts: {
   backend?: LlmBackend;
   model?: string;
   log?: (msg: string) => void;
-}): Promise<VerificationReport> {
+}
+
+// Capture source while the patch is applied. Release the limited build slot
+// before waiting for the independent reviewer, including when a build failed.
+export async function runPatchVerification(opts: VerificationOptions): Promise<VerificationReport> {
+  let packet: Record<string, string> = {};
+  const report = await verifyInPool(opts, p => { packet = p; });
+  if (Object.keys(packet).length && opts.backend && opts.model) {
+    try {
+      opts.log?.("verify: independent code check against parent and enclosing functions");
+      report.codeCheck = await checkCode(opts.backend, opts.model, packet);
+    } catch {
+      (report.coverageNotes ??= []).push("Independent code check unavailable.");
+    }
+  }
+  return report;
+}
+
+async function verifyInPool(opts: VerificationOptions, capture: (packet: Record<string, string>) => void): Promise<VerificationReport> {
   const log = opts.log ?? (() => {});
   const level = opts.level;
   const latestPatches = opts.proposal.patchProse
@@ -460,6 +484,12 @@ export async function runPatchVerification(opts: {
     base.surroundingContext = extractSurroundingSourceContext(slotDir, touchedFiles);
     log(`verify: git apply clean (${rawPatchFiles.length} patch file(s)) on ${baseLabel}`);
 
+    const notes: string[] = [];
+    base.coverageNotes = notes;
+    if (level === "dark" && opts.backend && !opts.backend.dryRun && opts.model) {
+      capture(codePacket(slotDir, rawPatchFiles.flatMap(p => p.files)));
+    }
+
     if (!hasMeson) {
       base.compileDetail = "meson not found on PATH; skipped build/test.";
       return { ...base, evidenceBadges: buildEvidenceBadges(base) };
@@ -500,46 +530,40 @@ export async function runPatchVerification(opts: {
     base.compileDetail = `Compiled cleanly with -Dcassert=true in ${Math.round(base.compileDurationMs / 1000)}s.`;
     log(`verify: meson compile PASS (${Math.round(base.compileDurationMs / 1000)}s)`);
 
-    // 5. Targeted meson test (always include `setup` suite so tmp_install/initdb_cache are built first)
-    const rawSuites = selectTargetedMesonSuites(touchedFiles);
-    const listRes = runCmd("meson", ["test", "-C", buildDir, "--list"], { cwd: slotDir, timeoutMs: 15_000 });
-    const availableSuites = new Set<string>();
-    for (const ln of listRes.stdout.split("\n")) {
-      const m = ln.match(/^([A-Za-z0-9_.-]+)\s+-\s+/);
-      if (m?.[1]) availableSuites.add(m[1]);
+    // Setup jobs are prerequisites, never evidence of patch coverage. On macOS
+    // initdb also needs libpq at the configured install path before setup.
+    if (process.platform === "darwin") {
+      const install = runCmd("meson", ["install", "-C", buildDir, "--no-rebuild", "--quiet"], { timeoutMs: 60_000 });
+      if (install.status !== 0) notes.push("Install failed before Meson test setup.");
     }
-    let suites = availableSuites.size > 0 ? rawSuites.filter((s) => availableSuites.has(s)) : rawSuites;
-    if (suites.length === 0 && availableSuites.has("regress")) suites = ["regress"];
-    base.testSuites = suites;
-    if (suites.length > 0) {
-      log(`verify: meson test (${suites.join(", ")}) ...`);
-      const runSuites = availableSuites.has("setup") ? ["setup", ...suites] : suites;
-      const suiteArgs = runSuites.flatMap((s) => ["--suite", s]);
-      const tst = runCmd("meson", ["test", "-C", buildDir, "--print-errorlogs", "--no-rebuild", ...suiteArgs], {
-        cwd: slotDir,
-        timeoutMs: 240_000,
-      });
-      const combined = `${tst.stdout}\n${tst.stderr}`;
-      const resultLines = combined.split("\n").filter((ln) => !/postgresql:setup\b/.test(ln));
-      const okMatches = resultLines.filter((ln) => /\bOK\s+\d+\.\d+s/.test(ln));
-      const failMatches = resultLines.filter((ln) => /\b(?:FAIL|TIMEOUT)\s+\d+\.\d+s/.test(ln));
-      base.testsPassed = okMatches.length;
-      base.testsFailed = failMatches.length;
-      base.testsRun = okMatches.length + failMatches.length;
-      if (tst.status === 0) {
-        base.testsStatus = "pass";
-        base.testDetail = `Passed ${base.testsPassed}/${Math.max(1, base.testsRun)} test(s) in suite(s): ${suites.join(", ")}.`;
-        log(`verify: tests PASS (${base.testsPassed}/${base.testsRun})`);
+    const appliedFiles = rawPatchFiles.flatMap(p => p.files);
+    const listed = runCmd("meson", ["test", "-C", buildDir, "--list", "--no-rebuild"], { cwd: slotDir, timeoutMs: 15_000 });
+    const plan = mesonPlan(appliedFiles, listed.stdout, selectTargetedMesonSuites(appliedFiles));
+    if (plan.missing.length) notes.push("Unavailable TAP targets: " + plan.missing.join(", "));
+    base.testSuites = plan.names;
+    if (plan.names.length) {
+      const runTests = (args: string[]) => runCmd("meson", ["test", "-C", buildDir, "--print-errorlogs", "--no-rebuild", ...args],
+        { cwd: slotDir, timeoutMs: 240_000 });
+      log(`verify: meson test (${plan.names.join(", ")}) ...`);
+      if (plan.setup && runTests(["--suite", "setup"]).status !== 0) {
+        notes.push("Meson setup failed. No patch tests ran.");
       } else {
-        base.testsStatus = "fail";
-        if (base.testsFailed === 0) base.testsFailed = 1;
-        base.testDetail = combined.slice(-1400).trim();
-        log(`verify: tests FAILED (${base.testsFailed} failure(s))`);
+        const tst = runTests(plan.args);
+        const combined = tst.stdout + "\n" + tst.stderr;
+        const { testsSkipped, ...counts } = mesonCounts(combined, tst.status);
+        Object.assign(base, counts);
+        if (testsSkipped) notes.push(`Meson skipped ${testsSkipped} test(s).`);
+        if (!base.testsRun) notes.push("No passing or failing test results reported by Meson.");
+        base.testDetail = base.testsStatus === "fail" ? combined.slice(-1400).trim() :
+          `${base.testsPassed}/${base.testsRun} passed in ${plan.names.join(", ")}.`;
+        log(`verify: ${base.testDetail.slice(0, 140)}`);
       }
     }
 
-    // 6. DARK ROAST ONLY: boot throwaway patched PostgreSQL cluster and run LLM-proposed pure-SQL adversarial stress tests!
-    if (level === "dark" && opts.backend && !opts.backend.dryRun && opts.model) {
+    // A single standalone primary cannot exercise a standby synchronization path.
+    if (level === "dark" && slotSyncTouched(appliedFiles)) {
+      notes.push("Standalone SQL skipped. Slot synchronization requires a primary and a standby.");
+    } else if (level === "dark" && opts.backend && !opts.backend.dryRun && opts.model) {
       await runDarkLiveSqlStress({
         base,
         slotDir,
@@ -721,6 +745,8 @@ async function runDarkLiveSqlStress(args: {
       } else if ((/ERROR:/i.test(cleanStderr) || r.status !== 0) && !handledSubxact) {
         status = "error";
         anyError = true;
+      } else if (sqlSkipped(cleanStderr) || sqlSkipped(r.stdout)) {
+        status = "skipped";
       }
       base.liveReproCases.push({
         name: c.name.slice(0, 120),
@@ -735,7 +761,8 @@ async function runDarkLiveSqlStress(args: {
       if (crashed) break;
     }
 
-    base.liveReproStatus = anyCrash ? "crash" : anyError ? "issue_found" : "pass";
+    base.liveReproStatus = anyCrash ? "crash" : anyError ? "issue_found" :
+      base.liveReproCases.some(c => c.status === "pass") ? "pass" : "skipped";
   } finally {
     if (started) {
       runCmd(pgCtlBin, ["-D", dataDir, "-m", "immediate", "stop"], { timeoutMs: 15_000 });
@@ -773,6 +800,7 @@ export function renderVerificationForPrompt(v: VerificationReport): string {
       if (c.errorExcerpt) lines.push(`    Errors/Logs:\n\`\`\`\n${c.errorExcerpt.slice(0, 600)}\n\`\`\``);
     }
   }
+  for (const note of v.coverageNotes ?? []) lines.push("- Coverage: " + note);
   if (v.surroundingContext) {
     lines.push("", v.surroundingContext);
   }

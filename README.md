@@ -80,7 +80,9 @@ The verdict always starts at the base of the review pyramid: 1a understandabilit
 
 - **`--level light`**: idea & design scrutiny against the thread and 2,547 historical precedents (no code diff read, no build).
 - **`--level medium`** (default): adds C/H/SQL diff review, `git apply`, incremental `meson compile -Dcassert=true`, and targeted `meson test`.
-- **`--level dark`**: everything in `medium`, plus boots an isolated patched Postgres cluster to run adversarial live SQL stress & `EXPLAIN (ANALYZE, BUFFERS)` checks, watches `postgres.log` for crashes/TRAP/PANIC, and runs a reflection round.
+- **`--level dark`** adds a reflection round and an independent source check for applied C changes. The checker reads a bounded diff with function context and separates suspected new regressions from nearby existing issues. Every finding needs a matching source line and a proposed test. A source match alone does not establish reproduction.
+
+For slot synchronization changes, the verifier selects the standby recovery TAP test and reports when that target is unavailable. Other Dark reviews can run SQL stress tests in an isolated patched cluster. Setup jobs and explicitly skipped checks do not count as passes.
 
 The rubric is in [prompts/committer-paranoia.md](prompts/committer-paranoia.md); its sources are in [docs/haas-paranoia-notes.md](docs/haas-paranoia-notes.md).
 
