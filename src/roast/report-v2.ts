@@ -308,9 +308,26 @@ export function mergeFindingsAcrossAgents(
       merged.push({ ...cand, found_by: [...new Set(cand.found_by)], precedent_ids: [...new Set(cand.precedent_ids)] });
       continue;
     }
-    // Keep the stronger severity and stronger evidence (reproduced beats static!)
+    // Keep the stronger severity, stronger evidence (reproduced beats static!), and prefer
+    // an introduced regression proof (patched=BUG, master=OK) over a pre-existing failure.
     if (SEVERITY_RANK[cand.severity] < SEVERITY_RANK[match.severity]) match.severity = cand.severity;
-    if (EVIDENCE_RANK[cand.evidence] < EVIDENCE_RANK[match.evidence]) {
+    const candProvesIntroduced =
+      cand.origin === "introduced" &&
+      cand.evidence === "reproduced" &&
+      cand.repro_result?.master?.status === "OK";
+    const matchProvesIntroduced =
+      match.origin === "introduced" &&
+      match.evidence === "reproduced" &&
+      match.repro_result?.master?.status === "OK";
+    if (candProvesIntroduced && !matchProvesIntroduced) {
+      match.origin = "introduced";
+      match.evidence = "reproduced";
+      if (cand.repro_script) {
+        match.repro_script = cand.repro_script;
+        match.repro_filename = cand.repro_filename;
+        match.repro_result = cand.repro_result;
+      }
+    } else if (EVIDENCE_RANK[cand.evidence] < EVIDENCE_RANK[match.evidence]) {
       match.evidence = cand.evidence;
       if (cand.repro_script) {
         match.repro_script = cand.repro_script;

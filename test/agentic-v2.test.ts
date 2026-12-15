@@ -580,3 +580,47 @@ test("repro-lib enforces strict result marker vs exit code", () => {
     rmSync(fakeInst, { recursive: true, force: true });
   }
 });
+
+test("mergeFindingsAcrossAgents prefers introduced (patched=BUG, master=OK) proof when deduplicating cross-agent findings", () => {
+  const merged = mergeFindingsAcrossAgents(
+    [
+      {
+        severity: "BUG",
+        origin: "pre-existing",
+        evidence: "reproduced",
+        location: "src/bin/pg_dump/pg_dump_sort.c: repairDependencyLoop()",
+        title: "pg_dump --statistics aborts with statistics dumped out of order",
+        summary: "Fails on both.",
+        mechanism: "POST_DATA_BOUNDARY fallback.",
+        repro_script: "#!/bin/bash\nresult BUG 'both'",
+        repro_result: {
+          patched: { status: "BUG", exitCode: 1, reason: "abort", durationMs: 500, outputExcerpt: "", crashDetected: false },
+          master: { status: "BUG", exitCode: 1, reason: "abort", durationMs: 500, outputExcerpt: "", crashDetected: false },
+        },
+        found_by: ["Claude"],
+        precedent_ids: [],
+      },
+      {
+        severity: "BUG",
+        origin: "introduced",
+        evidence: "reproduced",
+        location: "src/bin/pg_dump/pg_dump_sort.c: repairBoundaryLoops()",
+        title: "repairBoundaryLoops() causes pg_dump --statistics to abort with statistics dumped out of order",
+        summary: "Introduced regression on plain --statistics.",
+        mechanism: "POST_DATA_BOUNDARY fallback drops edge without updating section.",
+        repro_script: "#!/bin/bash\nresult BUG 'introduced'",
+        repro_result: {
+          patched: { status: "BUG", exitCode: 1, reason: "abort", durationMs: 500, outputExcerpt: "", crashDetected: false },
+          master: { status: "OK", exitCode: 0, reason: "ok", durationMs: 500, outputExcerpt: "", crashDetected: false },
+        },
+        found_by: ["Gemini"],
+        precedent_ids: [],
+      },
+    ],
+    "v4",
+  );
+  expect(merged.length).toBe(1);
+  expect(merged[0]!.origin).toBe("introduced");
+  expect(merged[0]!.repro_result?.master?.status).toBe("OK");
+  expect(merged[0]!.found_by.sort()).toEqual(["Claude", "Gemini"]);
+});
