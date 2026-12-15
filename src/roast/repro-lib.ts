@@ -66,10 +66,13 @@ _pgroast_pid_owned() {
     ''|*[!0-9]*) return 1 ;;
   esac
   [ "$pid" -gt 1 ] || return 1
-  local cmd
+  local cmd exe
   cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+  exe="\${cmd%% *}"
+  exe="\${exe##*/}"
+  [ "$exe" = "postgres" ] || return 1
   case " $cmd " in
-    *postgres*" $d "*|*postgres*" -D$d "*|*" $d "*postgres*|*" -D$d "*postgres*) return 0 ;;
+    *" -D $d "*|*" -D$d "*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -246,12 +249,13 @@ function killRemainingPostmasters(workDir: string): void {
       const firstLine = readFileSync(pidFile, "utf8").split("\n")[0]?.trim() || "";
       const pid = Number(firstLine);
       if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
-        // Verify PID is actually the postgres server for this exact node datadir (token-bounded, not prefix!)
+        // Verify PID's executable basename is literally "postgres" with -D <exact nodeDir>
         const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
         const cmd = (ps.stdout || "").trim();
+        const exeBase = (cmd.split(/\s+/)[0] || "").split("/").pop() || "";
         const escapedDir = nodeDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const exactDirRe = new RegExp(`(?:^|\\s|-D)${escapedDir}(?:\\s|$)`);
-        if (ps.status === 0 && /postgres/i.test(cmd) && exactDirRe.test(cmd)) {
+        const exactDirRe = new RegExp(`(?:^|\\s)-D\\s*${escapedDir}(?:\\s|$)`);
+        if (ps.status === 0 && exeBase === "postgres" && exactDirRe.test(cmd)) {
           try {
             process.kill(pid, "SIGKILL");
           } catch {
