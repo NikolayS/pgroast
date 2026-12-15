@@ -12,7 +12,7 @@
 //    temp WORKDIR against patched binaries AND (optionally) unpatched master binaries.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,13 +66,25 @@ _pgroast_pid_owned() {
     ''|*[!0-9]*) return 1 ;;
   esac
   [ "$pid" -gt 1 ] || return 1
-  local cmd exe
-  cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
-  exe="\${cmd%% *}"
-  exe="\${exe##*/}"
+  local comm exe
+  comm="$(ps -o comm= -p "$pid" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  exe="\${comm##*/}"
   [ "$exe" = "postgres" ] || return 1
-  case " $cmd " in
-    *" -D $d "*|*" -D$d "*) return 0 ;;
+  local real_d proc_cwd=""
+  real_d="$(cd -P "$d" 2>/dev/null && pwd)" || return 1
+  if [ -L "/proc/\${pid}/cwd" ]; then
+    proc_cwd="$(readlink -f "/proc/\${pid}/cwd" 2>/dev/null || true)"
+  elif command -v lsof >/dev/null 2>&1; then
+    proc_cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
+  fi
+  if [ -n "$proc_cwd" ]; then
+    [ "$proc_cwd" = "$real_d" ]
+    return $?
+  fi
+  local cmd
+  cmd="$(ps -o command= -p "$pid" 2>/dev/null | sed 's/[[:space:]]*$//')"
+  case "$cmd" in
+    *" -D \${d}"|*" -D\${d}"|*" -D \${real_d}"|*" -D\${real_d}") return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -239,6 +251,21 @@ function sanitizedReproEnv(extra?: Record<string, string>): Record<string, strin
   return { ...clean, ...(extra ?? {}) };
 }
 
+function getProcessCwd(pid: number): string | null {
+  try {
+    const procLink = `/proc/${pid}/cwd`;
+    if (existsSync(procLink)) return realpathSync(readlinkSync(procLink));
+  } catch {
+    // not Linux or unreadable
+  }
+  const lsof = spawnSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8", timeout: 2_000 });
+  if (lsof.status === 0 && lsof.stdout) {
+    const line = lsof.stdout.split("\n").find((l) => l.startsWith("n"));
+    if (line && line.length > 1) return line.slice(1);
+  }
+  return null;
+}
+
 function killRemainingPostmasters(workDir: string): void {
   try {
     for (const entry of readdirSync(workDir)) {
@@ -249,13 +276,33 @@ function killRemainingPostmasters(workDir: string): void {
       const firstLine = readFileSync(pidFile, "utf8").split("\n")[0]?.trim() || "";
       const pid = Number(firstLine);
       if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
-        // Verify PID's executable basename is literally "postgres" with -D <exact nodeDir>
-        const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
-        const cmd = (ps.stdout || "").trim();
-        const exeBase = (cmd.split(/\s+/)[0] || "").split("/").pop() || "";
-        const escapedDir = nodeDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const exactDirRe = new RegExp(`(?:^|\\s)-D\\s*${escapedDir}(?:\\s|$)`);
-        if (ps.status === 0 && exeBase === "postgres" && exactDirRe.test(cmd)) {
+        // Verify executable basename via `ps -o comm=` is literally "postgres", AND verify
+        // kernel cwd matches realpath(nodeDir) (falling back to end-of-line -D match if lsof/proc unavailable).
+        const commRes = spawnSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+        const exeBase = (commRes.stdout || "").trim().split("/").pop() || "";
+        if (commRes.status !== 0 || exeBase !== "postgres") continue;
+
+        let realNodeDir: string;
+        try {
+          realNodeDir = realpathSync(nodeDir);
+        } catch {
+          continue;
+        }
+        const procCwd = getProcessCwd(pid);
+        let owned = false;
+        if (procCwd !== null) {
+          owned = procCwd === realNodeDir;
+        } else {
+          const cmdRes = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+          const cmd = (cmdRes.stdout || "").trim();
+          owned =
+            cmdRes.status === 0 &&
+            (cmd.endsWith(` -D ${nodeDir}`) ||
+              cmd.endsWith(` -D${nodeDir}`) ||
+              cmd.endsWith(` -D ${realNodeDir}`) ||
+              cmd.endsWith(` -D${realNodeDir}`));
+        }
+        if (owned) {
           try {
             process.kill(pid, "SIGKILL");
           } catch {
