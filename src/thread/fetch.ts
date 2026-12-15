@@ -4,11 +4,11 @@
 //  - GET only. No cookies, no credentials, no POST: this module cannot post anything anywhere.
 //  - User-Agent "pgroast/0.1".
 //  - At least MIN_INTERVAL_MS between requests to one host.
-//  - A cached URL is never fetched again (404s are cached as well).
+//  - Immutable attachments stay cached. Live thread and CF pages use a freshness limit.
 //  - 429 / 5xx / network errors: retry with exponential backoff, honouring Retry-After.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +47,8 @@ export const ALLOWED_HOSTS = new Set(["www.postgresql.org", "postgr.es", "commit
 
 export interface FetchOptions {
   cacheDir?: string;
+  /** Re-fetch older mutable pages when online. Offline reads never expire. */
+  maxAgeMs?: number;
   /** Never touch the network; a cache miss returns null. */
   offline?: boolean;
   maxTries?: number;
@@ -104,11 +106,13 @@ export async function fetchText(url: string, opts: FetchOptions = {}): Promise<s
     throw new Error(`refusing to fetch ${url}: host not in the read-only allow list`);
   }
   const p = cachePath(url, opts.cacheDir);
-  if (existsSync(p)) {
+  const usable = (file: string) => existsSync(file) &&
+    (opts.offline || opts.maxAgeMs == null || Date.now() - statSync(file).mtimeMs < opts.maxAgeMs);
+  if (usable(p)) {
     stats.cached++;
     return readFileSync(p, "utf8");
   }
-  if (existsSync(p + ".404")) {
+  if (usable(p + ".404")) {
     stats.notFound++;
     return null;
   }

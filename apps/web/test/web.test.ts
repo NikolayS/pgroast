@@ -1559,5 +1559,335 @@ describe("pgroast-web public companion API & security gates", () => {
       body: JSON.stringify({ vote: "false_positive", note: "see /Users/secret/file.sql" }),
     });
     expect(fbBad.status).toBe(422);
+
+    // 13. Structured v2 report_json + revision_label round-trip via publish API -> compact list + detail API
+    const v2Report = {
+      schema_version: 2,
+      cf_id: 9302,
+      title: "Structured v2 review patch",
+      revision: { label: "v4", date: "2026-12-15", attachments: ["v4-0001.patch"], base_ref: "master", base_sha: "abc1234", thread_url: "", thread_cutoff: "2026-12-15", message_count: 3 },
+      verdicts: {
+        idea: { status: "PLAUSIBLE", basis: "own", reason: "Good fix." },
+        design: { status: "OPEN_QUESTIONS", reason: "Check assert." },
+        readiness: { status: "NEEDS_WORK", summary: "Fix F001." },
+        legacy_verdict: "NEEDS-DESIGN-DISCUSSION",
+        confidence: "high",
+      },
+      assessment: "One reproduced bug found.",
+      findings: [
+        {
+          id: "F001",
+          severity: "BUG",
+          origin: "pre-existing",
+          evidence: "reproduced",
+          state: "open",
+          first_seen_rev: "v1",
+          location: "src/test.c:10",
+          title: "Sample bug",
+          summary: "Breaks.",
+          mechanism: "Trigger.",
+          repro_result: {
+            patched: { status: "BUG", exitCode: 1, reason: "Failed", durationMs: 250 },
+            master: { status: "BUG", exitCode: 1, reason: "Failed", durationMs: 240 },
+          },
+          found_by: ["Gemini"],
+          precedent_ids: [],
+        },
+      ],
+      checks: { git_apply: "clean", apply_detail: "OK", meson_compile: "pass", compile_duration_ms: 5000, compile_detail: "OK", test_suites: ["regress"], tests_status: "pass", tests_run: 1, tests_passed: 1, tests_failed: 0, tests_skipped: 0, test_detail: "1/1", checked: ["Ran F001.sh"], not_checked: ["Back branches"] },
+      prior_attempts: [],
+      agents: { runs: [{ agent: "agy", display_name: "Gemini", status: "ok", duration_ms: 1000, findings_raw: 1 }], elapsed_ms: 1000 },
+      created_at: "2026-12-15T20:00:00Z",
+    };
+    const pubV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        entry: { cf_id: 9302, title: "Structured v2 review patch", status: "Needs review", authors: "Alice" },
+        backend: "multi-agent",
+        roast_level: "dark",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        confidence: "high",
+        summary: "Structured v2 review summary.",
+        revision_label: "v4",
+        report_json: JSON.stringify(v2Report),
+      }),
+    });
+    expect(pubV2.status).toBe(201);
+
+    const listV2 = await req("/api/v1/opinions?cf_id=9302");
+    expect(listV2.status).toBe(200);
+    const listV2Data = (await listV2.json()) as {
+      opinions: Array<{ revision_label?: string; finding_counts?: { open: number; bug: number; reproduced: number } }>;
+    };
+    expect(listV2Data.opinions[0]?.revision_label).toBe("v4");
+    expect(listV2Data.opinions[0]?.finding_counts).toMatchObject({ open: 1, bug: 1, reproduced: 1 });
+
+    const detV2 = await req("/api/v1/entries/9302");
+    expect(detV2.status).toBe(200);
+    const detV2Data = (await detV2.json()) as { opinions: Array<{ revision_label?: string; report_json?: string }> };
+    expect(detV2Data.opinions[0]?.revision_label).toBe("v4");
+    expect(detV2Data.opinions[0]?.report_json).toContain('"schema_version":2');
+
+    // 14. Malformed report_json -> 400; oversized report_json (>128KB) -> 413 (no silent truncation)
+    const badJsonV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        backend: "multi-agent",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        summary: "Invalid report json.",
+        report_json: "{not valid json",
+      }),
+    });
+    expect(badJsonV2.status).toBe(400);
+
+    const badSchemaV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        backend: "multi-agent",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        summary: "Missing required v2 fields.",
+        report_json: JSON.stringify({ schema_version: 2, cf_id: 9302 }),
+      }),
+    });
+    expect(badSchemaV2.status).toBe(400);
+
+    const oversizedV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        backend: "multi-agent",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        summary: "Oversized report json.",
+        report_json: JSON.stringify({ ...v2Report, assessment: "x".repeat(132_000) }),
+      }),
+    });
+    expect(oversizedV2.status).toBe(413);
+
+    // 15. Strict runtime validation: null body, numeric verdict, object/array report_json, verdicts:[], and JSON-escaped secret inside report_json
+    const nullBody = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: "null",
+    });
+    expect(nullBody.status).toBe(400);
+
+    const numVerdict = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({ cf_id: 9302, verdict: 123 }),
+    });
+    expect(numVerdict.status).toBe(400);
+
+    const objReportJson = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({ cf_id: 9302, verdict: "NEEDS-COMMITTER-EYES", report_json: { schema_version: 2 } }),
+    });
+    expect(objReportJson.status).toBe(400);
+
+    const arrReportJson = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({ cf_id: 9302, verdict: "NEEDS-COMMITTER-EYES", report_json: "[]" }),
+    });
+    expect(arrReportJson.status).toBe(400);
+
+    const arrVerdictsV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-COMMITTER-EYES",
+        report_json: JSON.stringify({ schema_version: 2, verdicts: [], findings: [] }),
+      }),
+    });
+    expect(arrVerdictsV2.status).toBe(400);
+
+    const escapedLeakV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-COMMITTER-EYES",
+        summary: "Clean outer summary.",
+        report_json: `{"schema_version":2,"verdicts":{},"findings":[],"assessment":"\\u002fUsers\\u002fnik\\u002fsecret"}`,
+      }),
+    });
+    expect(escapedLeakV2.status).toBe(422);
+
+    // Empty verdicts object, reproduced without repro_result, and outer verdict/revision mismatch -> 400
+    const emptyVerdictsV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        report_json: JSON.stringify({ ...v2Report, verdicts: {} }),
+      }),
+    });
+    expect(emptyVerdictsV2.status).toBe(400);
+
+    const reproWithoutResultV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        report_json: JSON.stringify({
+          ...v2Report,
+          findings: [{ ...v2Report.findings[0], repro_result: undefined }],
+        }),
+      }),
+    });
+    expect(reproWithoutResultV2.status).toBe(400);
+
+    const mismatchVerdictV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NO-FUNDAMENTAL-OBJECTION",
+        revision_label: "v4",
+        report_json: JSON.stringify(v2Report),
+      }),
+    });
+    expect(mismatchVerdictV2.status).toBe(400);
+
+    const mismatchRevV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "v1",
+        report_json: JSON.stringify(v2Report),
+      }),
+    });
+    expect(mismatchRevV2.status).toBe(400);
+
+    // Overflowing revision_label, reproduced with SKIP, missing inner legacy_verdict, missing outer revision_label -> 400
+    const overflowRev = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "v99999999999",
+      }),
+    });
+    expect(overflowRev.status).toBe(400);
+
+    const reproSkipV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "v4",
+        report_json: JSON.stringify({
+          ...v2Report,
+          findings: [
+            {
+              ...v2Report.findings[0],
+              repro_result: { patched: { status: "SKIP", exitCode: 77, reason: "skipped", durationMs: 10 } },
+            },
+          ],
+        }),
+      }),
+    });
+    expect(reproSkipV2.status).toBe(400);
+
+    const missingOuterRevV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        report_json: JSON.stringify(v2Report),
+      }),
+    });
+    expect(missingOuterRevV2.status).toBe(400);
+
+    // Minor revision ordering in SQL: v4.2 medium beats v4.1 dark
+    const pubV41 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9303,
+        entry: { cf_id: 9303, title: "Minor rev ordering test", status: "Needs review", authors: "Bob" },
+        backend: "claude",
+        roast_level: "dark",
+        verdict: "LIKELY-REJECT",
+        revision_label: "v4.1",
+        summary: "Old v4.1 dark review.",
+      }),
+    });
+    expect(pubV41.status).toBe(201);
+    const pubV42 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9303,
+        backend: "claude",
+        roast_level: "medium",
+        verdict: "NO-FUNDAMENTAL-OBJECTION",
+        revision_label: "v4.2",
+        summary: "New v4.2 medium review.",
+      }),
+    });
+    expect(pubV42.status).toBe(201);
+    const ent9303Res = await req("/api/v1/entries/9303");
+    expect(ent9303Res.status).toBe(200);
+    const ent9303Data = (await ent9303Res.json()) as { entry: { verdict: string } };
+    expect(ent9303Data.entry.verdict).toBe("NO-FUNDAMENTAL-OBJECTION");
+
+    // 16. Fixed finding round-trip (state=fixed, evidence=reproduced, patched=OK) -> 201; date revision v20240115 -> 201; numeric revision.label -> 400
+    const fixedReport = {
+      ...v2Report,
+      revision: { ...v2Report.revision, label: "v20240115" },
+      findings: [
+        {
+          ...v2Report.findings[0],
+          state: "fixed",
+          fixed_in_rev: "v20240115",
+          repro_result: {
+            patched: { status: "OK", exitCode: 0, reason: "Passes on v20240115", durationMs: 200 },
+            master: { status: "BUG", exitCode: 1, reason: "Still fails on master", durationMs: 200 },
+          },
+        },
+      ],
+    };
+    const pubFixed = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        backend: "multi-agent",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "v20240115",
+        summary: "Carried fixed finding passes.",
+        report_json: JSON.stringify(fixedReport),
+      }),
+    });
+    expect(pubFixed.status).toBe(201);
+
+    const numInnerRev = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "4",
+        report_json: JSON.stringify({ ...v2Report, revision: { ...v2Report.revision, label: 4 } }),
+      }),
+    });
+    expect(numInnerRev.status).toBe(400);
   });
 });

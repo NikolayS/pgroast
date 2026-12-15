@@ -11,6 +11,8 @@ import { createServer } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { normalizeRoastFlavour, normalizeRoastLevel } from "./roast/flavours.ts";
+import { renderCodeCheck } from "./roast/code-check.ts";
+import { renderReportV2Markdown, summarizeFindingCounts, type ReviewReportV2 } from "./roast/report-v2.ts";
 import type { Roast } from "./roast/schema.ts";
 
 /** Optional Cloudflare Access authentication headers when the hub is behind a CF Access gate. */
@@ -294,6 +296,8 @@ export interface PublishOpinionPayload {
   verdict: string;
   confidence: string;
   summary: string;
+  revision_label?: string;
+  report_json?: string;
 }
 
 export function buildRichOpinionMarkdown(roast: Roast): string {
@@ -309,6 +313,33 @@ export function buildRichOpinionMarkdown(roast: Roast): string {
 
   if (roast.verdict_reasoning?.trim()) {
     parts.push(`### Verdict Reasoning\n\n${roast.verdict_reasoning.trim()}`);
+  }
+
+  const patch = roast.input?.latest_patch;
+  if (patch?.version && /^v[\d.-]+$/.test(patch.version)) {
+    const date = patch.date?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+    parts.push("**Patch reviewed** " + patch.version + (date ? " · " + date : ""));
+  }
+  if (roast.verification?.codeCheck) parts.push(renderCodeCheck(roast.verification.codeCheck));
+  const objs = roast.objections || [];
+  if (objs.length > 0) {
+    const oLines: string[] = [`### Key Objections (${objs.length})`];
+    objs.slice(0, 8).forEach((o, idx) => {
+      const nov = o.novelty === "open_in_thread" ? "open in thread" : o.novelty === "revisits_precedent" ? "revisits precedent" : "new";
+      oLines.push(`**${idx + 1}. ${o.title}** \`[${o.severity} · ${nov}]\``);
+      if (o.failure_scenario?.trim()) oLines.push(o.failure_scenario.trim());
+      if (o.argument?.trim()) oLines.push(o.argument.trim());
+      if (o.author_must_show?.trim()) oLines.push(`*Author must show:* ${o.author_must_show.trim()}`);
+      oLines.push("");
+    });
+    parts.push(oLines.join("\n").trim());
+  } else {
+    parts.push("### Objections\n\nNo material objection survived the counter-check.");
+  }
+
+  const qs = (roast.questions || []).filter((q) => q && q.trim());
+  if (qs.length > 0) {
+    parts.push(`### Questions for the Author\n\n${qs.slice(0, 5).map((q, i) => `${i + 1}. ${q.trim()}`).join("\n")}`);
   }
 
   if (roast.verification && (roast.verification.gitApply !== "skipped" || roast.verification.liveReproCases.length > 0)) {
@@ -335,35 +366,15 @@ export function buildRichOpinionMarkdown(roast: Roast): string {
       vLines.push(`- **Live patched Postgres SQL stress tests (\`${v.liveReproStatus}\`):**`);
       for (const c of v.liveReproCases) {
         const detail = c.errorExcerpt
-          ? ` — Error: \`${cleanSqlSnippet(c.errorExcerpt, 220)}\``
+          ? ` — Log: \`${cleanSqlSnippet(c.errorExcerpt, 220)}\``
           : c.outputExcerpt
             ? ` — Output: \`${cleanSqlSnippet(c.outputExcerpt, 180)}\``
             : "";
         vLines.push(`  - \`[${c.status}]\` **${c.name}** (${c.category}, ${c.durationMs}ms)${detail}`);
       }
     }
+    for (const note of v.coverageNotes ?? []) vLines.push("- " + note);
     parts.push(vLines.join("\n"));
-  }
-
-  const objs = roast.objections || [];
-  if (objs.length > 0) {
-    const oLines: string[] = [`### Key Objections (${objs.length})`];
-    objs.slice(0, 8).forEach((o, idx) => {
-      const nov = o.novelty === "open_in_thread" ? "open in thread" : o.novelty === "revisits_precedent" ? "revisits precedent" : "new";
-      oLines.push(`**${idx + 1}. ${o.title}** \`[${o.severity} · ${nov}]\``);
-      if (o.failure_scenario?.trim()) oLines.push(o.failure_scenario.trim());
-      if (o.argument?.trim()) oLines.push(o.argument.trim());
-      if (o.author_must_show?.trim()) oLines.push(`*Author must show:* ${o.author_must_show.trim()}`);
-      oLines.push("");
-    });
-    parts.push(oLines.join("\n").trim());
-  } else {
-    parts.push("### Objections\n\nNo material objection survived the counter-check.");
-  }
-
-  const qs = (roast.questions || []).filter((q) => q && q.trim());
-  if (qs.length > 0) {
-    parts.push(`### Questions for the Author\n\n${qs.slice(0, 5).map((q, i) => `${i + 1}. ${q.trim()}`).join("\n")}`);
   }
 
   const priors = (roast.prior_attempts || []).slice(0, 4);
@@ -461,6 +472,303 @@ export function buildOpinionPayloadFromRoast(
     confidence: roast.confidence || "medium",
     summary,
   };
+}
+
+function sanitizeStringsDeep<T>(value: T): T {
+  if (typeof value === "string") {
+    return value
+      .replace(/\/Users\/[^\s"':;,)]+/g, "<local-path>")
+      .replace(/\/home\/[^\s"':;,)]+/g, "<local-path>")
+      .replace(/\/root\/[^\s"':;,)]+/g, "<local-path>")
+      .replace(/[A-Za-z]:\\Users\\[^\s"':;,)]+/g, "<local-path>")
+      .replace(/\/var\/folders\/[^\s"':;,)]+/g, "<tmp>") as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeStringsDeep(item)) as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeStringsDeep(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function sanitizeReportV2ForPublish(report: ReviewReportV2): ReviewReportV2 {
+  return sanitizeStringsDeep({
+    ...report,
+    agents: {
+      ...report.agents,
+      runs: (report.agents?.runs ?? []).map((r) => ({
+        agent: r.agent,
+        display_name: r.display_name,
+        status: r.status,
+        duration_ms: r.duration_ms,
+        findings_raw: r.findings_raw,
+      })),
+    },
+  });
+}
+
+function truncateMarkdownSafely(md: string, maxChars: number): string {
+  if (md.length <= maxChars) return md.trim();
+  const lines = md.split("\n");
+  const kept: string[] = [];
+  let charCount = 0;
+  let inFence = false;
+  let fenceStartIdx = -1;
+  let fenceChar = "`";
+  let fenceLen = 3;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const addLen = line.length + (i > 0 ? 1 : 0);
+    if (charCount + addLen > maxChars) break;
+    kept.push(line);
+    charCount += addLen;
+
+    const trimmed = line.trimStart();
+    if (!inFence) {
+      const openM = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (openM) {
+        inFence = true;
+        fenceStartIdx = kept.length - 1;
+        fenceChar = openM[1]![0]!;
+        fenceLen = openM[1]!.length;
+      }
+    } else {
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(trimmed)) {
+        inFence = false;
+        fenceStartIdx = -1;
+      }
+    }
+  }
+
+  // Treat fenced code/script blocks as indivisible: if cut lands inside an open fence,
+  // drop back to BEFORE the opening fence line so a partial script is never emitted!
+  const finalLines = inFence && fenceStartIdx >= 0 ? kept.slice(0, fenceStartIdx) : kept;
+  return `${finalLines.join("\n").trimEnd()}\n\n*(Summary truncated for compact display; full structured findings are in report_json.)*`;
+}
+
+function serializeBoundedReportV2(
+  sanitizedReport: ReviewReportV2,
+  maxBytes = 120_000,
+): { boundedReport: ReviewReportV2; reportJson: string } {
+  const clean: ReviewReportV2 = JSON.parse(JSON.stringify(sanitizedReport)) as ReviewReportV2;
+
+  const fits = (obj: ReviewReportV2) => {
+    const s = JSON.stringify(obj);
+    return Buffer.byteLength(s, "utf8") <= maxBytes ? s : null;
+  };
+  let out = fits(clean);
+  if (out) return { boundedReport: clean, reportJson: out };
+
+  // Step 1: trim verbose execution log excerpts cleanly (whole fields, never mid-JSON!)
+  for (const f of clean.findings) {
+    if (f.repro_result?.patched?.outputExcerpt) {
+      f.repro_result.patched.outputExcerpt = f.repro_result.patched.outputExcerpt.slice(0, 400);
+    }
+    if (f.repro_result?.master?.outputExcerpt) {
+      f.repro_result.master.outputExcerpt = f.repro_result.master.outputExcerpt.slice(0, 400);
+    }
+  }
+  for (const vf of clean.verified_fixes ?? []) {
+    if (vf.patched?.outputExcerpt) vf.patched.outputExcerpt = vf.patched.outputExcerpt.slice(0, 400);
+    if (vf.master?.outputExcerpt) vf.master.outputExcerpt = vf.master.outputExcerpt.slice(0, 400);
+  }
+  out = fits(clean);
+  if (out) return { boundedReport: clean, reportJson: out };
+
+  // Step 2: trim code excerpts and drop unverified scripts + raw log excerpts
+  for (const f of clean.findings) {
+    if (f.code_excerpt && f.code_excerpt.length > 600) f.code_excerpt = f.code_excerpt.slice(0, 600);
+    if (f.repro_script && f.evidence !== "reproduced") {
+      delete f.repro_script;
+      delete f.repro_filename;
+    }
+    if (f.repro_result?.patched) f.repro_result.patched.outputExcerpt = "";
+    if (f.repro_result?.master) f.repro_result.master.outputExcerpt = "";
+  }
+  for (const vf of clean.verified_fixes ?? []) {
+    if (vf.patched) vf.patched.outputExcerpt = "";
+    if (vf.master) vf.master.outputExcerpt = "";
+  }
+  out = fits(clean);
+  if (out) return { boundedReport: clean, reportJson: out };
+
+  // Step 3: NEVER truncate a bash script mid-file; omit oversized scripts intact and disclose omission!
+  const omittedIds: string[] = [];
+  const findingsByScriptSize = [...clean.findings]
+    .filter((f) => f.repro_script)
+    .sort((a, b) => (b.repro_script?.length || 0) - (a.repro_script?.length || 0));
+  const baseNotChecked = [...(clean.checks.not_checked ?? [])];
+  for (const f of findingsByScriptSize) {
+    delete f.repro_script;
+    delete f.repro_filename;
+    omittedIds.push(f.id);
+    clean.checks.not_checked = [
+      ...baseNotChecked,
+      `Inline reproducer script(s) for ${omittedIds.join(", ")} exceeded the 120 KB publish payload budget and were omitted intact from report_json.`,
+    ];
+    out = fits(clean);
+    if (out) return { boundedReport: clean, reportJson: out };
+  }
+  if (!out && clean.verified_fixes?.length) {
+    for (const vf of clean.verified_fixes) {
+      delete vf.repro_script;
+    }
+    out = fits(clean);
+  }
+  if (out) return { boundedReport: clean, reportJson: out };
+
+  throw new Error(`Structured v2 report exceeds ${maxBytes} bytes even after trimming excerpts and omitting scripts.`);
+}
+
+export function buildOpinionPayloadFromReportV2(
+  report: ReviewReportV2,
+  opts?: { cfIdOverride?: number; unpublished?: boolean; patchRef?: string },
+): PublishOpinionPayload {
+  const cleanReport = sanitizeReportV2ForPublish(report);
+  const cfId = opts?.cfIdOverride ?? cleanReport.cf_id ?? 0;
+  if (!Number.isInteger(cfId) || cfId <= 0) {
+    throw new Error("Could not determine CommitFest patch ID from report.json (pass --cf-id <id>).");
+  }
+  const okAgents = (cleanReport.agents?.runs ?? []).filter((r) => r.status === "ok");
+  if (okAgents.length === 0) {
+    throw new Error("Refusing to publish a v2 review with 0 completed agents.");
+  }
+  const agentNames = [...new Set(okAgents.map((r) => r.display_name))];
+  const backend =
+    okAgents.length > 1 ? "multi-agent" : okAgents[0]?.agent || cleanReport.agents.runs[0]?.agent || "agentic";
+  const counts = summarizeFindingCounts(cleanReport.findings);
+  const evidenceParts: string[] = [];
+  if (cleanReport.revision.label) evidenceParts.push(cleanReport.revision.label);
+  if (cleanReport.checks.git_apply === "clean") evidenceParts.push("git apply ✓");
+  if (cleanReport.checks.meson_compile === "pass") {
+    evidenceParts.push(`meson compile ✓ (${Math.max(1, Math.round(cleanReport.checks.compile_duration_ms / 1000))}s)`);
+  }
+  if (cleanReport.checks.tests_run > 0) {
+    evidenceParts.push(
+      cleanReport.checks.tests_status === "pass"
+        ? `tests ✓ (${cleanReport.checks.tests_passed}/${cleanReport.checks.tests_run})`
+        : `tests ✗ (${cleanReport.checks.tests_failed} failed)`,
+    );
+  }
+  if (counts.reproduced > 0) evidenceParts.push(`${counts.reproduced} reproduced`);
+
+  const cleanModels: Record<string, string> = {
+    spec: agentNames.length ? `${agentNames.join(" + ")} (agentic)` : "agentic",
+    engine: "agentic-v2",
+    ...(evidenceParts.length ? { evidence: evidenceParts.join(" | ") } : {}),
+    ...(cleanReport.revision.label ? { revision: cleanReport.revision.label } : {}),
+  };
+  const isUnpublished = Boolean(opts?.unpublished || opts?.patchRef?.trim());
+  const cleanPatchRef = (opts?.patchRef || "").trim().slice(0, 160);
+  if (isUnpublished) {
+    cleanModels.unpublished = "true";
+    if (cleanPatchRef && checkPublishConfidentiality(cleanPatchRef).ok) {
+      cleanModels.patch_ref = cleanPatchRef;
+    }
+  }
+
+  // Render BOTH report_json and Markdown summary from the SAME bounded report so omitted scripts
+  // never leak into Markdown!
+  const { boundedReport, reportJson } = serializeBoundedReportV2(cleanReport, 120_000);
+  const baseSummary = truncateMarkdownSafely(renderReportV2Markdown(boundedReport), 15_400);
+  const summary = isUnpublished
+    ? truncateMarkdownSafely(
+        `**[UNPUBLISHED PATCH]**${cleanPatchRef ? ` (${cleanPatchRef})` : ""} This review evaluated a local or fork branch rather than a patch posted to CommitFest/pgsql-hackers.\n\n${baseSummary}`,
+        16_000,
+      )
+    : baseSummary;
+
+  return {
+    cf_id: cfId,
+    entry: {
+      cf_id: cfId,
+      title: cleanReport.title,
+      status: "",
+      authors: cleanReport.authors || "",
+      reviewers: "",
+      committer: "",
+      thread_url: cleanReport.revision.thread_url || "",
+      verdict: cleanReport.verdicts.legacy_verdict,
+      confidence: cleanReport.verdicts.confidence,
+    },
+    backend,
+    roast_level: "dark",
+    roast_flavour: "default",
+    models: cleanModels,
+    models_json: JSON.stringify(cleanModels),
+    verdict: cleanReport.verdicts.legacy_verdict,
+    confidence: cleanReport.verdicts.confidence,
+    summary,
+    revision_label: cleanReport.revision.label || "",
+    report_json: reportJson,
+  };
+}
+
+export async function publishReportV2Opinion(opts: {
+  report: ReviewReportV2;
+  cfIdOverride?: number;
+  unpublished?: boolean;
+  patchRef?: string;
+  hubUrl: string;
+  token: string;
+  dryRun?: boolean;
+  fetchFn?: typeof fetch;
+}): Promise<{ ok: true; cfId: number; patchUrl: string; payload: PublishOpinionPayload; dryRun: boolean }> {
+  const hubBase = opts.hubUrl.trim().replace(/\/$/, "");
+  if (!/^https?:\/\//i.test(hubBase)) {
+    throw new Error(`Invalid hub URL "${hubBase}" (must start with http:// or https://).`);
+  }
+  const payload = buildOpinionPayloadFromReportV2(opts.report, {
+    cfIdOverride: opts.cfIdOverride,
+    unpublished: opts.unpublished,
+    patchRef: opts.patchRef,
+  });
+  const gate = checkPublishConfidentiality(JSON.stringify(payload));
+  if (!gate.ok) {
+    throw new Error(`Public-Confidentiality HARD BLOCK: detected ${gate.reasons.join(", ")}. Refusing to publish.`);
+  }
+  const patchUrl = `${hubBase}/patch/${payload.cf_id}`;
+  if (opts.dryRun) {
+    return { ok: true, cfId: payload.cf_id, patchUrl, payload, dryRun: true };
+  }
+  if (!opts.token.trim()) {
+    throw new Error(`Missing publish token for ${hubBase}. Run \`pgroast login\` first.`);
+  }
+  const fn = opts.fetchFn ?? fetch;
+  const res = await fn(`${hubBase}/api/v1/publish/opinion`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${opts.token.trim()}`,
+      ...getCfAccessHeaders(),
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = await res.text();
+  if (isCloudflareAccessResponse(res, text)) {
+    throw new Error(formatCloudflareAccessError(hubBase));
+  }
+  let body: { error?: string; ok?: boolean } = {};
+  try {
+    body = JSON.parse(text) as { error?: string; ok?: boolean };
+  } catch {
+    // non-json error response
+  }
+  if (res.status === 401) {
+    throw new Error(`Publish rejected (HTTP 401): ${body.error || "invalid or expired token"}. Run \`pgroast login --hub ${hubBase}\` to refresh.`);
+  }
+  if (!res.ok) {
+    throw new Error(`Publish failed (HTTP ${res.status}): ${body.error || res.statusText}`);
+  }
+  return { ok: true, cfId: payload.cf_id, patchUrl, payload, dryRun: false };
 }
 
 export async function publishRoastOpinion(opts: {
@@ -868,14 +1176,44 @@ export async function publishMain(argv: string[]): Promise<number> {
 
   const resolvedTarget = resolve(target);
   const jsonPath = existsSync(resolvedTarget) && statSync(resolvedTarget).isDirectory()
-    ? join(resolvedTarget, "roast.json")
+    ? existsSync(join(resolvedTarget, "report.json"))
+      ? join(resolvedTarget, "report.json")
+      : join(resolvedTarget, "roast.json")
     : resolvedTarget;
   if (!existsSync(jsonPath)) {
     console.error(`pgroast publish: file not found: ${jsonPath}`);
     return 1;
   }
 
-  const roast = JSON.parse(readFileSync(jsonPath, "utf8")) as Roast;
+  const parsedJson = JSON.parse(readFileSync(jsonPath, "utf8")) as Record<string, unknown>;
+  if (parsedJson?.schema_version === 2) {
+    let resolvedHub = hubUrl;
+    let resolvedTok = token;
+    if (!dryRun) {
+      const auth = await ensurePublishAuth({ hubUrl: hubUrl || undefined, explicitToken: token || undefined });
+      resolvedHub = auth.hubUrl;
+      resolvedTok = auth.token;
+    }
+    const res = await publishReportV2Opinion({
+      report: parsedJson as unknown as ReviewReportV2,
+      cfIdOverride,
+      unpublished,
+      patchRef: patchRef || undefined,
+      hubUrl: resolvedHub,
+      token: resolvedTok,
+      dryRun,
+    });
+    if (res.dryRun) {
+      console.log("DRY RUN (confidentiality gate passed; nothing sent):");
+      console.log(JSON.stringify(res.payload, null, 2));
+      return 0;
+    }
+    console.log(`Published v2 review for CF ${res.cfId} (${res.payload.verdict}, rev ${res.payload.revision_label || "unversioned"})`);
+    console.log(`View patch page: ${res.patchUrl}`);
+    return 0;
+  }
+
+  const roast = parsedJson as unknown as Roast;
   // Auto-enrich IDE-generated roast.json from sibling proposal.json (created by `pgroast prepare`)
   const proposalMetaPath = join(dirname(jsonPath), "proposal.json");
   if (existsSync(proposalMetaPath)) {

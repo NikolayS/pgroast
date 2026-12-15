@@ -650,6 +650,7 @@ export async function createWebHandler(opts?: {
     join(WEB_ROOT, "src", "ui", "app.ts"),
     join(WEB_ROOT, "src", "ui", "home-progress-view.ts"),
     join(WEB_ROOT, "src", "ui", "patch-list.ts"),
+    join(WEB_ROOT, "src", "ui", "report-v2-view.ts"),
     join(WEB_ROOT, "src", "ui", "hackers-view.ts"),
     join(WEB_ROOT, "src", "ui", "docs-view.ts"),
     join(WEB_ROOT, "src", "ui", "api-docs-view.ts"),
@@ -2449,10 +2450,13 @@ export async function createWebHandler(opts?: {
             db.listCoordination(cfId),
           ]);
           if (!entry) {
-            const live = await fetchLiveCommitfestPatch(cfId);
-            if (live) {
-              await db.upsertPublicEntry(live);
-              entry = await db.getEntry(cfId);
+            const liveRl = enforceRateLimit(`cfmiss:${getClientIp(req)}`);
+            if (!liveRl) {
+              const live = await fetchLiveCommitfestPatch(cfId);
+              if (live) {
+                await db.upsertPublicEntry(live);
+                entry = await db.getEntry(cfId);
+              }
             }
           }
           const [peopleLinks, feedbackMap] = await Promise.all([
@@ -2593,45 +2597,167 @@ export async function createWebHandler(opts?: {
         const rl = enforceRateLimit(`pub:${contributor.id}:${getClientIp(req)}`);
         if (rl) return rl;
 
-        const body = await readJson<{
-          cf_id?: number;
-          entry?: Partial<PublicEntryRecord>;
-          backend?: string;
-          roast_level?: string;
-          roast_flavour?: string;
-          focus_prompt?: string;
-          models?: Record<string, string> | string;
-          models_json?: Record<string, string> | string;
-          verdict?: string;
-          confidence?: string;
-          summary?: string;
-        }>(req, 256 * 1024);
-        const cfId = parsePositivePgInt(body.cf_id);
-        if (!cfId || !body.verdict?.trim()) {
-          return errJson("Valid positive cf_id and verdict are required", 400);
+        const rawBody = await readJson<unknown>(req, 256 * 1024);
+        if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+          return errJson("JSON object body is required.", 400);
         }
+        const body = rawBody as {
+          cf_id?: unknown;
+          entry?: unknown;
+          backend?: unknown;
+          roast_level?: unknown;
+          roast_flavour?: unknown;
+          focus_prompt?: unknown;
+          models?: unknown;
+          models_json?: unknown;
+          verdict?: unknown;
+          confidence?: unknown;
+          summary?: unknown;
+          revision_label?: unknown;
+          report_json?: unknown;
+        };
+        const cfId = parsePositivePgInt(body.cf_id);
+        if (!cfId || typeof body.verdict !== "string" || !body.verdict.trim()) {
+          return errJson("Valid positive cf_id and string verdict are required.", 400);
+        }
+        const optStr = (v: unknown, name: string): string | Response => {
+          if (v === undefined || v === null) return "";
+          if (typeof v !== "string") return errJson(`Field "${name}" must be a string.`, 400);
+          return v;
+        };
+        const backendStr = optStr(body.backend, "backend");
+        if (backendStr instanceof Response) return backendStr;
+        const levelStr = optStr(body.roast_level, "roast_level");
+        if (levelStr instanceof Response) return levelStr;
+        const flavourStr = optStr(body.roast_flavour, "roast_flavour");
+        if (flavourStr instanceof Response) return flavourStr;
+        const focusStr = optStr(body.focus_prompt, "focus_prompt");
+        if (focusStr instanceof Response) return focusStr;
+        const confStr = optStr(body.confidence, "confidence");
+        if (confStr instanceof Response) return confStr;
+        const summaryStr = optStr(body.summary, "summary");
+        if (summaryStr instanceof Response) return summaryStr;
+        const revLabelStr = optStr(body.revision_label, "revision_label");
+        if (revLabelStr instanceof Response) return revLabelStr;
+        if (revLabelStr.trim() && (revLabelStr.trim().length > 32 || /\d{10,}/.test(revLabelStr))) {
+          return errJson("Invalid revision_label: must be <= 32 chars and contain no numbers over 9 digits.", 400);
+        }
+        const reportJsonStr = optStr(body.report_json, "report_json");
+        if (reportJsonStr instanceof Response) return reportJsonStr;
+
         const safety = checkPublicPayloadSafe(body);
         if (!safety.safe) {
           return errJson(`Public-Confidentiality HARD BLOCK: ${safety.reasons.join("; ")}`, 422);
         }
-        const sanitizedEntry = body.entry
+
+        if (reportJsonStr.trim()) {
+          if (Buffer.byteLength(reportJsonStr, "utf8") > 128 * 1024) {
+            return errJson("report_json exceeds 128 KB maximum size; trim excerpts before publishing.", 413);
+          }
+          let parsedRep: unknown;
+          try {
+            parsedRep = JSON.parse(reportJsonStr);
+          } catch {
+            return errJson("Malformed report_json: must be valid JSON.", 400);
+          }
+          if (!parsedRep || typeof parsedRep !== "object" || Array.isArray(parsedRep)) {
+            return errJson("Invalid report_json: top-level value must be a JSON object.", 400);
+          }
+          // Run confidentiality gate on decoded report_json as well (prevents JSON-escape bypasses!)
+          const decodedSafety = checkPublicPayloadSafe(parsedRep);
+          if (!decodedSafety.safe) {
+            return errJson(`Public-Confidentiality HARD BLOCK (report_json): ${decodedSafety.reasons.join("; ")}`, 422);
+          }
+          const rep = parsedRep as Record<string, unknown>;
+          if (rep.schema_version === 2) {
+            const vObj =
+              rep.verdicts && typeof rep.verdicts === "object" && !Array.isArray(rep.verdicts)
+                ? (rep.verdicts as Record<string, unknown>)
+                : null;
+            const ideaStatus = (vObj?.idea as Record<string, unknown> | undefined)?.status;
+            const designStatus = (vObj?.design as Record<string, unknown> | undefined)?.status;
+            const readinessStatus = (vObj?.readiness as Record<string, unknown> | undefined)?.status;
+            const repLegacyVerdict = typeof vObj?.legacy_verdict === "string" ? vObj.legacy_verdict.trim() : "";
+            const validVerdicts =
+              Boolean(vObj) &&
+              typeof ideaStatus === "string" &&
+              ["PLAUSIBLE", "NEEDS_EVIDENCE", "DOUBTFUL"].includes(ideaStatus) &&
+              typeof designStatus === "string" &&
+              ["SOUND", "OPEN_QUESTIONS", "FLAWED"].includes(designStatus) &&
+              typeof readinessStatus === "string" &&
+              ["READY", "NEEDS_WORK", "BLOCKED"].includes(readinessStatus) &&
+              repLegacyVerdict.length > 0;
+            const validFindings =
+              Array.isArray(rep.findings) &&
+              rep.findings.every((rawF) => {
+                if (!rawF || typeof rawF !== "object" || Array.isArray(rawF)) return false;
+                const f = rawF as Record<string, unknown>;
+                if (typeof f.id !== "string" || !f.id.trim() || typeof f.title !== "string" || !f.title.trim()) {
+                  return false;
+                }
+                if (f.evidence === "reproduced") {
+                  const rr = f.repro_result as Record<string, unknown> | undefined;
+                  const patched = rr?.patched as Record<string, unknown> | undefined;
+                  if (f.state === "fixed") {
+                    if (!patched || patched.status !== "OK") return false;
+                  } else {
+                    if (!patched || (patched.status !== "BUG" && patched.status !== "CRASH")) return false;
+                  }
+                }
+                return true;
+              });
+            const validAgents =
+              rep.agents === undefined ||
+              (Boolean(rep.agents) &&
+                typeof rep.agents === "object" &&
+                !Array.isArray(rep.agents) &&
+                Array.isArray((rep.agents as Record<string, unknown>).runs) &&
+                ((rep.agents as Record<string, unknown>).runs as unknown[]).every(
+                  (r) => Boolean(r) && typeof r === "object" && !Array.isArray(r) && typeof (r as Record<string, unknown>).status === "string",
+                ));
+            if (!validVerdicts || !validFindings || !validAgents) {
+              return errJson("Invalid v2 report_json structure.", 400);
+            }
+            if (repLegacyVerdict !== body.verdict.trim()) {
+              return errJson("Outer verdict does not match report_json.verdicts.legacy_verdict.", 400);
+            }
+            const revObj =
+              rep.revision && typeof rep.revision === "object" && !Array.isArray(rep.revision)
+                ? (rep.revision as Record<string, unknown>)
+                : null;
+            if (revObj && revObj.label !== undefined && typeof revObj.label !== "string") {
+              return errJson("Invalid report_json.revision.label: must be a string.", 400);
+            }
+            const repRevLabel = typeof revObj?.label === "string" ? revObj.label.trim() : "";
+            if (revLabelStr.trim() !== repRevLabel) {
+              return errJson("Outer revision_label does not match report_json.revision.label.", 400);
+            }
+          }
+        }
+        const entryObj =
+          body.entry && typeof body.entry === "object" && !Array.isArray(body.entry)
+            ? (body.entry as Partial<PublicEntryRecord>)
+            : undefined;
+        const sanitizedEntry = entryObj
           ? {
-              ...body.entry,
-              thread_url: body.entry.thread_url ? safeHttpUrl(body.entry.thread_url) : "",
+              ...entryObj,
+              thread_url: typeof entryObj.thread_url === "string" && entryObj.thread_url ? safeHttpUrl(entryObj.thread_url) : "",
             }
           : undefined;
         const saved = await db.publishOpinion({
           cf_id: cfId,
           entry: sanitizedEntry,
           contributor,
-          backend: (body.backend || "ai-harness").slice(0, 60),
-          roast_level: body.roast_level || "medium",
-          roast_flavour: body.roast_flavour || "default",
-          focus_prompt: body.focus_prompt || "",
-          models: body.models ?? body.models_json,
+          backend: (backendStr || "ai-harness").slice(0, 60),
+          roast_level: levelStr || "medium",
+          roast_flavour: flavourStr || "default",
+          focus_prompt: focusStr || "",
+          models: (body.models ?? body.models_json) as Record<string, string> | string | undefined,
           verdict: body.verdict.trim(),
-          confidence: body.confidence || "medium",
-          summary: body.summary || "",
+          confidence: confStr || "medium",
+          summary: summaryStr || "",
+          revision_label: revLabelStr || "",
+          report_json: reportJsonStr || "",
         });
         return json({ opinion: saved }, 201);
       }

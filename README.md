@@ -6,18 +6,34 @@ Every roast starts by scrutinizing the **idea and design** (Review Pyramid + 2,5
 
 > Prepared by an AI harness; treat as a devil's advocate, not a verdict. Nothing is ever auto-posted to `pgsql-hackers` or CommitFest.
 
-## Quick start (one line)
+## Quick start
 
-**In your terminal** (macOS, Linux, WSL, or Windows — needs **Node.js ≥ 18 (`npx`)** and one logged-in AI CLI: `claude`, `codex`, or `agy`; **no Bun or local Postgres required**):
+Needs **Node.js ≥ 18 (`npx`)** and one signed-in AI CLI (`claude`, `codex`, or `agy`).
+
+Run a full build-and-repro review against a CommitFest entry (requires a local PostgreSQL git clone + `meson` + `ninja`; without a local clone, or with `--skip-verify`, it falls back to diff-only static review):
+
+```bash
+npx pgroast@latest review 7581
+```
+
+This applies the patch series onto a PostgreSQL `-Dcassert=true` build alongside an unpatched `master` baseline, runs subsystem-targeted Meson tests, hunts for bugs with your coding agent, and independently re-runs every reproducer script against both builds. Add `--agents claude,agy` for parallel multi-model review, or `--publish` to share on `pgroast.dev`.
+
+> **Security & isolation note:** `pgroast review` compiles untrusted patch C code, runs coding agents against the worktree, and executes agent-generated bash reproducers. For untrusted third-party patches, run `pgroast review` inside a disposable container or VM with no host credentials mounted.
+
+No PostgreSQL clone yet? Run a fast idea-and-precedent check right away (no DB, clone, or build needed):
+
+```bash
+npx pgroast@latest 7388 --level light
+```
+
+First-time setup helper (detects local PostgreSQL or configures zero-DB bundled mode with 2,547 historical `pgsql-hackers` precedents in `~/.pgroast/config.json`):
 
 ```bash
 npx pgroast@latest init
 ```
 
-`npx pgroast@latest init` inspects your machine and honors however you run Postgres — **zero-DB bundled mode** (all 2,547 historical precedents built in, no Postgres needed), **Homebrew**, **Postgres.app**, **Linux native**, **Docker / Podman containers**, **Windows / WSL**, or any custom DSN — and saves `~/.pgroast/config.json`.
-
 - Zero prompts: `npx pgroast@latest init --yes` (or `--zero-db --yes`, or `--dsn postgres://... --yes`)
-- Roast right away (no setup needed for Light): `npx pgroast@latest 7388 --level light` (add `--publish` to share on `pgroast.dev` with automatic first-run sign-in; if a hub is behind Cloudflare Access, pass `CF_ACCESS_CLIENT_ID` + `CF_ACCESS_CLIENT_SECRET` or `CF_ACCESS_JWT`)
+- Cloudflare Access hub: pass `CF_ACCESS_CLIENT_ID` + `CF_ACCESS_CLIENT_SECRET` or `CF_ACCESS_JWT` when publishing.
 
 **Or paste one line into your AI coding agent** (Claude Code, Codex, Cursor, Windsurf, or Antigravity):
 
@@ -80,7 +96,18 @@ The verdict always starts at the base of the review pyramid: 1a understandabilit
 
 - **`--level light`**: idea & design scrutiny against the thread and 2,547 historical precedents (no code diff read, no build).
 - **`--level medium`** (default): adds C/H/SQL diff review, `git apply`, incremental `meson compile -Dcassert=true`, and targeted `meson test`.
-- **`--level dark`**: everything in `medium`, plus boots an isolated patched Postgres cluster to run adversarial live SQL stress & `EXPLAIN (ANALYZE, BUFFERS)` checks, watches `postgres.log` for crashes/TRAP/PANIC, and runs a reflection round.
+- **`--level dark`**: adds a reflection round and an independent source check for applied C changes.
+- **`pgroast review <patch> --agents claude,codex,agy`** (Agentic v2): applies the patch series onto a compiled PostgreSQL `-Dcassert=true` worktree alongside a cached unpatched `master` baseline, runs subsystem-targeted Meson tests (`regress`, `pg_dump`, `recovery`, `subscription`, `contrib/*`, `src/bin/*`), runs coding agents in parallel with real repo tools + `repro-lib.sh` + historical `-hackers` precedents, and independently re-executes every reproducer script against both patched and master builds. Outputs structured `report.json`, `summary.md`, and standalone `tests/F*.sh` reproducers with stable finding IDs (`F001..`), 3-axis verdicts (Idea / Design / Readiness), and cross-revision fix tracking (`--prior`).
+
+Subsystem test routing maps modified files across PostgreSQL core and extensions, excludes Meson `setup` jobs from pass counts, and reports explicitly skipped coverage honestly.
+
+### Held-out benchmarking
+
+Compare revisions and agents reproducibly on held-out CommitFest patches:
+
+```bash
+bun run src/eval/benchmark-agentic.ts --cases 7797,6898,6303 --agents claude,agy --before 2026-12-10 --out out/bench-v2
+```
 
 The rubric is in [prompts/committer-paranoia.md](prompts/committer-paranoia.md); its sources are in [docs/haas-paranoia-notes.md](docs/haas-paranoia-notes.md).
 

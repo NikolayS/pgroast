@@ -126,10 +126,22 @@ export interface PublicOpinionRecord {
   confidence: string;
   summary: string;
   summary_preview?: string;
+  revision_label?: string;
+  report_json?: string;
   created_at: string;
   entry_title?: string;
   entry_status?: string;
   entry_authors?: string;
+}
+
+export interface CompactFindingCounts {
+  open: number;
+  bug: number;
+  risky: number;
+  design: number;
+  nitpick: number;
+  reproduced: number;
+  fixed: number;
 }
 
 export interface CompactOpinionRecord {
@@ -147,6 +159,8 @@ export interface CompactOpinionRecord {
   verdict: string;
   confidence: string;
   summary_preview: string;
+  revision_label?: string;
+  finding_counts?: CompactFindingCounts;
   created_at: string;
   entry_title: string;
   entry_status: string;
@@ -465,6 +479,8 @@ export class WebDatabase {
       `ALTER TABLE ${this.t("public_opinions")} ADD COLUMN IF NOT EXISTS roast_level TEXT NOT NULL DEFAULT 'medium'`,
       `ALTER TABLE ${this.t("public_opinions")} ADD COLUMN IF NOT EXISTS roast_flavour TEXT NOT NULL DEFAULT 'default'`,
       `ALTER TABLE ${this.t("public_opinions")} ADD COLUMN IF NOT EXISTS focus_prompt TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE ${this.t("public_opinions")} ADD COLUMN IF NOT EXISTS revision_label TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE ${this.t("public_opinions")} ADD COLUMN IF NOT EXISTS report_json TEXT NOT NULL DEFAULT '{}'`,
       `CREATE TABLE IF NOT EXISTS ${this.t("published_briefs")} (
         id SERIAL PRIMARY KEY,
         slug TEXT UNIQUE NOT NULL,
@@ -1046,16 +1062,42 @@ export class WebDatabase {
     verdict: string;
     confidence?: string;
     summary?: string;
+    revision_label?: string;
+    report_json?: string;
   }): Promise<PublicOpinionRecord> {
     if (input.entry) {
       await this.ensurePublicEntryIfMissing({ ...input.entry, cf_id: input.cf_id, verdict: input.verdict });
     }
     const modelsJson = typeof input.models === "string" ? input.models : JSON.stringify(input.models ?? {});
+    let reportJson = "{}";
+    if (input.report_json !== undefined && input.report_json !== "") {
+      if (typeof input.report_json !== "string") {
+        throw new Error("Invalid report_json: must be a JSON string");
+      }
+      const raw = input.report_json.trim();
+      if (raw) {
+        if (Buffer.byteLength(raw, "utf8") > 128 * 1024) {
+          throw new Error("report_json exceeds 128KB maximum size");
+        }
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Invalid report_json: must be a JSON object");
+        }
+        const rec = parsed as Record<string, unknown>;
+        if (rec.schema_version === 2) {
+          if (!rec.verdicts || typeof rec.verdicts !== "object" || Array.isArray(rec.verdicts) || !Array.isArray(rec.findings)) {
+            throw new Error("Invalid v2 report_json: verdicts object and findings array are required");
+          }
+        }
+        reportJson = raw;
+      }
+    }
+    const revLabel = (input.revision_label || "").trim().slice(0, 32);
     const rows = (await this.sql.unsafe(
       `INSERT INTO ${this.t("public_opinions")} (
         cf_id, contributor_id, contributor_name, contributor_handle, contributor_provider,
-        contributor_avatar, backend, roast_level, roast_flavour, focus_prompt, models_json, verdict, confidence, summary, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        contributor_avatar, backend, roast_level, roast_flavour, focus_prompt, models_json, verdict, confidence, summary, revision_label, report_json, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
       RETURNING *`,
       [
         input.cf_id,
@@ -1072,6 +1114,8 @@ export class WebDatabase {
         input.verdict,
         input.confidence || "medium",
         (input.summary || "").slice(0, 20000),
+        revLabel,
+        reportJson,
         new Date().toISOString(),
       ],
     )) as PublicOpinionRecord[];
@@ -1137,7 +1181,8 @@ export class WebDatabase {
         `SELECT
            o.id, o.cf_id, o.contributor_name, o.contributor_handle, o.contributor_provider,
            o.contributor_avatar, o.backend, o.roast_level, o.roast_flavour, o.focus_prompt,
-           o.models_json, o.verdict, o.confidence, LEFT(o.summary, 600) AS summary_head, o.created_at,
+           o.models_json, o.verdict, o.confidence, LEFT(o.summary, 600) AS summary_head,
+           o.revision_label, o.report_json, o.created_at,
            COALESCE(e.title, '') AS entry_title,
            COALESCE(e.status, '') AS entry_status,
            COALESCE(e.authors, '') AS entry_authors
@@ -1163,6 +1208,8 @@ export class WebDatabase {
           verdict: string;
           confidence: string;
           summary_head: string;
+          revision_label: string;
+          report_json: string;
           created_at: string;
           entry_title: string;
           entry_status: string;
@@ -1173,6 +1220,29 @@ export class WebDatabase {
     ]);
 
     const opinions: CompactOpinionRecord[] = rows.map((r) => {
+      let findingCounts: CompactFindingCounts | undefined;
+      if (r.report_json && r.report_json.length > 10) {
+        try {
+          const parsed = JSON.parse(r.report_json) as {
+            schema_version?: number;
+            findings?: Array<{ state?: string; severity?: string; evidence?: string }>;
+          };
+          if (parsed?.schema_version === 2 && Array.isArray(parsed.findings)) {
+            const open = parsed.findings.filter((f) => (f.state || "open") === "open");
+            findingCounts = {
+              open: open.length,
+              bug: open.filter((f) => f.severity === "BUG").length,
+              risky: open.filter((f) => f.severity === "RISKY").length,
+              design: open.filter((f) => f.severity === "DESIGN").length,
+              nitpick: open.filter((f) => f.severity === "NITPICK").length,
+              reproduced: open.filter((f) => f.evidence === "reproduced").length,
+              fixed: parsed.findings.filter((f) => f.state === "fixed").length,
+            };
+          }
+        } catch {
+          // ignore invalid report_json
+        }
+      }
       const item: CompactOpinionRecord = {
         id: Number(r.id),
         cf_id: Number(r.cf_id),
@@ -1186,6 +1256,8 @@ export class WebDatabase {
         verdict: r.verdict,
         confidence: r.confidence,
         summary_preview: summarizeOpinionPreview(r.summary_head || "", 180),
+        ...(r.revision_label ? { revision_label: r.revision_label } : {}),
+        ...(findingCounts ? { finding_counts: findingCounts } : {}),
         created_at: r.created_at,
         entry_title: r.entry_title || "",
         entry_status: r.entry_status || "",
@@ -1211,6 +1283,12 @@ export class WebDatabase {
          FROM ${this.t("public_opinions")} o
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
+           CASE
+             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,9}(?:[.][0-9]{1,3}(?:[^0-9]|$)|[^0-9]|$)' THEN
+               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3})(?:[^0-9]|$)|[^0-9]|$)', 'i'))[1]::bigint * 1000) +
+               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3})(?:[^0-9]|$)|[^0-9]|$)', 'i'))[2]::bigint, 0)
+             ELSE -1
+           END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
            o.created_at DESC
          LIMIT 1
@@ -1238,6 +1316,12 @@ export class WebDatabase {
          FROM ${this.t("public_opinions")} o
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
+           CASE
+             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,9}(?:[.][0-9]{1,3}(?:[^0-9]|$)|[^0-9]|$)' THEN
+               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3})(?:[^0-9]|$)|[^0-9]|$)', 'i'))[1]::bigint * 1000) +
+               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3})(?:[^0-9]|$)|[^0-9]|$)', 'i'))[2]::bigint, 0)
+             ELSE -1
+           END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
            o.created_at DESC
          LIMIT 1
@@ -1350,6 +1434,12 @@ export class WebDatabase {
          FROM ${this.t("public_opinions")} o
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
+           CASE
+             WHEN TRIM(o.revision_label) ~* '^v?[0-9]{1,9}(?:[.][0-9]{1,3}(?:[^0-9]|$)|[^0-9]|$)' THEN
+               ((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3})(?:[^0-9]|$)|[^0-9]|$)', 'i'))[1]::bigint * 1000) +
+               COALESCE((regexp_match(TRIM(o.revision_label), '^v?([0-9]{1,9})(?:[.]([0-9]{1,3})(?:[^0-9]|$)|[^0-9]|$)', 'i'))[2]::bigint, 0)
+             ELSE -1
+           END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
            o.created_at DESC
          LIMIT 1

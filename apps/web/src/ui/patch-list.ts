@@ -17,23 +17,44 @@ export interface EntryItem {
   review?: PatchReview;
 }
 
+interface FindingCountsPreview {
+  open: number;
+  bug: number;
+  risky: number;
+  design: number;
+  nitpick: number;
+  reproduced: number;
+  fixed: number;
+}
+
 interface ReviewPreview {
   cf_id: number;
   verdict: string;
   roast_level?: string;
   summary_preview?: string;
+  revision_label?: string;
+  finding_counts?: FindingCountsPreview;
   created_at: string;
 }
 
 interface PatchReview {
   finding: string;
   reviewedAt?: string;
+  revision?: string;
+  findingCounts?: FindingCountsPreview;
   split: boolean;
   count: number;
 }
 
-// Use the same depth and recency order as the public entries API. Never pair a
-// verdict with a different model's reasoning when multiple reviews disagree.
+export function parseRevisionRank(label?: string): number {
+  if (!label) return -1;
+  const m = /^v?(\d{1,9})(?:\.(\d{1,3})(?:[^0-9]|$)|[^0-9]|$)/i.exec(label.trim());
+  if (!m) return -1;
+  return Number(m[1]) * 1000 + Number(m[2] || 0);
+}
+
+// Prefer the highest reviewed revision (e.g. v4 > v2), then depth and recency.
+// Never pair a verdict with a different model's reasoning when multiple reviews disagree.
 export function attachReviews(entries: EntryItem[], opinions: ReviewPreview[]): EntryItem[] {
   const byPatch = new Map<number, ReviewPreview[]>();
   for (const opinion of opinions) {
@@ -42,16 +63,27 @@ export function attachReviews(entries: EntryItem[], opinions: ReviewPreview[]): 
     byPatch.set(opinion.cf_id, list);
   }
   const depth = (r: ReviewPreview) => r.roast_level === "dark" ? 3 : r.roast_level === "medium" ? 2 : 1;
+  const cmp = (a: ReviewPreview, b: ReviewPreview) =>
+    parseRevisionRank(b.revision_label) - parseRevisionRank(a.revision_label) ||
+    depth(b) - depth(a) ||
+    b.created_at.localeCompare(a.created_at);
   return entries.map(entry => {
     const list = byPatch.get(entry.cf_id);
     if (!list?.length) return entry.review ? { ...entry, review: undefined } : entry;
-    const primary = list.filter(r => r.verdict === entry.verdict)
-      .sort((a, b) => depth(b) - depth(a) || b.created_at.localeCompare(a.created_at))[0];
-    return { ...entry, review: {
+    const maxRevRank = Math.max(...list.map(r => parseRevisionRank(r.revision_label)));
+    const latestPool = maxRevRank >= 0 ? list.filter(r => parseRevisionRank(r.revision_label) === maxRevRank) : list;
+    const sameVerdict = latestPool.filter(r => r.verdict === entry.verdict).sort(cmp);
+    const primary = sameVerdict[0] ?? [...latestPool].sort(cmp)[0];
+    // Keep the displayed verdict and finding preview from the SAME highest-reviewed revision!
+    const syncedVerdict =
+      maxRevRank >= 0 && primary?.verdict ? primary.verdict : entry.verdict;
+    return { ...entry, verdict: syncedVerdict, review: {
       count: list.length,
       split: new Set(list.map(r => r.verdict).filter(Boolean)).size > 1,
       finding: findingSentence(primary?.summary_preview || ""),
       reviewedAt: primary?.created_at,
+      ...(primary?.revision_label ? { revision: primary.revision_label } : {}),
+      ...(primary?.finding_counts ? { findingCounts: primary.finding_counts } : {}),
     }};
   });
 }

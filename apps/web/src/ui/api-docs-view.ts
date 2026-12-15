@@ -159,7 +159,7 @@ export const API_ENDPOINTS: ApiEndpointDef[] = [
     ],
     responseFields: [
       { name: "opinions[].backend", type: "string", description: "CLI backend (codex, claude, agy, dual)." },
-      { name: "opinions[].models_json", type: "string", description: "JSON object containing canonical spec (e.g. openai/gpt-6.2-astra:xhigh)." },
+      { name: "opinions[].models_json", type: "string", description: "JSON object containing canonical spec (e.g. anthropic/claude-opus-4-6)." },
       { name: "opinions[].roast_level", type: "string", description: "light, medium, or dark." },
       { name: "opinions[].roast_flavour", type: "string", description: "Fictional reviewer archetype slug (default = House Blend)." },
     ],
@@ -179,7 +179,7 @@ export const API_ENDPOINTS: ApiEndpointDef[] = [
       backend: "codex",
       roast_level: "medium",
       roast_flavour: "default",
-      models: { spec: "openai/gpt-6.2-astra:xhigh", roaster: "gpt-6.2-astra:xhigh", critic: "gpt-6.2-astra:xhigh" },
+      models: { spec: "anthropic/claude-opus-4-6", roaster: "claude-opus-4-6", critic: "claude-opus-4-6" },
       verdict: "NEEDS-COMMITTER-EYES",
       confidence: "high",
       summary: "Concise sanitized summary of the roast findings.",

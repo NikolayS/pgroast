@@ -511,6 +511,9 @@ export async function runRoast(proposal: ProposalInput, opts: RunOptions): Promi
             : ["Thread + Precedents (no code diff attached)"],
     };
   }
+  if (verification.codeCheck) {
+    verification.codeCheck = scrubUrls(verification.codeCheck, allowed, "critic-code", report);
+  }
   const verifySection =
     verification && (verification.gitApply !== "skipped" || verification.codeRead || verification.liveReproCases.length > 0)
       ? renderVerificationForPrompt(verification)
@@ -937,6 +940,10 @@ export async function runRoast(proposal: ProposalInput, opts: RunOptions): Promi
       prompt: [
         head,
         `# Brief\n\n${JSON.stringify(brief, null, 1)}`,
+        ...(verification.codeCheck ? [
+          "# Separate implementation check (static hypotheses, never claim reproduction). Pre-existing issues do not count against the design. Keep the design decision distinct from code readiness.\n" +
+          JSON.stringify(verification.codeCheck),
+        ] : []),
         `# Material (start of the thread and patch prose)\n\n${synthMaterial.text}`,
         `# Precedents (retrieved by code)\n\n${precedentText}`,
         `# Prior attempts proposed by the prior-attempts roaster\n\n${JSON.stringify(roasterPrior, null, 1)}`,
