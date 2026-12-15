@@ -38,7 +38,7 @@ import {
 import { REPRO_LIB_SH, runDualRepro, type DualReproResult } from "./repro-lib.ts";
 import { prepareDualBuild, type DualBuildSession } from "./verify.ts";
 
-export type AgenticMember = "claude" | "codex" | "agy";
+export type AgenticMember = "claude" | "claude-work" | "codex" | "agy";
 
 export interface AgentRawFinding {
   severity: FindingSeverity;
@@ -194,13 +194,17 @@ export function parseAgentList(raw: string): AgenticMember[] {
   }
   const out: AgenticMember[] = [];
   for (const p of parts) {
-    if (p === "claude" || p === "codex" || p === "agy") {
+    if (p === "claude" || p === "claude-work" || p === "codex" || p === "agy") {
       if (!out.includes(p)) out.push(p);
+    } else if (p === "cw") {
+      if (!out.includes("claude-work")) out.push("claude-work");
+    } else if (p === "cc") {
+      if (!out.includes("claude")) out.push("claude");
     } else {
-      throw new Error(`Unknown agent "${p}" — expected claude, codex, agy, or all`);
+      throw new Error(`Unknown agent "${p}" — expected claude, claude-work (cw), codex, agy, or all`);
     }
   }
-  if (out.length === 0) throw new Error("--agents must list at least one of claude, codex, agy, or all");
+  if (out.length === 0) throw new Error("--agents must list at least one of claude, claude-work, codex, agy, or all");
   return out;
 }
 
@@ -352,8 +356,13 @@ export async function defaultAgentRunner(inv: AgentInvocation): Promise<{
   durationMs: number;
 }> {
   const t0 = Date.now();
+  const isClaude = inv.agent === "claude" || inv.agent === "claude-work";
+  const claudeBaseEnv =
+    inv.agent === "claude-work"
+      ? { ...childEnv(), CLAUDE_CONFIG_DIR: join(process.env.HOME || "", ".claude-work") }
+      : resolveClaudeEnv();
   const baseEnv: Record<string, string> = {
-    ...(inv.agent === "claude" ? resolveClaudeEnv() : childEnv()),
+    ...(isClaude ? claudeBaseEnv : childEnv()),
     SCRATCH_DIR: inv.scratchDir,
     REPRO_LIB: inv.reproLibPath,
     ...(inv.patchedBinDir ? { PATCHED_BIN: inv.patchedBinDir } : {}),
@@ -450,8 +459,8 @@ export async function defaultAgentRunner(inv: AgentInvocation): Promise<{
       return { ok: true, response: parseAgentRawResponse(raw), durationMs };
     }
 
-    // Claude Code
-    const model = inv.model || "opus";
+    // Claude Code (cc or cw) — defaults to latest frontier Fable model (overridable via --model / PGROAST_AGENTIC_CLAUDE_MODEL)
+    const model = inv.model || process.env.PGROAST_AGENTIC_CLAUDE_MODEL?.trim() || "fable";
     const effort = inv.effort || "high";
     const args = [
       "-p",

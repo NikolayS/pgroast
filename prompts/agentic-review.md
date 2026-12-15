@@ -24,6 +24,16 @@ You are running inside the patched PostgreSQL git worktree (`HEAD` is unpatched 
 - **Scratch directory** is `$SCRATCH_DIR`. Write any temporary reproducer scripts ONLY inside `$SCRATCH_DIR`.
 - **NEVER modify tracked files in the PostgreSQL git worktree** (keep the applied patch intact for sibling agents and post-verification).
 
+## Systematic PostgreSQL Bug-Hunting Checklist
+
+Before concluding a patch is clean, actively audit these high-yield PostgreSQL defect classes:
+
+1. **Helper-flag & sibling-caller parity**: For every helper called on or near touched lines (e.g., `get_rule_expr(..., showimplicit)`, `table_open`, `ReplicationSlotSave`, `SearchSysCache*`, `coerce_to_common_type`), `git grep` sibling callers in the same file/subsystem. If sibling callers pass different flags (like `showimplicit = true` for `select_common_type()` deparsers) or different lock modes, test whether the discrepancy breaks `pg_dump | psql`, `pg_upgrade`, or concurrent DDL!
+2. **All branches of every enclosing function**: Read the ENTIRE enclosing function of every touched hunk, not just the diff lines. Trace alternating branch sequences (e.g., cancelled/interrupted path A followed by path B followed by path A), deferred/candidate/cached fields, and persistence ordering (`save` before `publish`).
+3. **Caller audit for new `Assert()`s and invariants**: `git grep` ALL callers of any modified function or newly asserted invariant. Check whether any caller invokes it before persisting state, under a different lock, in single-user/bootstrap/standby mode, or with invalid/NULL/edge inputs.
+4. **Grammar, casts, volatility & dump/restore round-trip**: If parser/deparser/SQL syntax is touched, test non-immutable/volatile functions, domains with constraints/collations, implicit casts added/changed later, negative/boundary constants, schema-qualified names, and `pg_dump | psql` restore.
+5. **Concurrency, recovery & resource hazards**: Check `VACUUM`/catalog-xmin retention, `subtransaction` (`SAVEPOINT`/`ROLLBACK TO`) cleanup, `CHECK_FOR_INTERRUPTS()`, OOM/error-path leaks, lock ordering, and missing regression tests for each commit in a multi-patch series.
+
 ## Strict Engineering Discipline
 
 1. **Try to disprove every candidate first.** Trace all callers, lock modes, snapshot visibility, error/interrupt/retry paths, restart/crash recovery, dump/restore, and concurrent readers before raising a finding.
