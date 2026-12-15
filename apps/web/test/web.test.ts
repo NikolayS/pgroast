@@ -1771,5 +1771,81 @@ describe("pgroast-web public companion API & security gates", () => {
       }),
     });
     expect(mismatchRevV2.status).toBe(400);
+
+    // Overflowing revision_label, reproduced with SKIP, missing inner legacy_verdict, missing outer revision_label -> 400
+    const overflowRev = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "v99999999999",
+      }),
+    });
+    expect(overflowRev.status).toBe(400);
+
+    const reproSkipV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "v4",
+        report_json: JSON.stringify({
+          ...v2Report,
+          findings: [
+            {
+              ...v2Report.findings[0],
+              repro_result: { patched: { status: "SKIP", exitCode: 77, reason: "skipped", durationMs: 10 } },
+            },
+          ],
+        }),
+      }),
+    });
+    expect(reproSkipV2.status).toBe(400);
+
+    const missingOuterRevV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        report_json: JSON.stringify(v2Report),
+      }),
+    });
+    expect(missingOuterRevV2.status).toBe(400);
+
+    // Minor revision ordering in SQL: v4.2 medium beats v4.1 dark
+    const pubV41 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9303,
+        entry: { cf_id: 9303, title: "Minor rev ordering test", status: "Needs review", authors: "Bob" },
+        backend: "claude",
+        roast_level: "dark",
+        verdict: "LIKELY-REJECT",
+        revision_label: "v4.1",
+        summary: "Old v4.1 dark review.",
+      }),
+    });
+    expect(pubV41.status).toBe(201);
+    const pubV42 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9303,
+        backend: "claude",
+        roast_level: "medium",
+        verdict: "NO-FUNDAMENTAL-OBJECTION",
+        revision_label: "v4.2",
+        summary: "New v4.2 medium review.",
+      }),
+    });
+    expect(pubV42.status).toBe(201);
+    const ent9303Res = await req("/api/v1/entries/9303");
+    expect(ent9303Res.status).toBe(200);
+    const ent9303Data = (await ent9303Res.json()) as { entry: { verdict: string } };
+    expect(ent9303Data.entry.verdict).toBe("NO-FUNDAMENTAL-OBJECTION");
   });
 });

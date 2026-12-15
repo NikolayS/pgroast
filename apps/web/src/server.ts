@@ -2639,6 +2639,9 @@ export async function createWebHandler(opts?: {
         if (summaryStr instanceof Response) return summaryStr;
         const revLabelStr = optStr(body.revision_label, "revision_label");
         if (revLabelStr instanceof Response) return revLabelStr;
+        if (revLabelStr.trim() && (revLabelStr.trim().length > 32 || /\d{7,}/.test(revLabelStr))) {
+          return errJson("Invalid revision_label: must be <= 32 chars and contain no numbers over 6 digits.", 400);
+        }
         const reportJsonStr = optStr(body.report_json, "report_json");
         if (reportJsonStr instanceof Response) return reportJsonStr;
 
@@ -2674,6 +2677,7 @@ export async function createWebHandler(opts?: {
             const ideaStatus = (vObj?.idea as Record<string, unknown> | undefined)?.status;
             const designStatus = (vObj?.design as Record<string, unknown> | undefined)?.status;
             const readinessStatus = (vObj?.readiness as Record<string, unknown> | undefined)?.status;
+            const repLegacyVerdict = typeof vObj?.legacy_verdict === "string" ? vObj.legacy_verdict.trim() : "";
             const validVerdicts =
               Boolean(vObj) &&
               typeof ideaStatus === "string" &&
@@ -2681,7 +2685,8 @@ export async function createWebHandler(opts?: {
               typeof designStatus === "string" &&
               ["SOUND", "OPEN_QUESTIONS", "FLAWED"].includes(designStatus) &&
               typeof readinessStatus === "string" &&
-              ["READY", "NEEDS_WORK", "BLOCKED"].includes(readinessStatus);
+              ["READY", "NEEDS_WORK", "BLOCKED"].includes(readinessStatus) &&
+              repLegacyVerdict.length > 0;
             const validFindings =
               Array.isArray(rep.findings) &&
               rep.findings.every((rawF) => {
@@ -2693,7 +2698,7 @@ export async function createWebHandler(opts?: {
                 if (f.evidence === "reproduced") {
                   const rr = f.repro_result as Record<string, unknown> | undefined;
                   const patched = rr?.patched as Record<string, unknown> | undefined;
-                  if (!patched || typeof patched.status !== "string") return false;
+                  if (!patched || (patched.status !== "BUG" && patched.status !== "CRASH")) return false;
                 }
                 return true;
               });
@@ -2709,15 +2714,14 @@ export async function createWebHandler(opts?: {
             if (!validVerdicts || !validFindings || !validAgents) {
               return errJson("Invalid v2 report_json structure.", 400);
             }
-            const repLegacyVerdict = typeof vObj?.legacy_verdict === "string" ? vObj.legacy_verdict.trim() : "";
-            if (repLegacyVerdict && repLegacyVerdict !== body.verdict.trim()) {
+            if (repLegacyVerdict !== body.verdict.trim()) {
               return errJson("Outer verdict does not match report_json.verdicts.legacy_verdict.", 400);
             }
             const repRevLabel =
               rep.revision && typeof rep.revision === "object" && !Array.isArray(rep.revision)
                 ? String((rep.revision as Record<string, unknown>).label || "").trim()
                 : "";
-            if (revLabelStr.trim() && repRevLabel && revLabelStr.trim() !== repRevLabel) {
+            if (revLabelStr.trim() !== repRevLabel) {
               return errJson("Outer revision_label does not match report_json.revision.label.", 400);
             }
           }

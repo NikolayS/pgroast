@@ -514,21 +514,43 @@ function sanitizeReportV2ForPublish(report: ReviewReportV2): ReviewReportV2 {
 
 function truncateMarkdownSafely(md: string, maxChars: number): string {
   if (md.length <= maxChars) return md.trim();
-  let cut = md.slice(0, maxChars);
-  const lastNl = cut.lastIndexOf("\n");
-  if (lastNl > maxChars * 0.7) cut = cut.slice(0, lastNl);
-  // Treat fenced code/script blocks as indivisible: if cut lands inside an open fence,
-  // step back BEFORE the opening ``` so we never publish a partial half-script!
-  const fences = (cut.match(/```/g) ?? []).length;
-  if (fences % 2 === 1) {
-    const openIdx = cut.lastIndexOf("```");
-    if (openIdx > 0) {
-      cut = cut.slice(0, openIdx).trimEnd();
+  const lines = md.split("\n");
+  const kept: string[] = [];
+  let charCount = 0;
+  let inFence = false;
+  let fenceStartIdx = -1;
+  let fenceChar = "`";
+  let fenceLen = 3;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const addLen = line.length + (i > 0 ? 1 : 0);
+    if (charCount + addLen > maxChars) break;
+    kept.push(line);
+    charCount += addLen;
+
+    const trimmed = line.trimStart();
+    if (!inFence) {
+      const openM = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (openM) {
+        inFence = true;
+        fenceStartIdx = kept.length - 1;
+        fenceChar = openM[1]![0]!;
+        fenceLen = openM[1]!.length;
+      }
     } else {
-      cut = `${cut.trimEnd()}\n\`\`\``;
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(trimmed)) {
+        inFence = false;
+        fenceStartIdx = -1;
+      }
     }
   }
-  return `${cut.trimEnd()}\n\n*(Summary truncated for compact display; full structured findings are in report_json.)*`;
+
+  // Treat fenced code/script blocks as indivisible: if cut lands inside an open fence,
+  // drop back to BEFORE the opening fence line so a partial script is never emitted!
+  const finalLines = inFence && fenceStartIdx >= 0 ? kept.slice(0, fenceStartIdx) : kept;
+  return `${finalLines.join("\n").trimEnd()}\n\n*(Summary truncated for compact display; full structured findings are in report_json.)*`;
 }
 
 function serializeBoundedReportV2(

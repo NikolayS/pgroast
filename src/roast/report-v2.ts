@@ -266,6 +266,11 @@ export function findingSimilarityScore(
   b: Pick<FindingV2, "location" | "title" | "mechanism"> & { summary?: string; found_by?: string[] },
   opts?: { allowSameAgent?: boolean },
 ): number {
+  const fa = fileOf(a.location);
+  const fb = fileOf(b.location);
+  const filesConflict = Boolean(fa && fb && fa !== fb);
+  if (filesConflict) return 0;
+
   const normA = (a.title || "").trim().toLowerCase().replace(/\s+/g, " ");
   const normB = (b.title || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (normA && normA === normB) return 1.0;
@@ -281,8 +286,6 @@ export function findingSimilarityScore(
   if (tStats.jaccard >= 0.5) return 0.8 + tStats.jaccard * 0.19;
   if (sharesAgent) return 0;
 
-  const fa = fileOf(a.location);
-  const fb = fileOf(b.location);
   const sameFile = Boolean(fa && fb && fa === fb);
   if (tStats.containment >= 0.55 && tStats.inter >= 3) return 0.7 + tStats.containment * 0.1;
   if (!sameFile) return 0;
@@ -348,21 +351,18 @@ export function mergeFindingsAcrossAgents(
       match.origin === "introduced" &&
       match.evidence === "reproduced" &&
       match.repro_result?.master?.status === "OK";
-    if (candProvesIntroduced && !matchProvesIntroduced) {
-      match.origin = "introduced";
-      match.evidence = "reproduced";
+    const candWinsProof =
+      (candProvesIntroduced && !matchProvesIntroduced) ||
+      (!matchProvesIntroduced && EVIDENCE_RANK[cand.evidence] < EVIDENCE_RANK[match.evidence]);
+    if (candWinsProof) {
+      // Take origin, evidence, proof, and coherent explanation from the winning verified candidate!
+      match.origin = cand.origin;
+      match.evidence = cand.evidence;
       match.title = cand.title;
       match.location = cand.location;
       match.summary = cand.summary;
       match.mechanism = cand.mechanism;
       if (cand.code_excerpt) match.code_excerpt = cand.code_excerpt;
-      if (cand.repro_script) {
-        match.repro_script = cand.repro_script;
-        match.repro_filename = cand.repro_filename;
-        match.repro_result = cand.repro_result;
-      }
-    } else if (EVIDENCE_RANK[cand.evidence] < EVIDENCE_RANK[match.evidence]) {
-      match.evidence = cand.evidence;
       if (cand.repro_script) {
         match.repro_script = cand.repro_script;
         match.repro_filename = cand.repro_filename;

@@ -509,6 +509,36 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
 
   // Agentic v2 review engine path (`pgroast review <id>` or `--engine agentic` / `--agents ...`)
   if (args.engine === "agentic") {
+    // Validate --backend and agent selection BEFORE any network fetches or mkdir side effects!
+    const backendAgentMap: Partial<Record<BackendName, AgenticMember[]>> = {
+      claude: ["claude"],
+      codex: ["codex"],
+      agy: ["agy"],
+      dual: ["claude", "agy"],
+    };
+    let backendDerived: AgenticMember[] | undefined;
+    if (args.backend) {
+      backendDerived = backendAgentMap[args.backend];
+      if (!backendDerived) {
+        throw new Error(
+          `--backend "${args.backend}" is not supported in agentic review mode (supported: claude, codex, agy, dual — or omit --backend and use --agents).`,
+        );
+      }
+    } else if (!args.agents && effectiveBackendFlag) {
+      backendDerived = backendAgentMap[effectiveBackendFlag];
+      if (!backendDerived) {
+        throw new Error(
+          `Configured backend "${effectiveBackendFlag}" is not supported in agentic review mode (supported: claude, codex, agy, dual — or pass --agents explicitly).`,
+        );
+      }
+    }
+    const available = detectAvailableAgents();
+    const agents: AgenticMember[] =
+      args.agents ?? backendDerived ?? (available.length > 0 ? [available[0]!] : []);
+    if (!args.dryRun && agents.length === 0) {
+      throw new Error("No coding agent CLI found on PATH (need at least one of: claude, codex, agy).");
+    }
+
     let publishAuth: { token: string; hubUrl: string } | null = null;
     if (args.publish && !args.dryRun) {
       const { ensurePublishAuth } = await import("./publish.ts");
@@ -548,29 +578,6 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
     }
     if (args.focusPrompt?.trim()) focusParts.push(args.focusPrompt.trim());
     const focusPrompt = focusParts.join("\n\n").trim() || undefined;
-
-    const available = detectAvailableAgents();
-    // Honor explicit --agents, or map --backend strictly (never silently fall back to another provider!).
-    const backendAgentMap: Partial<Record<BackendName, AgenticMember[]>> = {
-      claude: ["claude"],
-      codex: ["codex"],
-      agy: ["agy"],
-      dual: ["claude", "agy"],
-    };
-    let backendDerived: AgenticMember[] | undefined;
-    if (!args.agents && effectiveBackendFlag) {
-      backendDerived = backendAgentMap[effectiveBackendFlag];
-      if (!backendDerived) {
-        throw new Error(
-          `--backend "${effectiveBackendFlag}" is not supported in agentic review mode (supported: claude, codex, agy, dual — or pass --agents explicitly).`,
-        );
-      }
-    }
-    const agents: AgenticMember[] =
-      args.agents ?? backendDerived ?? (available.length > 0 ? [available[0]!] : []);
-    if (!args.dryRun && agents.length === 0) {
-      throw new Error("No coding agent CLI found on PATH (need at least one of: claude, codex, agy).");
-    }
 
     // Parse optional per-agent models: --model claude=opus,agy=gemini-4-neon-high OR bare --model opus (single agent)
     const perAgentModels: Partial<Record<AgenticMember, string>> = {};

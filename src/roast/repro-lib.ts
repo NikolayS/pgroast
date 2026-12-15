@@ -69,7 +69,7 @@ _pgroast_pid_owned() {
   local cmd
   cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
   case "$cmd" in
-    *postgres*"$WORKDIR"*|*"$WORKDIR"*postgres*) return 0 ;;
+    *postgres*"$d"*|*"$d"*postgres*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -240,15 +240,16 @@ function killRemainingPostmasters(workDir: string): void {
   try {
     for (const entry of readdirSync(workDir)) {
       if (!entry.startsWith("node_")) continue;
-      const pidFile = join(workDir, entry, "postmaster.pid");
+      const nodeDir = join(workDir, entry);
+      const pidFile = join(nodeDir, "postmaster.pid");
       if (!existsSync(pidFile)) continue;
       const firstLine = readFileSync(pidFile, "utf8").split("\n")[0]?.trim() || "";
       const pid = Number(firstLine);
       if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
-        // Verify PID is actually a postgres server belonging to this workDir before signalling
+        // Verify PID is actually the postgres server for this exact node datadir before signalling
         const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
         const cmd = (ps.stdout || "").trim();
-        if (ps.status === 0 && /postgres/i.test(cmd) && cmd.includes(workDir)) {
+        if (ps.status === 0 && /postgres/i.test(cmd) && cmd.includes(nodeDir)) {
           try {
             process.kill(pid, "SIGKILL");
           } catch {

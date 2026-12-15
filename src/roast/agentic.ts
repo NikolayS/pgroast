@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../thread/fetch.ts";
@@ -947,30 +947,45 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     const priorOpen = (opts.priorReport?.findings ?? []).filter((f) => f.state === "open");
     const timeoutMs = opts.timeoutMs ?? 900_000;
 
-    // Content-hash ALL binaries and libraries in instDir/{bin,lib} BEFORE launching agents so
-    // tampering with postgres, pg_dump, pg_restore, psql, or any shared library is detected!
+    // Recursively SHA-256 hash ALL files & symlink targets under instDir/{bin,lib} (including lib/postgresql/*.so)
+    // BEFORE launching agents, and fail closed if fingerprinting fails.
     const binFingerprint = (instDir: string | null | undefined): string | null => {
       if (!instDir || !existsSync(join(instDir, "bin", "postgres"))) return null;
       try {
         const hash = createHash("sha256");
-        for (const sub of ["bin", "lib"]) {
-          const dir = join(instDir, sub);
-          if (!existsSync(dir)) continue;
+        const walk = (dir: string, relPrefix: string) => {
           const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
           for (const ent of entries) {
-            if (!ent.isFile()) continue;
             const fp = join(dir, ent.name);
-            hash.update(`${sub}/${ent.name}\0`);
-            hash.update(readFileSync(fp));
+            const rel = `${relPrefix}/${ent.name}`;
+            if (ent.isDirectory()) {
+              hash.update(`D:${rel}\0`);
+              walk(fp, rel);
+            } else if (ent.isSymbolicLink()) {
+              const target = readlinkSync(fp);
+              hash.update(`L:${rel}->${target}\0`);
+              if (existsSync(fp) && statSync(fp).isFile()) {
+                hash.update(readFileSync(fp));
+              }
+            } else if (ent.isFile()) {
+              hash.update(`F:${rel}\0`);
+              hash.update(readFileSync(fp));
+            }
           }
+        };
+        for (const sub of ["bin", "lib"]) {
+          const dir = join(instDir, sub);
+          if (existsSync(dir)) walk(dir, sub);
         }
         return hash.digest("hex");
       } catch {
         return null;
       }
     };
-    const patchedFpBefore = binFingerprint(session?.patchedInstDir);
-    const masterFpBefore = binFingerprint(session?.masterInstDir);
+    const hadPatchedInstall = Boolean(session?.patchedReady && session.patchedInstDir);
+    const hadMasterInstall = Boolean(session?.masterInstDir && existsSync(join(session.masterInstDir, "bin", "postgres")));
+    const patchedFpBefore = hadPatchedInstall ? binFingerprint(session?.patchedInstDir) : null;
+    const masterFpBefore = hadMasterInstall ? binFingerprint(session?.masterInstDir) : null;
 
     // 4. Launch all requested coding agents in parallel!
     log(`agentic: launching ${opts.agents.length} agent(s) in parallel (${opts.agents.join(", ")}) on ${revLabel}...`);
@@ -1043,19 +1058,19 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     const checkedItems = new Set<string>();
     const notCheckedItems = new Set<string>();
 
-    const patchedTampered =
-      Boolean(patchedFpBefore) && binFingerprint(session?.patchedInstDir) !== patchedFpBefore;
-    const masterTampered =
-      Boolean(masterFpBefore) && binFingerprint(session?.masterInstDir) !== masterFpBefore;
+    const patchedFpAfter = hadPatchedInstall ? binFingerprint(session?.patchedInstDir) : null;
+    const masterFpAfter = hadMasterInstall ? binFingerprint(session?.masterInstDir) : null;
+    const patchedTampered = hadPatchedInstall && (!patchedFpBefore || patchedFpAfter !== patchedFpBefore);
+    const masterTampered = hadMasterInstall && (!masterFpBefore || masterFpAfter !== masterFpBefore);
     if (patchedTampered) {
       notCheckedItems.add(
-        "Patched postgres binary changed during agent execution; independent reproducer verification skipped for integrity.",
+        "Patched install directory failed integrity check after agent execution; independent reproducer verification skipped.",
       );
       if (session) session.patchedReady = false;
     }
     if (masterTampered) {
       notCheckedItems.add(
-        "Master baseline postgres binary changed during agent execution; master comparison skipped for integrity.",
+        "Master baseline install directory failed integrity check after agent execution; master comparison skipped.",
       );
       if (session) session.masterInstDir = null;
     }
@@ -1185,12 +1200,13 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     // 7. Re-check prior verified scripts for matched static findings AND carry forward prior fixed/open findings!
     if (opts.priorReport) {
       const priorById = new Map(opts.priorReport.findings.map((p) => [p.id, p]));
-      // If a matched finding came back static without a reproducer, re-run its prior verified script!
+      // If a matched finding came back static without a reproducer, re-run its prior VERIFIED script
+      // to see if it still reproduces (keep newly reported static finding open even if old script passes!).
       if (session?.patchedReady && session.patchedInstDir) {
         for (const f of findings) {
           if (f.state !== "open" || f.evidence === "reproduced") continue;
           const prev = priorById.get(f.id);
-          if (!prev?.repro_script) continue;
+          if (!prev?.repro_script || prev.evidence !== "reproduced") continue;
           log(`agentic: re-running prior verified script for matched finding ${f.id} on ${revLabel}...`);
           const recheck = reproExec({
             script: prev.repro_script,
@@ -1199,15 +1215,15 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
             timeoutMs: 60_000,
           });
           if (recheck.patched.status === "OK") {
-            f.state = "fixed";
-            f.fixed_in_rev = revLabel;
-            f.repro_script = prev.repro_script;
-            f.repro_result = recheck;
-            checkedItems.add(`Prior verified script for ${f.id} now PASSES on ${revLabel}`);
+            checkedItems.add(
+              `Prior verified script for ${f.id} now PASSES on ${revLabel} (keeping newly reported static concern open for review)`,
+            );
           } else if (recheck.patched.status === "BUG" || recheck.patched.status === "CRASH") {
             f.evidence = "reproduced";
             f.repro_script = prev.repro_script;
             f.repro_result = recheck;
+            if (recheck.master?.status === "OK") f.origin = "introduced";
+            else if (recheck.master?.status === recheck.patched.status) f.origin = "pre-existing";
             checkedItems.add(`Prior verified script for ${f.id} still FAILS on ${revLabel} (patched=${recheck.patched.status})`);
           }
         }
@@ -1221,7 +1237,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
           continue;
         }
         if (prev.state !== "open") continue;
-        if (prev.repro_script && session?.patchedReady && session.patchedInstDir) {
+        if (prev.evidence === "reproduced" && prev.repro_script && session?.patchedReady && session.patchedInstDir) {
           log(`agentic: checking if carried finding ${prev.id} is fixed in ${revLabel}...`);
           const recheck = reproExec({
             script: prev.repro_script,
@@ -1241,9 +1257,16 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
                 (recheck.master ? ` (master=${recheck.master.status})` : ""),
             );
           } else if (recheck.patched.status === "BUG" || recheck.patched.status === "CRASH") {
+            const nextOrigin: FindingOrigin =
+              recheck.master?.status === "OK"
+                ? "introduced"
+                : recheck.master?.status === recheck.patched.status
+                  ? "pre-existing"
+                  : prev.origin;
             findings.push({
               ...prev,
               state: "open",
+              origin: nextOrigin,
               evidence: "reproduced",
               repro_result: recheck,
             });

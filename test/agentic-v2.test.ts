@@ -684,4 +684,43 @@ test("cross-revision stable IDs are order-independent, never swap distinct same-
   );
   expect(reworded.length).toBe(1);
   expect(reworded[0]!.id).toBe("F002");
+
+  // Identical titles in DIFFERENT files must NOT collapse into one finding
+  const diffFiles = mergeFindingsAcrossAgents(
+    [
+      { ...fFunc, location: "src/a.c:10", title: "Missing NULL check", found_by: ["Claude"] },
+      { ...fFunc, location: "src/b.c:20", title: "Missing NULL check", found_by: ["Gemini"] },
+    ],
+    "v5",
+  );
+  expect(diffFiles.length).toBe(2);
+
+  // Mirror origin disagreement: static introduced + verified pre-existing (master=BUG) -> pre-existing + coherent prose in BOTH orders
+  const staticIntro = {
+    ...fStats,
+    origin: "introduced" as const,
+    evidence: "static" as const,
+    summary: "Static guess that patch introduced this.",
+    found_by: ["Claude"],
+  };
+  const verifiedPre = {
+    ...fStats,
+    origin: "pre-existing" as const,
+    evidence: "reproduced" as const,
+    summary: "Verified on both master and patched.",
+    repro_script: "#!/bin/bash\nresult BUG 'both'",
+    repro_result: {
+      patched: { status: "BUG" as const, exitCode: 1, reason: "abort", durationMs: 200, outputExcerpt: "", crashDetected: false },
+      master: { status: "BUG" as const, exitCode: 1, reason: "abort", durationMs: 200, outputExcerpt: "", crashDetected: false },
+    },
+    found_by: ["Gemini"],
+  };
+  const m1 = mergeFindingsAcrossAgents([staticIntro, verifiedPre], "v4");
+  const m2 = mergeFindingsAcrossAgents([verifiedPre, staticIntro], "v4");
+  expect(m1.length).toBe(1);
+  expect(m2.length).toBe(1);
+  expect(m1[0]!.origin).toBe("pre-existing");
+  expect(m2[0]!.origin).toBe("pre-existing");
+  expect(m1[0]!.summary).toBe(verifiedPre.summary);
+  expect(m2[0]!.summary).toBe(verifiedPre.summary);
 });
