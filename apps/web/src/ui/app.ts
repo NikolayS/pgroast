@@ -2801,8 +2801,11 @@ function reviewCoverage({ total, reviewed, baseline }: PatchResults): string {
 function reviewCell(e: EntryItem): string {
   if (!state.opinionsLoaded) return '<span class="review-status">Unavailable</span>';
   if (!e.review) return `<span class="review-status">${e.verdict && e.verdict !== "UNROASTED" ? "Baseline only" : "No review"}</span>`;
+  const { reviewedAt, count, split } = e.review;
+  const date = reviewedAt ? `<time title="AI review published" datetime="${esc(reviewedAt)}">${esc(reviewedAt.slice(0, 10))}</time>` : "";
+  const meta = [count > 1 ? (split ? "Reviews differ" : count + " reviews") : "", date].filter(Boolean).join(" · ");
   return `<span class="review-result">${reviewVerdict(e.verdict)}
-    ${e.review.count > 1 ? `<span class="review-split">${e.review.split ? "Reviews differ" : e.review.count + " reviews"}</span>` : ""}</span>`;
+    ${meta ? `<span class="review-split">${meta}</span>` : ""}</span>`;
 }
 
 function renderEntriesRowsHtml(filtered: EntryItem[]): string {

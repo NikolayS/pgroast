@@ -38,7 +38,7 @@ describe("public patch list", () => {
       { ...review, created_at: "2026-11-29", roast_level: "light", summary_preview: "Thread only." },
       { ...review, created_at: "2026-12-01", verdict: "NEEDS-COMMITTER-EYES", summary_preview: "Different verdict." },
     ]);
-    expect(rows[0]?.review).toEqual({ count: 4, split: true, finding: "A race in 19.1 can corrupt an index." });
+    expect(rows[0]?.review).toEqual({ count: 4, split: true, finding: "A race in 19.1 can corrupt an index.", reviewedAt: "2026-11-27" });
     expect(entries[0]?.review).toBeUndefined();
     expect(filterPatches(rows, read("/?author=Andrey"), 63)).toMatchObject({ reviewed: 1, baseline: 0, concerns: 1, total: 2 });
     expect(findingSentence("SQL uses SELECT * FROM t. Next sentence.")).toBe("SQL uses SELECT * FROM t.");

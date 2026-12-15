@@ -27,6 +27,7 @@ interface ReviewPreview {
 
 interface PatchReview {
   finding: string;
+  reviewedAt?: string;
   split: boolean;
   count: number;
 }
@@ -50,6 +51,7 @@ export function attachReviews(entries: EntryItem[], opinions: ReviewPreview[]): 
       count: list.length,
       split: new Set(list.map(r => r.verdict).filter(Boolean)).size > 1,
       finding: findingSentence(primary?.summary_preview || ""),
+      reviewedAt: primary?.created_at,
     }};
   });
 }
