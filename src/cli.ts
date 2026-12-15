@@ -40,6 +40,8 @@ import {
 } from "./roast/llm.ts";
 import { closePrecedents } from "./roast/precedents.ts";
 import { runRoast, slugFor } from "./roast/pipeline.ts";
+import { detectAvailableAgents, parseAgentList, runAgenticReview, type AgenticMember } from "./roast/agentic.ts";
+import { summarizeFindingCounts, type ReviewReportV2 } from "./roast/report-v2.ts";
 import { detectLocalPgRepo } from "./roast/verify.ts";
 import { renderCompactMarkdown, renderMarkdown, renderSummary } from "./roast/render.ts";
 
@@ -85,6 +87,7 @@ export function renderUsage(useColor = Boolean(process.stdout.isTTY && !process.
     "",
     h("Usage:"),
     `  ${cmd("pgroast")} <patch> [options]        Roast a CommitFest ID/URL, message-id, or thread URL`,
+    `  ${cmd("pgroast review")} <patch> [options] Agentic deep code + reproducer review (Claude/Codex/AGY in compiled PG worktree)`,
     `  ${cmd("pgroast")} <command> [options]      Run a subcommand`,
     "",
     h("Quick Start:"),
@@ -174,6 +177,12 @@ export interface CliArgs {
   pushback?: boolean;
   dryRun: boolean;
   offline: boolean;
+  /** Agentic v2 review engine mode (`pgroast review` or `--engine agentic` / `--agents`). */
+  engine?: "legacy" | "agentic";
+  agents?: AgenticMember[];
+  priorReport?: string;
+  revision?: string;
+  noMasterBaseline?: boolean;
 }
 
 export function parseArgs(argv: string[]): CliArgs | "help" | "version" {
@@ -184,6 +193,9 @@ export function parseArgs(argv: string[]): CliArgs | "help" | "version" {
   if (rest[0] === "pushback") {
     rest.shift();
     a.pushback = true;
+  } else if (rest[0] === "review") {
+    rest.shift();
+    a.engine = "agentic";
   }
   const value = (flag: string, inline: string | undefined): string => {
     const v = inline ?? rest.shift();
@@ -306,6 +318,25 @@ export function parseArgs(argv: string[]): CliArgs | "help" | "version" {
         break;
       case "--offline":
         a.offline = true;
+        break;
+      case "--engine": {
+        const eng = value(flag, inline).toLowerCase();
+        if (eng !== "legacy" && eng !== "agentic") throw new Error("--engine must be agentic or legacy");
+        a.engine = eng;
+        break;
+      }
+      case "--agents":
+        a.agents = parseAgentList(value(flag, inline));
+        a.engine = "agentic";
+        break;
+      case "--prior":
+        a.priorReport = value(flag, inline);
+        break;
+      case "--revision":
+        a.revision = value(flag, inline);
+        break;
+      case "--no-master-baseline":
+        a.noMasterBaseline = true;
         break;
       default:
         if (flag.startsWith("-") && flag !== "-") throw new Error(`unknown option ${flag}`);
@@ -553,7 +584,7 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
   const effectiveLevel: RoastLevel = args.roastLevel ?? "medium";
   const resolvedPgRepo = detectLocalPgRepo(effectivePgRepo);
   const weakModelWarnings: string[] = [];
-  if (!args.dryRun) {
+  if (!args.dryRun && args.engine !== "agentic") {
     const baseCalls = effectiveLevel === "dark" ? 14 : effectiveLevel === "medium" ? 12 : 11;
     const extraRounds = args.rounds ?? (effectiveLevel === "dark" ? 1 : 0);
     const estCalls = baseCalls + extraRounds * 4;
@@ -595,6 +626,65 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
   if (focusPrompt) {
     const preview = focusPrompt.replace(/\s+/g, " ");
     log(`focus: "${preview.length > 140 ? `${preview.slice(0, 138)}…` : preview}"`);
+  }
+
+  // Agentic v2 review engine path (`pgroast review <id>` or `--engine agentic` / `--agents ...`)
+  if (args.engine === "agentic") {
+    const agents = args.agents ?? detectAvailableAgents();
+    if (agents.length === 0) {
+      throw new Error("No coding agent CLI found on PATH (need at least one of: claude, codex, agy).");
+    }
+    let priorReport: ReviewReportV2 | null = null;
+    if (args.priorReport) {
+      priorReport = JSON.parse(readFileSync(resolve(args.priorReport), "utf8")) as ReviewReportV2;
+    } else if (existsSync(join(outDir, "report.json"))) {
+      try {
+        const prev = JSON.parse(readFileSync(join(outDir, "report.json"), "utf8")) as ReviewReportV2;
+        if (prev?.schema_version === 2) priorReport = prev;
+      } catch {
+        // ignore invalid prior report
+      }
+    }
+    log(`engine: agentic v2 · agents=${agents.join(",")} · revision=${args.revision || "auto"}`);
+    const report = await runAgenticReview({
+      proposal,
+      agents,
+      models: args.model ? Object.fromEntries(agents.map((ag) => [ag, args.model!])) : undefined,
+      effort: args.effort,
+      pgRepo: effectivePgRepo,
+      outDir,
+      priorReport,
+      revisionOverride: args.revision,
+      focusPrompt,
+      skipBuild: args.skipVerify,
+      withMasterBaseline: !args.noMasterBaseline,
+      log,
+    });
+    await closePrecedents();
+    const counts = summarizeFindingCounts(report.findings);
+    log("");
+    log(
+      `${st.bold("verdicts:")} Idea=${report.verdicts.idea.status} · Design=${report.verdicts.design.status} · Readiness=${report.verdicts.readiness.status}`,
+    );
+    log(
+      `${st.bold("findings:")} ${counts.open} open (${counts.bug} BUG, ${counts.risky} RISKY, ${counts.design} DESIGN, ${counts.nitpick} NITPICK; ${counts.reproduced} reproduced)` +
+        (counts.fixed ? ` · ${counts.fixed} fixed` : ""),
+    );
+    log(`wall time: ${Math.round(report.agents.elapsed_ms / 1000)}s`);
+    log(`wrote ${join(outDir, "summary.md")}`);
+    log(`wrote ${join(outDir, "report.json")}`);
+    if (args.publish && !args.dryRun && publishAuth) {
+      const { publishReportV2Opinion } = await import("./publish.ts");
+      const pub = await publishReportV2Opinion({
+        report,
+        unpublished: Boolean(args.unpublished || args.proposal),
+        patchRef: args.patchRef,
+        hubUrl: publishAuth.hubUrl,
+        token: publishAuth.token,
+      });
+      log(`${st.bold(st.green("published:"))} ${pub.patchUrl}`);
+    }
+    return 0;
   }
 
   const roast = await runRoast(proposal, {

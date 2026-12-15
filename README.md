@@ -80,9 +80,18 @@ The verdict always starts at the base of the review pyramid: 1a understandabilit
 
 - **`--level light`**: idea & design scrutiny against the thread and 2,547 historical precedents (no code diff read, no build).
 - **`--level medium`** (default): adds C/H/SQL diff review, `git apply`, incremental `meson compile -Dcassert=true`, and targeted `meson test`.
-- **`--level dark`** adds a reflection round and an independent source check for applied C changes. The checker reads a bounded diff with function context and separates suspected new regressions from nearby existing issues. Every finding needs a matching source line and a proposed test. A source match alone does not establish reproduction.
+- **`--level dark`**: adds a reflection round and an independent source check for applied C changes.
+- **`pgroast review <patch> --agents claude,codex,agy`** (Agentic v2): applies the patch series onto a compiled PostgreSQL `-Dcassert=true` worktree alongside a cached unpatched `master` baseline, runs subsystem-targeted Meson tests (`regress`, `pg_dump`, `recovery`, `subscription`, `contrib/*`, `src/bin/*`), runs coding agents in parallel with real repo tools + `repro-lib.sh` + historical `-hackers` precedents, and independently re-executes every reproducer script against both patched and master builds. Outputs structured `report.json`, `summary.md`, and standalone `tests/F*.sh` reproducers with stable finding IDs (`F001..`), 3-axis verdicts (Idea / Design / Readiness), and cross-revision fix tracking (`--prior`).
 
-For slot synchronization changes, the verifier selects the standby recovery TAP test and reports when that target is unavailable. Other Dark reviews can run SQL stress tests in an isolated patched cluster. Setup jobs and explicitly skipped checks do not count as passes.
+Subsystem test routing maps modified files across PostgreSQL core and extensions, excludes Meson `setup` jobs from pass counts, and reports explicitly skipped coverage honestly.
+
+### Held-out benchmarking
+
+Compare revisions and agents reproducibly on held-out CommitFest patches:
+
+```bash
+bun run src/eval/benchmark-agentic.ts --cases 7797,6898,6303 --agents claude,agy --before 2026-12-10 --out out/bench-v2
+```
 
 The rubric is in [prompts/committer-paranoia.md](prompts/committer-paranoia.md); its sources are in [docs/haas-paranoia-notes.md](docs/haas-paranoia-notes.md).
 

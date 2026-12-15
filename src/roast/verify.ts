@@ -20,8 +20,8 @@ import { join, resolve } from "node:path";
 import type { ProposalInput } from "../thread/types.ts";
 import type { RoastLevel } from "./flavours.ts";
 import type { LlmBackend } from "./llm.ts";
-import { checkCode, codePacket, slotSyncTouched, type CodeCheck } from "./code-check.ts";
-import { mesonCounts, mesonPlan, sqlSkipped } from "./test-plan.ts";
+import { checkCode, codePacket, type CodeCheck } from "./code-check.ts";
+import { mesonCounts, mesonPlan, requiresMultiNodeTopology, sqlSkipped } from "./test-plan.ts";
 import type { JsonSchema } from "./schema.ts";
 
 export interface LiveSqlCaseResult {
@@ -560,9 +560,9 @@ async function verifyInPool(opts: VerificationOptions, capture: (packet: Record<
       }
     }
 
-    // A single standalone primary cannot exercise a standby synchronization path.
-    if (level === "dark" && slotSyncTouched(appliedFiles)) {
-      notes.push("Standalone SQL skipped. Slot synchronization requires a primary and a standby.");
+    // A single standalone primary cannot exercise multi-node replication/recovery paths.
+    if (level === "dark" && requiresMultiNodeTopology(appliedFiles)) {
+      notes.push("Standalone SQL skipped. Multi-node replication/recovery paths require primary+standby topology.");
     } else if (level === "dark" && opts.backend && !opts.backend.dryRun && opts.model) {
       await runDarkLiveSqlStress({
         base,
@@ -805,4 +805,337 @@ export function renderVerificationForPrompt(v: VerificationReport): string {
     lines.push("", v.surroundingContext);
   }
   return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dual-build workspace session for Agentic Review Engine (patched + unpatched master baseline)
+
+export interface DualBuildSession {
+  pgRepo: string;
+  baseRef: string;
+  baseSha: string;
+  slotDir: string;
+  buildDir: string;
+  patchedInstDir: string;
+  masterInstDir: string | null;
+  appliedFiles: string[];
+  patchFiles: string[];
+  gitApply: "clean" | "conflict" | "no_patch";
+  applyDetail: string;
+  mesonCompile: "pass" | "fail" | "skipped";
+  compileDurationMs: number;
+  compileDetail: string;
+  testsStatus: "pass" | "fail" | "skipped";
+  testsRun: number;
+  testsPassed: number;
+  testsFailed: number;
+  testsSkipped: number;
+  testSuites: string[];
+  testDetail: string;
+  coverageNotes: string[];
+  cleanup: () => void;
+}
+
+function ensureMasterBuild(
+  pgRepo: string,
+  baseRef: string,
+  baseSha: string,
+  log: (m: string) => void,
+): string | null {
+  mkdirSync(POOL_ROOT, { recursive: true });
+  const masterDir = join(POOL_ROOT, "master");
+  const lockDir = join(POOL_ROOT, "master.lock");
+  const buildDir = join(masterDir, "build");
+  const instDir = join(masterDir, "inst");
+  const stampFile = join(instDir, ".pgroast-base-sha");
+
+  // Fast path: already built at exact baseSha
+  if (
+    baseSha &&
+    existsSync(join(instDir, "bin", "postgres")) &&
+    existsSync(stampFile) &&
+    readFileSync(stampFile, "utf8").trim() === baseSha
+  ) {
+    log(`verify: reusing cached master baseline build (${baseSha})`);
+    return instDir;
+  }
+
+  // Acquire master lock briefly
+  const deadline = Date.now() + 60_000;
+  let locked = false;
+  while (Date.now() < deadline) {
+    try {
+      mkdirSync(lockDir);
+      writeFileSync(join(lockDir, "pid"), `${process.pid}\n`);
+      locked = true;
+      break;
+    } catch {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    }
+  }
+  if (!locked) {
+    log("verify: master baseline lock busy; proceeding without master comparison build");
+    return existsSync(join(instDir, "bin", "postgres")) ? instDir : null;
+  }
+
+  try {
+    if (
+      baseSha &&
+      existsSync(join(instDir, "bin", "postgres")) &&
+      existsSync(stampFile) &&
+      readFileSync(stampFile, "utf8").trim() === baseSha
+    ) {
+      return instDir;
+    }
+
+    let needCreate = !existsSync(join(masterDir, ".git"));
+    if (!needCreate) {
+      const rst = runCmd("git", ["-C", masterDir, "reset", "--hard", baseRef], { timeoutMs: 30_000 });
+      if (rst.status !== 0) {
+        runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
+        rmSync(masterDir, { recursive: true, force: true });
+        needCreate = true;
+      } else {
+        runCmd("git", ["-C", masterDir, "clean", "-fdx", "-e", "build", "-e", "inst"], { timeoutMs: 30_000 });
+      }
+    }
+    if (needCreate) {
+      log(`verify: creating persistent master baseline worktree @ ${baseSha || baseRef}...`);
+      runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
+      const wt = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", masterDir, baseRef], { timeoutMs: 60_000 });
+      if (wt.status !== 0) return null;
+    }
+    if (!existsSync(join(buildDir, "build.ninja"))) {
+      log("verify: configuring master baseline meson build (-Dcassert=true)...");
+      const setup = runCmd(
+        "meson",
+        ["setup", buildDir, masterDir, `--prefix=${instDir}`, "-Dcassert=true", "-Dinjection_points=true", "-Ddebug=false", "-Doptimization=1", "-Ddocs=disabled"],
+        { cwd: masterDir, timeoutMs: 180_000 },
+      );
+      if (setup.status !== 0) return null;
+    }
+    log("verify: compiling & installing master baseline build...");
+    const comp = runCmd("meson", ["compile", "-C", buildDir], { cwd: masterDir, timeoutMs: 300_000 });
+    if (comp.status !== 0) return null;
+    const inst = runCmd("meson", ["install", "-C", buildDir, "--no-rebuild", "--quiet"], { timeoutMs: 90_000 });
+    if (inst.status !== 0) return null;
+    if (baseSha) writeFileSync(stampFile, `${baseSha}\n`, "utf8");
+    return instDir;
+  } finally {
+    releasePoolSlot(lockDir);
+  }
+}
+
+/** Prepare an isolated patched Postgres worktree + installed patched binaries +
+ * cached unpatched master baseline binaries. Caller MUST invoke session.cleanup() in finally! */
+export function prepareDualBuild(opts: {
+  proposal: ProposalInput;
+  pgRepo?: string;
+  withMasterBaseline?: boolean;
+  runTests?: boolean;
+  log?: (msg: string) => void;
+}): DualBuildSession | null {
+  const log = opts.log ?? (() => {});
+  const pgRepo = detectLocalPgRepo(opts.pgRepo);
+  if (!pgRepo) {
+    log("verify: no local PostgreSQL git repo found (pass --pg-repo or set PGROAST_PG_REPO)");
+    return null;
+  }
+  const latestPatches = opts.proposal.patchProse
+    .filter((pp) => pp.isLatest !== false)
+    .sort((a, b) => a.attachment.name.localeCompare(b.attachment.name));
+  const allRaw = latestPatches.filter((pp) => Boolean(pp.rawText && pp.rawText.includes("diff --git")));
+  const masterOnly = allRaw.filter((pp) => !isBackbranchPatchName(pp.attachment.name));
+  const rawPatchFiles = masterOnly.length > 0 ? masterOnly : allRaw;
+
+  const resolvedBase = resolveBaseRef(pgRepo);
+  const baseRef = resolvedBase.ref;
+  const baseSha = resolvedBase.sha;
+  const baseLabel = baseSha ? `${baseRef} (${baseSha})` : baseRef;
+
+  const slot = acquirePoolSlot(log);
+  if (!slot) return null;
+  const { slotDir, lockDir } = slot;
+  const buildDir = join(slotDir, "build");
+  const patchedInstDir = join(slotDir, "inst");
+  const tmpPatchDir = mkdtempSync(join(tmpdir(), "pgroast-dual-"));
+  const coverageNotes: string[] = [];
+
+  const cleanup = () => {
+    try {
+      rmSync(tmpPatchDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    if (existsSync(join(slotDir, ".git"))) {
+      runCmd("git", ["-C", slotDir, "reset", "--hard", baseRef], { timeoutMs: 20_000 });
+      runCmd("git", ["-C", slotDir, "clean", "-fdx", "-e", "build", "-e", "inst"], { timeoutMs: 20_000 });
+    }
+    releasePoolSlot(lockDir);
+  };
+
+  try {
+    // 1. Reset pooled worktree to baseRef
+    let needCreate = !existsSync(join(slotDir, ".git"));
+    if (!needCreate) {
+      const rst = runCmd("git", ["-C", slotDir, "reset", "--hard", baseRef], { timeoutMs: 30_000 });
+      if (rst.status !== 0) {
+        runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
+        rmSync(slotDir, { recursive: true, force: true });
+        needCreate = true;
+      } else {
+        runCmd("git", ["-C", slotDir, "clean", "-fdx", "-e", "build", "-e", "inst"], { timeoutMs: 30_000 });
+      }
+    }
+    if (needCreate) {
+      runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
+      const wtAdd = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", slotDir, baseRef], { timeoutMs: 60_000 });
+      if (wtAdd.status !== 0) {
+        cleanup();
+        return null;
+      }
+    }
+
+    const session: DualBuildSession = {
+      pgRepo,
+      baseRef,
+      baseSha,
+      slotDir,
+      buildDir,
+      patchedInstDir,
+      masterInstDir: null,
+      appliedFiles: [],
+      patchFiles: rawPatchFiles.map((p) => p.attachment.name),
+      gitApply: rawPatchFiles.length === 0 ? "no_patch" : "clean",
+      applyDetail: "",
+      mesonCompile: "skipped",
+      compileDurationMs: 0,
+      compileDetail: "",
+      testsStatus: "skipped",
+      testsRun: 0,
+      testsPassed: 0,
+      testsFailed: 0,
+      testsSkipped: 0,
+      testSuites: [],
+      testDetail: "",
+      coverageNotes,
+      cleanup,
+    };
+
+    if (rawPatchFiles.length === 0) {
+      session.applyDetail = "No unified diff (.patch/.diff) attachment found in latest thread message.";
+      return session;
+    }
+
+    // 2. Apply patches
+    const applyErrors: string[] = [];
+    for (let i = 0; i < rawPatchFiles.length; i++) {
+      const pf = rawPatchFiles[i]!;
+      const pFile = join(tmpPatchDir, `${String(i).padStart(2, "0")}-${pf.attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`);
+      writeFileSync(pFile, pf.rawText!);
+      let ap = runCmd("git", ["-C", slotDir, "apply", "--3way", pFile], { timeoutMs: 20_000 });
+      if (ap.status !== 0) {
+        ap = runCmd("git", ["-C", slotDir, "apply", "--recount", pFile], { timeoutMs: 20_000 });
+      }
+      if (ap.status !== 0) {
+        const rev = runCmd("git", ["-C", slotDir, "apply", "--reverse", "--check", pFile], { timeoutMs: 10_000 });
+        if (rev.status === 0) {
+          applyErrors.push(`${pf.attachment.name}: patch appears ALREADY APPLIED / committed on ${baseLabel}`);
+        } else {
+          applyErrors.push(`${pf.attachment.name}: ${(ap.stderr || ap.stdout).trim().split("\n").slice(0, 3).join(" | ").slice(0, 450)}`);
+        }
+        session.gitApply = "conflict";
+        session.applyDetail = applyErrors.join("\n");
+        return session;
+      }
+    }
+
+    session.appliedFiles = [...new Set(rawPatchFiles.flatMap((p) => p.files))];
+    session.applyDetail = `Applied ${rawPatchFiles.length} patch file(s) cleanly onto ${baseLabel}.`;
+    log(`verify: ${session.applyDetail}`);
+
+    // 3. Meson setup + compile + install patched build
+    if (runCmd("which", ["meson"], { timeoutMs: 5_000 }).status !== 0) {
+      session.compileDetail = "meson not found on PATH; skipped build/test.";
+      return session;
+    }
+
+    if (!existsSync(join(buildDir, "build.ninja"))) {
+      log(`verify: configuring patched meson build in ${buildDir}...`);
+      const setup = runCmd(
+        "meson",
+        ["setup", buildDir, slotDir, `--prefix=${patchedInstDir}`, "-Dcassert=true", "-Dinjection_points=true", "-Ddebug=false", "-Doptimization=1", "-Ddocs=disabled"],
+        { cwd: slotDir, timeoutMs: 180_000 },
+      );
+      if (setup.status !== 0) {
+        session.mesonCompile = "fail";
+        session.compileDetail = `meson setup failed: ${(setup.stderr || setup.stdout).slice(-600)}`;
+        return session;
+      }
+    }
+
+    const t0 = Date.now();
+    const comp = runCmd("meson", ["compile", "-C", buildDir], { cwd: slotDir, timeoutMs: 300_000 });
+    session.compileDurationMs = Date.now() - t0;
+    if (comp.status !== 0) {
+      session.mesonCompile = "fail";
+      const errOut = `${comp.stderr}\n${comp.stdout}`.trim();
+      const errLines = errOut.split("\n").filter((l) => /error:|warning:|FAILED:|undefined symbol|ninja: build stopped/i.test(l)).slice(-18);
+      session.compileDetail = (errLines.length ? errLines.join("\n") : errOut.slice(-900)).slice(0, 1200);
+      return session;
+    }
+    session.mesonCompile = "pass";
+    session.compileDetail = `Compiled cleanly with -Dcassert=true in ${Math.round(session.compileDurationMs / 1000)}s.`;
+    log(`verify: ${session.compileDetail}`);
+
+    const inst = runCmd("meson", ["install", "-C", buildDir, "--no-rebuild", "--quiet"], { timeoutMs: 90_000 });
+    if (inst.status !== 0) {
+      coverageNotes.push("Patched meson install failed; live reproducers unavailable.");
+    }
+
+    // 4. Targeted Meson tests (excluding setup jobs from pass count!)
+    if (opts.runTests !== false) {
+      const listed = runCmd("meson", ["test", "-C", buildDir, "--list", "--no-rebuild"], { cwd: slotDir, timeoutMs: 15_000 });
+      const plan = mesonPlan(session.appliedFiles, listed.stdout, selectTargetedMesonSuites(session.appliedFiles));
+      if (plan.missing.length) coverageNotes.push("Unavailable TAP targets: " + plan.missing.join(", "));
+      session.testSuites = plan.names;
+      if (plan.names.length) {
+        const runTests = (args: string[]) =>
+          runCmd("meson", ["test", "-C", buildDir, "--print-errorlogs", "--no-rebuild", ...args], { cwd: slotDir, timeoutMs: 240_000 });
+        log(`verify: meson test (${plan.names.join(", ")}) ...`);
+        if (plan.setup && runTests(["--suite", "setup"]).status !== 0) {
+          coverageNotes.push("Meson setup failed. No patch tests ran.");
+        } else {
+          const tst = runTests(plan.args);
+          const combined = tst.stdout + "\n" + tst.stderr;
+          const counts = mesonCounts(combined, tst.status);
+          session.testsPassed = counts.testsPassed;
+          session.testsFailed = counts.testsFailed;
+          session.testsRun = counts.testsRun;
+          session.testsStatus = counts.testsStatus;
+          session.testsSkipped = counts.testsSkipped;
+          if (counts.testsSkipped) coverageNotes.push(`Meson skipped ${counts.testsSkipped} test(s).`);
+          if (!counts.testsRun) coverageNotes.push("No passing or failing test results reported by Meson.");
+          session.testDetail =
+            counts.testsStatus === "fail"
+              ? combined.slice(-1400).trim()
+              : `${counts.testsPassed}/${counts.testsRun} passed in ${plan.names.join(", ")}.`;
+          log(`verify: ${session.testDetail.slice(0, 140)}`);
+        }
+      }
+    }
+
+    // 5. Ensure unpatched master baseline build is cached & ready for patched-vs-master repros
+    if (opts.withMasterBaseline !== false) {
+      session.masterInstDir = ensureMasterBuild(pgRepo, baseRef, baseSha, log);
+      if (!session.masterInstDir) {
+        coverageNotes.push("Unpatched master baseline build unavailable; reproducers run on patched build only.");
+      }
+    }
+
+    return session;
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 }

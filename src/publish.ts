@@ -12,6 +12,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { normalizeRoastFlavour, normalizeRoastLevel } from "./roast/flavours.ts";
 import { renderCodeCheck } from "./roast/code-check.ts";
+import { renderReportV2Markdown, summarizeFindingCounts, type ReviewReportV2 } from "./roast/report-v2.ts";
 import type { Roast } from "./roast/schema.ts";
 
 /** Optional Cloudflare Access authentication headers when the hub is behind a CF Access gate. */
@@ -295,6 +296,8 @@ export interface PublishOpinionPayload {
   verdict: string;
   confidence: string;
   summary: string;
+  revision_label?: string;
+  report_json?: string;
 }
 
 export function buildRichOpinionMarkdown(roast: Roast): string {
@@ -469,6 +472,131 @@ export function buildOpinionPayloadFromRoast(
     confidence: roast.confidence || "medium",
     summary,
   };
+}
+
+export function buildOpinionPayloadFromReportV2(
+  report: ReviewReportV2,
+  opts?: { cfIdOverride?: number; unpublished?: boolean; patchRef?: string },
+): PublishOpinionPayload {
+  const cfId = opts?.cfIdOverride ?? report.cf_id ?? 0;
+  if (!Number.isInteger(cfId) || cfId <= 0) {
+    throw new Error("Could not determine CommitFest patch ID from report.json (pass --cf-id <id>).");
+  }
+  const okAgents = report.agents.runs.filter((r) => r.status === "ok");
+  const agentNames = [...new Set(okAgents.map((r) => r.display_name))];
+  const backend =
+    okAgents.length > 1 ? "multi-agent" : okAgents[0]?.agent || report.agents.runs[0]?.agent || "agentic";
+  const counts = summarizeFindingCounts(report.findings);
+  const evidenceParts: string[] = [];
+  if (report.revision.label) evidenceParts.push(report.revision.label);
+  if (report.checks.git_apply === "clean") evidenceParts.push("git apply ✓");
+  if (report.checks.meson_compile === "pass") {
+    evidenceParts.push(`meson compile ✓ (${Math.max(1, Math.round(report.checks.compile_duration_ms / 1000))}s)`);
+  }
+  if (report.checks.tests_run > 0) {
+    evidenceParts.push(
+      report.checks.tests_status === "pass"
+        ? `tests ✓ (${report.checks.tests_passed}/${report.checks.tests_run})`
+        : `tests ✗ (${report.checks.tests_failed} failed)`,
+    );
+  }
+  if (counts.reproduced > 0) evidenceParts.push(`${counts.reproduced} reproduced`);
+
+  const cleanModels: Record<string, string> = {
+    spec: agentNames.length ? `${agentNames.join(" + ")} (agentic)` : "agentic",
+    engine: "agentic-v2",
+    ...(evidenceParts.length ? { evidence: evidenceParts.join(" | ") } : {}),
+    ...(report.revision.label ? { revision: report.revision.label } : {}),
+  };
+  if (opts?.unpublished || opts?.patchRef) {
+    cleanModels.unpublished = "true";
+    if (opts.patchRef && checkPublishConfidentiality(opts.patchRef).ok) {
+      cleanModels.patch_ref = opts.patchRef.trim().slice(0, 160);
+    }
+  }
+
+  const summary = renderReportV2Markdown(report).slice(0, 15_800).trim();
+  // Strip any local paths from report_json before publishing
+  const sanitizedReport: ReviewReportV2 = {
+    ...report,
+    checks: {
+      ...report.checks,
+      checked: report.checks.checked.map((s) => s.replace(/\/Users\/[^\s"']+/g, "<local>")),
+      not_checked: report.checks.not_checked.map((s) => s.replace(/\/Users\/[^\s"']+/g, "<local>")),
+    },
+  };
+
+  return {
+    cf_id: cfId,
+    entry: {
+      cf_id: cfId,
+      title: report.title,
+      status: "",
+      authors: report.authors || "",
+      reviewers: "",
+      committer: "",
+      thread_url: report.revision.thread_url || "",
+      verdict: report.verdicts.legacy_verdict,
+      confidence: report.verdicts.confidence,
+    },
+    backend,
+    roast_level: "dark",
+    roast_flavour: "default",
+    models: cleanModels,
+    models_json: JSON.stringify(cleanModels),
+    verdict: report.verdicts.legacy_verdict,
+    confidence: report.verdicts.confidence,
+    summary,
+    revision_label: report.revision.label || "",
+    report_json: JSON.stringify(sanitizedReport).slice(0, 120_000),
+  };
+}
+
+export async function publishReportV2Opinion(opts: {
+  report: ReviewReportV2;
+  cfIdOverride?: number;
+  unpublished?: boolean;
+  patchRef?: string;
+  hubUrl: string;
+  token: string;
+  dryRun?: boolean;
+  fetchFn?: typeof fetch;
+}): Promise<{ ok: true; cfId: number; patchUrl: string; payload: PublishOpinionPayload; dryRun: boolean }> {
+  const hubBase = opts.hubUrl.trim().replace(/\/$/, "");
+  if (!/^https?:\/\//i.test(hubBase)) {
+    throw new Error(`Invalid hub URL "${hubBase}" (must start with http:// or https://).`);
+  }
+  const payload = buildOpinionPayloadFromReportV2(opts.report, {
+    cfIdOverride: opts.cfIdOverride,
+    unpublished: opts.unpublished,
+    patchRef: opts.patchRef,
+  });
+  const gate = checkPublishConfidentiality(JSON.stringify(payload));
+  if (!gate.ok) {
+    throw new Error(`Public-Confidentiality HARD BLOCK: detected ${gate.reasons.join(", ")}. Refusing to publish.`);
+  }
+  const patchUrl = `${hubBase}/patch/${payload.cf_id}`;
+  if (opts.dryRun) {
+    return { ok: true, cfId: payload.cf_id, patchUrl, payload, dryRun: true };
+  }
+  if (!opts.token.trim()) {
+    throw new Error(`Missing publish token for ${hubBase}. Run \`pgroast login\` first.`);
+  }
+  const fn = opts.fetchFn ?? fetch;
+  const res = await fn(`${hubBase}/api/v1/publish/opinion`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${opts.token.trim()}`,
+      ...getCfAccessHeaders(),
+    },
+    body: JSON.stringify(payload),
+  });
+  const body = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean };
+  if (!res.ok) {
+    throw new Error(`Publish failed (HTTP ${res.status}): ${body.error || res.statusText}`);
+  }
+  return { ok: true, cfId: payload.cf_id, patchUrl, payload, dryRun: false };
 }
 
 export async function publishRoastOpinion(opts: {
@@ -876,14 +1004,44 @@ export async function publishMain(argv: string[]): Promise<number> {
 
   const resolvedTarget = resolve(target);
   const jsonPath = existsSync(resolvedTarget) && statSync(resolvedTarget).isDirectory()
-    ? join(resolvedTarget, "roast.json")
+    ? existsSync(join(resolvedTarget, "report.json"))
+      ? join(resolvedTarget, "report.json")
+      : join(resolvedTarget, "roast.json")
     : resolvedTarget;
   if (!existsSync(jsonPath)) {
     console.error(`pgroast publish: file not found: ${jsonPath}`);
     return 1;
   }
 
-  const roast = JSON.parse(readFileSync(jsonPath, "utf8")) as Roast;
+  const parsedJson = JSON.parse(readFileSync(jsonPath, "utf8")) as Record<string, unknown>;
+  if (parsedJson?.schema_version === 2) {
+    let resolvedHub = hubUrl;
+    let resolvedTok = token;
+    if (!dryRun) {
+      const auth = await ensurePublishAuth({ hubUrl: hubUrl || undefined, explicitToken: token || undefined });
+      resolvedHub = auth.hubUrl;
+      resolvedTok = auth.token;
+    }
+    const res = await publishReportV2Opinion({
+      report: parsedJson as unknown as ReviewReportV2,
+      cfIdOverride,
+      unpublished,
+      patchRef: patchRef || undefined,
+      hubUrl: resolvedHub,
+      token: resolvedTok,
+      dryRun,
+    });
+    if (res.dryRun) {
+      console.log("DRY RUN (confidentiality gate passed; nothing sent):");
+      console.log(JSON.stringify(res.payload, null, 2));
+      return 0;
+    }
+    console.log(`Published v2 review for CF ${res.cfId} (${res.payload.verdict}, rev ${res.payload.revision_label || "unversioned"})`);
+    console.log(`View patch page: ${res.patchUrl}`);
+    return 0;
+  }
+
+  const roast = parsedJson as unknown as Roast;
   // Auto-enrich IDE-generated roast.json from sibling proposal.json (created by `pgroast prepare`)
   const proposalMetaPath = join(dirname(jsonPath), "proposal.json");
   if (existsSync(proposalMetaPath)) {
