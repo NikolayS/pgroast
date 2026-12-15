@@ -254,11 +254,24 @@ function fileOf(loc: string): string {
   return base;
 }
 
-export function isSameFinding(
+function locationSymbolsOnly(loc: string): string {
+  // Exclude file/directory path segments before ":" so two unrelated findings in the same file
+  // never accumulate fake overlap from "src/bin/pg_dump/pg_dump_sort.c".
+  const idx = (loc || "").indexOf(":");
+  return idx >= 0 ? (loc || "").slice(idx + 1) : "";
+}
+
+export function findingSimilarityScore(
   a: Pick<FindingV2, "location" | "title" | "mechanism"> & { summary?: string; found_by?: string[] },
   b: Pick<FindingV2, "location" | "title" | "mechanism"> & { summary?: string; found_by?: string[] },
-): boolean {
+  opts?: { allowSameAgent?: boolean },
+): number {
+  const normA = (a.title || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const normB = (b.title || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (normA && normA === normB) return 1.0;
+
   const sameAgentOnly =
+    !opts?.allowSameAgent &&
     Boolean(a.found_by?.length && b.found_by?.length) &&
     a.found_by!.length === 1 &&
     b.found_by!.length === 1 &&
@@ -267,34 +280,41 @@ export function isSameFinding(
   const titleA = normTokens(a.title);
   const titleB = normTokens(b.title);
   const tStats = overlapStats(titleA, titleB);
-  if (tStats.jaccard >= 0.5) return true;
-  if (sameAgentOnly) return false;
+  if (tStats.jaccard >= 0.5) return 0.8 + tStats.jaccard * 0.19;
+  if (sameAgentOnly) return 0;
 
   const fa = fileOf(a.location);
   const fb = fileOf(b.location);
   const sameFile = Boolean(fa && fb && fa === fb);
-  if (tStats.containment >= 0.55 && tStats.inter >= 3) return true;
-  if (!sameFile) return false;
+  if (tStats.containment >= 0.55 && tStats.inter >= 3) return 0.7 + tStats.containment * 0.1;
+  if (!sameFile) return 0;
 
-  if (tStats.containment >= 0.4 && tStats.inter >= 2) return true;
+  if (tStats.containment >= 0.4 && tStats.inter >= 2) return 0.6 + tStats.containment * 0.1;
 
-  // Same file + cross-agent: compare concise title+location+summary tokens (avoiding long mechanism prose dilution)
-  const conciseA = normTokens(`${a.location} ${a.title} ${a.summary || ""}`);
-  const conciseB = normTokens(`${b.location} ${b.title} ${b.summary || ""}`);
+  // Same file: compare title + summary tokens (NEVER path segments!)
+  const conciseA = normTokens(`${a.title} ${a.summary || ""}`);
+  const conciseB = normTokens(`${b.title} ${b.summary || ""}`);
   const cStats = overlapStats(conciseA, conciseB);
-  if (cStats.containment >= 0.38 && cStats.inter >= 4) return true;
+  if (cStats.containment >= 0.38 && cStats.inter >= 4) return 0.5 + cStats.containment * 0.1;
 
-  // Shared C function symbol in title/location + at least 2 shared domain tokens
-  const symA = extractSymbols(`${a.location} ${a.title}`);
-  const symB = extractSymbols(`${b.location} ${b.title}`);
+  // Shared C function symbol in title/location-after-colon + at least 3 shared domain tokens in title+summary
+  const symA = extractSymbols(`${locationSymbolsOnly(a.location)} ${a.title}`);
+  const symB = extractSymbols(`${locationSymbolsOnly(b.location)} ${b.title}`);
   const symStats = overlapStats(symA, symB);
-  if (symStats.inter >= 1 && cStats.inter >= 3) return true;
+  if (symStats.inter >= 1 && cStats.inter >= 3) return 0.45 + Math.min(0.1, cStats.containment * 0.1);
 
-  return false;
+  return 0;
+}
+
+export function isSameFinding(
+  a: Pick<FindingV2, "location" | "title" | "mechanism"> & { summary?: string; found_by?: string[] },
+  b: Pick<FindingV2, "location" | "title" | "mechanism"> & { summary?: string; found_by?: string[] },
+): boolean {
+  return findingSimilarityScore(a, b) > 0;
 }
 
 /** Merge candidate findings across multiple agents and preserve stable IDs (F001..F00N)
- * from any prior revision report. */
+ * from any prior revision report using global best-score matching. */
 export function mergeFindingsAcrossAgents(
   candidates: Array<Omit<FindingV2, "id" | "state" | "first_seen_rev">>,
   currentRev: string,
@@ -303,13 +323,22 @@ export function mergeFindingsAcrossAgents(
   const merged: Array<Omit<FindingV2, "id" | "state" | "first_seen_rev">> = [];
 
   for (const cand of candidates) {
-    const match = merged.find((m) => isSameFinding(m, cand));
-    if (!match) {
+    let bestMatch: (typeof merged)[number] | undefined;
+    let bestScore = 0;
+    for (const m of merged) {
+      const sc = findingSimilarityScore(m, cand);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestMatch = m;
+      }
+    }
+    if (!bestMatch) {
       merged.push({ ...cand, found_by: [...new Set(cand.found_by)], precedent_ids: [...new Set(cand.precedent_ids)] });
       continue;
     }
+    const match = bestMatch;
     // Keep the stronger severity, stronger evidence (reproduced beats static!), and prefer
-    // an introduced regression proof (patched=BUG, master=OK) over a pre-existing failure.
+    // an introduced regression proof (patched=BUG, master=OK) together with its coherent prose.
     if (SEVERITY_RANK[cand.severity] < SEVERITY_RANK[match.severity]) match.severity = cand.severity;
     const candProvesIntroduced =
       cand.origin === "introduced" &&
@@ -322,6 +351,11 @@ export function mergeFindingsAcrossAgents(
     if (candProvesIntroduced && !matchProvesIntroduced) {
       match.origin = "introduced";
       match.evidence = "reproduced";
+      match.title = cand.title;
+      match.location = cand.location;
+      match.summary = cand.summary;
+      match.mechanism = cand.mechanism;
+      if (cand.code_excerpt) match.code_excerpt = cand.code_excerpt;
       if (cand.repro_script) {
         match.repro_script = cand.repro_script;
         match.repro_filename = cand.repro_filename;
@@ -344,19 +378,35 @@ export function mergeFindingsAcrossAgents(
     match.precedent_ids = [...new Set([...match.precedent_ids, ...cand.precedent_ids])];
   }
 
-  // Assign stable IDs matching prior findings when present
+  // Assign stable IDs via global greedy best-score bipartite matching (order-independent,
+  // allows single-agent rewording across revisions, never swaps IDs between distinct same-file bugs).
   let maxIdNum = 0;
   for (const p of priorFindings) {
     const m = /^F(\d+)$/.exec(p.id);
     if (m) maxIdNum = Math.max(maxIdNum, Number(m[1]));
   }
-  const usedPriorIds = new Set<string>();
-  const result: FindingV2[] = [];
+  const pairs: Array<{ itemIdx: number; priorIdx: number; score: number }> = [];
+  for (let i = 0; i < merged.length; i++) {
+    for (let j = 0; j < priorFindings.length; j++) {
+      const score = findingSimilarityScore(merged[i]!, priorFindings[j]!, { allowSameAgent: true });
+      if (score > 0) pairs.push({ itemIdx: i, priorIdx: j, score });
+    }
+  }
+  pairs.sort((a, b) => b.score - a.score || a.priorIdx - b.priorIdx || a.itemIdx - b.itemIdx);
 
-  for (const item of merged) {
-    const prior = priorFindings.find((p) => !usedPriorIds.has(p.id) && isSameFinding(p, item));
+  const matchedPriorByItem = new Map<number, FindingV2>();
+  const usedPriorIdx = new Set<number>();
+  for (const pair of pairs) {
+    if (matchedPriorByItem.has(pair.itemIdx) || usedPriorIdx.has(pair.priorIdx)) continue;
+    matchedPriorByItem.set(pair.itemIdx, priorFindings[pair.priorIdx]!);
+    usedPriorIdx.add(pair.priorIdx);
+  }
+
+  const result: FindingV2[] = [];
+  for (let i = 0; i < merged.length; i++) {
+    const item = merged[i]!;
+    const prior = matchedPriorByItem.get(i);
     if (prior) {
-      usedPriorIds.add(prior.id);
       result.push({
         ...item,
         id: prior.id,

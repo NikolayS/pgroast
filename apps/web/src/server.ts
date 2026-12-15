@@ -2667,18 +2667,36 @@ export async function createWebHandler(opts?: {
           }
           const rep = parsedRep as Record<string, unknown>;
           if (rep.schema_version === 2) {
+            const vObj =
+              rep.verdicts && typeof rep.verdicts === "object" && !Array.isArray(rep.verdicts)
+                ? (rep.verdicts as Record<string, unknown>)
+                : null;
+            const ideaStatus = (vObj?.idea as Record<string, unknown> | undefined)?.status;
+            const designStatus = (vObj?.design as Record<string, unknown> | undefined)?.status;
+            const readinessStatus = (vObj?.readiness as Record<string, unknown> | undefined)?.status;
             const validVerdicts =
-              Boolean(rep.verdicts) && typeof rep.verdicts === "object" && !Array.isArray(rep.verdicts);
+              Boolean(vObj) &&
+              typeof ideaStatus === "string" &&
+              ["PLAUSIBLE", "NEEDS_EVIDENCE", "DOUBTFUL"].includes(ideaStatus) &&
+              typeof designStatus === "string" &&
+              ["SOUND", "OPEN_QUESTIONS", "FLAWED"].includes(designStatus) &&
+              typeof readinessStatus === "string" &&
+              ["READY", "NEEDS_WORK", "BLOCKED"].includes(readinessStatus);
             const validFindings =
               Array.isArray(rep.findings) &&
-              rep.findings.every(
-                (f) =>
-                  Boolean(f) &&
-                  typeof f === "object" &&
-                  !Array.isArray(f) &&
-                  typeof (f as Record<string, unknown>).id === "string" &&
-                  typeof (f as Record<string, unknown>).title === "string",
-              );
+              rep.findings.every((rawF) => {
+                if (!rawF || typeof rawF !== "object" || Array.isArray(rawF)) return false;
+                const f = rawF as Record<string, unknown>;
+                if (typeof f.id !== "string" || !f.id.trim() || typeof f.title !== "string" || !f.title.trim()) {
+                  return false;
+                }
+                if (f.evidence === "reproduced") {
+                  const rr = f.repro_result as Record<string, unknown> | undefined;
+                  const patched = rr?.patched as Record<string, unknown> | undefined;
+                  if (!patched || typeof patched.status !== "string") return false;
+                }
+                return true;
+              });
             const validAgents =
               rep.agents === undefined ||
               (Boolean(rep.agents) &&
@@ -2690,6 +2708,17 @@ export async function createWebHandler(opts?: {
                 ));
             if (!validVerdicts || !validFindings || !validAgents) {
               return errJson("Invalid v2 report_json structure.", 400);
+            }
+            const repLegacyVerdict = typeof vObj?.legacy_verdict === "string" ? vObj.legacy_verdict.trim() : "";
+            if (repLegacyVerdict && repLegacyVerdict !== body.verdict.trim()) {
+              return errJson("Outer verdict does not match report_json.verdicts.legacy_verdict.", 400);
+            }
+            const repRevLabel =
+              rep.revision && typeof rep.revision === "object" && !Array.isArray(rep.revision)
+                ? String((rep.revision as Record<string, unknown>).label || "").trim()
+                : "";
+            if (revLabelStr.trim() && repRevLabel && revLabelStr.trim() !== repRevLabel) {
+              return errJson("Outer revision_label does not match report_json.revision.label.", 400);
             }
           }
         }

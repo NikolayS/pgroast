@@ -1575,7 +1575,24 @@ describe("pgroast-web public companion API & security gates", () => {
       },
       assessment: "One reproduced bug found.",
       findings: [
-        { id: "F001", severity: "BUG", origin: "pre-existing", evidence: "reproduced", state: "open", first_seen_rev: "v1", location: "src/test.c:10", title: "Sample bug", summary: "Breaks.", mechanism: "Trigger.", found_by: ["Gemini"], precedent_ids: [] },
+        {
+          id: "F001",
+          severity: "BUG",
+          origin: "pre-existing",
+          evidence: "reproduced",
+          state: "open",
+          first_seen_rev: "v1",
+          location: "src/test.c:10",
+          title: "Sample bug",
+          summary: "Breaks.",
+          mechanism: "Trigger.",
+          repro_result: {
+            patched: { status: "BUG", exitCode: 1, reason: "Failed", durationMs: 250 },
+            master: { status: "BUG", exitCode: 1, reason: "Failed", durationMs: 240 },
+          },
+          found_by: ["Gemini"],
+          precedent_ids: [],
+        },
       ],
       checks: { git_apply: "clean", apply_detail: "OK", meson_compile: "pass", compile_duration_ms: 5000, compile_detail: "OK", test_suites: ["regress"], tests_status: "pass", tests_run: 1, tests_passed: 1, tests_failed: 0, tests_skipped: 0, test_detail: "1/1", checked: ["Ran F001.sh"], not_checked: ["Back branches"] },
       prior_attempts: [],
@@ -1704,5 +1721,55 @@ describe("pgroast-web public companion API & security gates", () => {
       }),
     });
     expect(escapedLeakV2.status).toBe(422);
+
+    // Empty verdicts object, reproduced without repro_result, and outer verdict/revision mismatch -> 400
+    const emptyVerdictsV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        report_json: JSON.stringify({ ...v2Report, verdicts: {} }),
+      }),
+    });
+    expect(emptyVerdictsV2.status).toBe(400);
+
+    const reproWithoutResultV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        report_json: JSON.stringify({
+          ...v2Report,
+          findings: [{ ...v2Report.findings[0], repro_result: undefined }],
+        }),
+      }),
+    });
+    expect(reproWithoutResultV2.status).toBe(400);
+
+    const mismatchVerdictV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NO-FUNDAMENTAL-OBJECTION",
+        revision_label: "v4",
+        report_json: JSON.stringify(v2Report),
+      }),
+    });
+    expect(mismatchVerdictV2.status).toBe(400);
+
+    const mismatchRevV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        revision_label: "v1",
+        report_json: JSON.stringify(v2Report),
+      }),
+    });
+    expect(mismatchRevV2.status).toBe(400);
   });
 });

@@ -550,14 +550,22 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
     const focusPrompt = focusParts.join("\n\n").trim() || undefined;
 
     const available = detectAvailableAgents();
-    // Honor explicit --agents, or fall back to --backend if given, else 1 fast reliable reviewer.
+    // Honor explicit --agents, or map --backend strictly (never silently fall back to another provider!).
     const backendAgentMap: Partial<Record<BackendName, AgenticMember[]>> = {
       claude: ["claude"],
       codex: ["codex"],
       agy: ["agy"],
       dual: ["claude", "agy"],
     };
-    const backendDerived = effectiveBackendFlag ? backendAgentMap[effectiveBackendFlag] : undefined;
+    let backendDerived: AgenticMember[] | undefined;
+    if (!args.agents && effectiveBackendFlag) {
+      backendDerived = backendAgentMap[effectiveBackendFlag];
+      if (!backendDerived) {
+        throw new Error(
+          `--backend "${effectiveBackendFlag}" is not supported in agentic review mode (supported: claude, codex, agy, dual — or pass --agents explicitly).`,
+        );
+      }
+    }
     const agents: AgenticMember[] =
       args.agents ?? backendDerived ?? (available.length > 0 ? [available[0]!] : []);
     if (!args.dryRun && agents.length === 0) {

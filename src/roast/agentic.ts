@@ -9,7 +9,8 @@
 // claims can enter the report.
 
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../thread/fetch.ts";
@@ -724,9 +725,16 @@ function combineThreeAxisVerdicts(responses: AgentRawResponse[]): {
   const worstDesign = [...responses].sort((a, b) => designRank[a.design_verdict] - designRank[b.design_verdict])[0]!;
   const worstReady = [...responses].sort((a, b) => readyRank[a.readiness] - readyRank[b.readiness])[0]!;
 
-  // Pick richest assessment (prefer one with verified BUG/RISKY findings over raw count of nitpicks)
+  // Pick richest assessment (prefer one that identified introduced BUGs / verified findings so prose matches verdicts)
   const scoreRes = (r: AgentRawResponse) =>
-    r.findings.reduce((s, f) => s + (f.severity === "BUG" ? 10 : f.severity === "RISKY" ? 6 : 1) + (f.evidence === "reproduced" ? 5 : 0), 0);
+    r.findings.reduce(
+      (s, f) =>
+        s +
+        (f.severity === "BUG" ? 10 : f.severity === "RISKY" ? 6 : 1) +
+        (f.origin === "introduced" && f.severity === "BUG" ? 12 : 0) +
+        (f.evidence === "reproduced" ? 5 : 0),
+      0,
+    );
   const bestAssessment = [...responses].sort((a, b) => scoreRes(b) - scoreRes(a) || b.assessment.length - a.assessment.length)[0]!;
 
   return {
@@ -939,15 +947,24 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     const priorOpen = (opts.priorReport?.findings ?? []).filter((f) => f.state === "open");
     const timeoutMs = opts.timeoutMs ?? 900_000;
 
-    // Fingerprint patched & master postgres binaries BEFORE launching agents so prompt-only rules
-    // cannot be silently subverted by an agent rebuilding or modifying install dirs.
+    // Content-hash ALL binaries and libraries in instDir/{bin,lib} BEFORE launching agents so
+    // tampering with postgres, pg_dump, pg_restore, psql, or any shared library is detected!
     const binFingerprint = (instDir: string | null | undefined): string | null => {
-      if (!instDir) return null;
-      const p = join(instDir, "bin", "postgres");
-      if (!existsSync(p)) return null;
+      if (!instDir || !existsSync(join(instDir, "bin", "postgres"))) return null;
       try {
-        const st = statSync(p);
-        return `${st.size}:${Math.trunc(st.mtimeMs)}`;
+        const hash = createHash("sha256");
+        for (const sub of ["bin", "lib"]) {
+          const dir = join(instDir, sub);
+          if (!existsSync(dir)) continue;
+          const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+          for (const ent of entries) {
+            if (!ent.isFile()) continue;
+            const fp = join(dir, ent.name);
+            hash.update(`${sub}/${ent.name}\0`);
+            hash.update(readFileSync(fp));
+          }
+        }
+        return hash.digest("hex");
       } catch {
         return null;
       }
@@ -1165,8 +1182,37 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     // 6. Merge across agents & preserve stable IDs from prior revision
     let findings = mergeFindingsAcrossAgents(verifiedCandidates, revLabel, opts.priorReport?.findings ?? []);
 
-    // 7. Carry forward prior fixed findings AND re-check carried-over open findings!
+    // 7. Re-check prior verified scripts for matched static findings AND carry forward prior fixed/open findings!
     if (opts.priorReport) {
+      const priorById = new Map(opts.priorReport.findings.map((p) => [p.id, p]));
+      // If a matched finding came back static without a reproducer, re-run its prior verified script!
+      if (session?.patchedReady && session.patchedInstDir) {
+        for (const f of findings) {
+          if (f.state !== "open" || f.evidence === "reproduced") continue;
+          const prev = priorById.get(f.id);
+          if (!prev?.repro_script) continue;
+          log(`agentic: re-running prior verified script for matched finding ${f.id} on ${revLabel}...`);
+          const recheck = reproExec({
+            script: prev.repro_script,
+            patchedInstDir: session.patchedInstDir,
+            masterInstDir: session.masterInstDir,
+            timeoutMs: 60_000,
+          });
+          if (recheck.patched.status === "OK") {
+            f.state = "fixed";
+            f.fixed_in_rev = revLabel;
+            f.repro_script = prev.repro_script;
+            f.repro_result = recheck;
+            checkedItems.add(`Prior verified script for ${f.id} now PASSES on ${revLabel}`);
+          } else if (recheck.patched.status === "BUG" || recheck.patched.status === "CRASH") {
+            f.evidence = "reproduced";
+            f.repro_script = prev.repro_script;
+            f.repro_result = recheck;
+            checkedItems.add(`Prior verified script for ${f.id} still FAILS on ${revLabel} (patched=${recheck.patched.status})`);
+          }
+        }
+      }
+
       const seenIdsNow = new Set(findings.map((f) => f.id));
       for (const prev of opts.priorReport.findings) {
         if (seenIdsNow.has(prev.id)) continue;
@@ -1203,15 +1249,25 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
             });
             checkedItems.add(`Carried reproducer ${prev.id} still FAILS on ${revLabel} (patched=${recheck.patched.status})`);
           } else {
-            // Recheck skipped/errored/timed out — NEVER silently erase a prior open finding!
-            findings.push({ ...prev, state: "open" });
+            // Recheck skipped/errored/timed out — keep open, but downgrade evidence so stale proof isn't labelled as current rev!
+            findings.push({
+              ...prev,
+              state: "open",
+              evidence: prev.evidence === "reproduced" ? "static" : prev.evidence,
+              repro_result: undefined,
+            });
             notCheckedItems.add(
-              `Prior finding ${prev.id} could not be re-verified on ${revLabel} (repro returned ${recheck.patched.status}); kept open.`,
+              `Prior finding ${prev.id} could not be re-verified on ${revLabel} (repro returned ${recheck.patched.status}); kept open as unverified.`,
             );
           }
         } else {
-          // Static finding or build unavailable — preserve open status honestly instead of dropping it
-          findings.push({ ...prev, state: "open" });
+          // Static finding or build unavailable — preserve open status without claiming reproduction on this revision
+          findings.push({
+            ...prev,
+            state: "open",
+            evidence: prev.evidence === "reproduced" ? "static" : prev.evidence,
+            repro_result: undefined,
+          });
           notCheckedItems.add(
             `Prior open finding ${prev.id} (${prev.first_seen_rev}) was not re-verified automatically on ${revLabel}; kept open.`,
           );
@@ -1237,7 +1293,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     if (openIntroducedBugs.length > 0 && combined.design.status === "SOUND") {
       combined.design = {
         status: "OPEN_QUESTIONS",
-        reason: `Overall approach is sound, but ${openIntroducedBugs.length} introduced bug(s) (${openIntroducedBugs.map((f) => f.id).join(", ")}) must be fixed before commit.`,
+        reason: `Overall approach is sound; resolve introduced finding(s) (${openIntroducedBugs.map((f) => f.id).join(", ")}) or confirm expected behavior before commit.`,
       };
     }
     if (openReproImportant.length > 0 && combined.readiness.status === "READY") {

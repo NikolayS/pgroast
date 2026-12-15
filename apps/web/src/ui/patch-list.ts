@@ -74,7 +74,10 @@ export function attachReviews(entries: EntryItem[], opinions: ReviewPreview[]): 
     const latestPool = maxRevRank >= 0 ? list.filter(r => parseRevisionRank(r.revision_label) === maxRevRank) : list;
     const sameVerdict = latestPool.filter(r => r.verdict === entry.verdict).sort(cmp);
     const primary = sameVerdict[0] ?? [...latestPool].sort(cmp)[0];
-    return { ...entry, review: {
+    // Keep the displayed verdict and finding preview from the SAME highest-reviewed revision!
+    const syncedVerdict =
+      maxRevRank >= 0 && primary?.verdict ? primary.verdict : entry.verdict;
+    return { ...entry, verdict: syncedVerdict, review: {
       count: list.length,
       split: new Set(list.map(r => r.verdict).filter(Boolean)).size > 1,
       finding: findingSentence(primary?.summary_preview || ""),

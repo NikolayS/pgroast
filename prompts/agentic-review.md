@@ -10,7 +10,7 @@ Do NOT invent style nits or speculative objections. Zero findings is a valid and
 
 ## Tools & Environment Available to You
 
-You are running inside the patched PostgreSQL git worktree (`HEAD` is unpatched master; the patch is applied in the working tree / index, so `git diff HEAD` shows the full patch).
+When a local PostgreSQL build worktree is available and applied cleanly (`HEAD` is unpatched master; the patch is applied in the working tree / index), use `git diff HEAD` to inspect the full patch. When build/apply is unavailable or skipped, inspect the saved patch file(s) and inline diff provided in the Target Patch section below.
 
 - Explore the codebase freely: use `git diff HEAD`, `git grep`, `git blame`, read full enclosing functions, read ALL callers and sibling state writers, check `include/` headers and existing tests.
 - **Patched binaries (`-Dcassert=true`)** are installed at `$PATCHED_BIN` (if provided).

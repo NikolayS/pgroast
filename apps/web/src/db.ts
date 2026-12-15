@@ -1283,6 +1283,7 @@ export class WebDatabase {
          FROM ${this.t("public_opinions")} o
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
+           CASE WHEN o.revision_label ~ '^v?[0-9]+' THEN (regexp_match(o.revision_label, '^v?([0-9]+)'))[1]::int ELSE -1 END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
            o.created_at DESC
          LIMIT 1
@@ -1310,6 +1311,7 @@ export class WebDatabase {
          FROM ${this.t("public_opinions")} o
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
+           CASE WHEN o.revision_label ~ '^v?[0-9]+' THEN (regexp_match(o.revision_label, '^v?([0-9]+)'))[1]::int ELSE -1 END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
            o.created_at DESC
          LIMIT 1
@@ -1422,6 +1424,7 @@ export class WebDatabase {
          FROM ${this.t("public_opinions")} o
          WHERE o.cf_id = e.cf_id AND o.verdict != ''
          ORDER BY
+           CASE WHEN o.revision_label ~ '^v?[0-9]+' THEN (regexp_match(o.revision_label, '^v?([0-9]+)'))[1]::int ELSE -1 END DESC,
            CASE LOWER(o.roast_level) WHEN 'dark' THEN 3 WHEN 'medium' THEN 2 WHEN 'light' THEN 1 ELSE 0 END DESC,
            o.created_at DESC
          LIMIT 1

@@ -161,6 +161,7 @@ function applyPatchSeriesCleanly(
 ): { ok: boolean; alreadyApplied: boolean; errors: string[] } {
   const errors: string[] = [];
   let alreadyApplied = false;
+  const appliedModes: Array<"--3way" | "--recount"> = [];
 
   for (let i = 0; i < rawPatchFiles.length; i++) {
     const pf = rawPatchFiles[i]!;
@@ -177,21 +178,24 @@ function applyPatchSeriesCleanly(
       return { ok: false, alreadyApplied, errors };
     }
 
+    let usedMode: "--3way" | "--recount" = "--3way";
     let ap = runCmd("git", ["-C", slotDir, "apply", "--3way", pFile], { timeoutMs: 20_000 });
     if (ap.status !== 0) {
-      // Clean up any conflict markers/index entries left by --3way before retrying with --recount
+      // Clean up any conflict markers/index entries left by --3way before retrying with --recount,
+      // replaying prior patches with the exact mode that succeeded for each one.
       resetSlotWorktree(slotDir, baseCommit);
-      // Re-apply prior patches in series if i > 0
       let reapplied = true;
       for (let j = 0; j < i; j++) {
         const prevFile = join(tmpPatchDir, `${String(j).padStart(2, "0")}-${rawPatchFiles[j]!.attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`);
-        const rp = runCmd("git", ["-C", slotDir, "apply", "--recount", prevFile], { timeoutMs: 20_000 });
+        const prevMode = appliedModes[j] ?? "--3way";
+        const rp = runCmd("git", ["-C", slotDir, "apply", prevMode, prevFile], { timeoutMs: 20_000 });
         if (rp.status !== 0) {
           reapplied = false;
           break;
         }
       }
       if (reapplied) {
+        usedMode = "--recount";
         ap = runCmd("git", ["-C", slotDir, "apply", "--recount", pFile], { timeoutMs: 20_000 });
       }
     }
@@ -201,6 +205,7 @@ function applyPatchSeriesCleanly(
       resetSlotWorktree(slotDir, baseCommit);
       return { ok: false, alreadyApplied: false, errors };
     }
+    appliedModes.push(usedMode);
   }
 
   // Verify the patch series actually changed the worktree (guards against silent empty 3-way no-ops)

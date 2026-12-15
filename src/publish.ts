@@ -517,15 +517,24 @@ function truncateMarkdownSafely(md: string, maxChars: number): string {
   let cut = md.slice(0, maxChars);
   const lastNl = cut.lastIndexOf("\n");
   if (lastNl > maxChars * 0.7) cut = cut.slice(0, lastNl);
-  // Close any unclosed triple-backtick code fence cleanly
+  // Treat fenced code/script blocks as indivisible: if cut lands inside an open fence,
+  // step back BEFORE the opening ``` so we never publish a partial half-script!
   const fences = (cut.match(/```/g) ?? []).length;
   if (fences % 2 === 1) {
-    cut = `${cut.trimEnd()}\n\`\`\``;
+    const openIdx = cut.lastIndexOf("```");
+    if (openIdx > 0) {
+      cut = cut.slice(0, openIdx).trimEnd();
+    } else {
+      cut = `${cut.trimEnd()}\n\`\`\``;
+    }
   }
   return `${cut.trimEnd()}\n\n*(Summary truncated for compact display; full structured findings are in report_json.)*`;
 }
 
-function serializeBoundedReportV2(sanitizedReport: ReviewReportV2, maxBytes = 120_000): string {
+function serializeBoundedReportV2(
+  sanitizedReport: ReviewReportV2,
+  maxBytes = 120_000,
+): { boundedReport: ReviewReportV2; reportJson: string } {
   const clean: ReviewReportV2 = JSON.parse(JSON.stringify(sanitizedReport)) as ReviewReportV2;
 
   const fits = (obj: ReviewReportV2) => {
@@ -533,7 +542,7 @@ function serializeBoundedReportV2(sanitizedReport: ReviewReportV2, maxBytes = 12
     return Buffer.byteLength(s, "utf8") <= maxBytes ? s : null;
   };
   let out = fits(clean);
-  if (out) return out;
+  if (out) return { boundedReport: clean, reportJson: out };
 
   // Step 1: trim verbose execution log excerpts cleanly (whole fields, never mid-JSON!)
   for (const f of clean.findings) {
@@ -549,7 +558,7 @@ function serializeBoundedReportV2(sanitizedReport: ReviewReportV2, maxBytes = 12
     if (vf.master?.outputExcerpt) vf.master.outputExcerpt = vf.master.outputExcerpt.slice(0, 400);
   }
   out = fits(clean);
-  if (out) return out;
+  if (out) return { boundedReport: clean, reportJson: out };
 
   // Step 2: trim code excerpts and drop unverified scripts + raw log excerpts
   for (const f of clean.findings) {
@@ -566,19 +575,24 @@ function serializeBoundedReportV2(sanitizedReport: ReviewReportV2, maxBytes = 12
     if (vf.master) vf.master.outputExcerpt = "";
   }
   out = fits(clean);
-  if (out) return out;
+  if (out) return { boundedReport: clean, reportJson: out };
 
   // Step 3: NEVER truncate a bash script mid-file; omit oversized scripts intact and disclose omission!
   const omittedIds: string[] = [];
   const findingsByScriptSize = [...clean.findings]
     .filter((f) => f.repro_script)
     .sort((a, b) => (b.repro_script?.length || 0) - (a.repro_script?.length || 0));
+  const baseNotChecked = [...(clean.checks.not_checked ?? [])];
   for (const f of findingsByScriptSize) {
     delete f.repro_script;
     delete f.repro_filename;
     omittedIds.push(f.id);
+    clean.checks.not_checked = [
+      ...baseNotChecked,
+      `Inline reproducer script(s) for ${omittedIds.join(", ")} exceeded the 120 KB publish payload budget and were omitted intact from report_json.`,
+    ];
     out = fits(clean);
-    if (out) break;
+    if (out) return { boundedReport: clean, reportJson: out };
   }
   if (!out && clean.verified_fixes?.length) {
     for (const vf of clean.verified_fixes) {
@@ -586,14 +600,7 @@ function serializeBoundedReportV2(sanitizedReport: ReviewReportV2, maxBytes = 12
     }
     out = fits(clean);
   }
-  if (omittedIds.length > 0) {
-    clean.checks.not_checked = [
-      ...(clean.checks.not_checked ?? []),
-      `Inline reproducer script(s) for ${omittedIds.join(", ")} exceeded the 120 KB publish payload budget and were omitted intact from report_json.`,
-    ];
-    out = fits(clean);
-  }
-  if (out) return out;
+  if (out) return { boundedReport: clean, reportJson: out };
 
   throw new Error(`Structured v2 report exceeds ${maxBytes} bytes even after trimming excerpts and omitting scripts.`);
 }
@@ -645,8 +652,10 @@ export function buildOpinionPayloadFromReportV2(
     }
   }
 
-  const reportJson = serializeBoundedReportV2(cleanReport, 120_000);
-  const baseSummary = truncateMarkdownSafely(renderReportV2Markdown(cleanReport), 15_400);
+  // Render BOTH report_json and Markdown summary from the SAME bounded report so omitted scripts
+  // never leak into Markdown!
+  const { boundedReport, reportJson } = serializeBoundedReportV2(cleanReport, 120_000);
+  const baseSummary = truncateMarkdownSafely(renderReportV2Markdown(boundedReport), 15_400);
   const summary = isUnpublished
     ? truncateMarkdownSafely(
         `**[UNPUBLISHED PATCH]**${cleanPatchRef ? ` (${cleanPatchRef})` : ""} This review evaluated a local or fork branch rather than a patch posted to CommitFest/pgsql-hackers.\n\n${baseSummary}`,

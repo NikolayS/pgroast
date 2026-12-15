@@ -57,12 +57,29 @@ pg_port() {
   cat "$(_pgroast_node_port_file "$name")"
 }
 
+_pgroast_pid_owned() {
+  local d="$1"
+  [ -f "\${d}/postmaster.pid" ] || return 1
+  local pid
+  pid="$(head -n 1 "\${d}/postmaster.pid" 2>/dev/null | tr -d '[:space:]')"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$pid" -gt 1 ] || return 1
+  local cmd
+  cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+  case "$cmd" in
+    *postgres*"$WORKDIR"*|*"$WORKDIR"*postgres*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 pg_cleanup() {
   local i
   for (( i=\${#_PGROAST_STARTED_NODES[@]}-1; i>=0; i-- )); do
     local n="\${_PGROAST_STARTED_NODES[$i]}"
     local d="$(_pgroast_node_dir "$n")"
-    if [ -f "\${d}/postmaster.pid" ]; then
+    if _pgroast_pid_owned "$d"; then
       pg_ctl -D "$d" -m immediate stop >/dev/null 2>&1 || true
     fi
   done
@@ -113,7 +130,9 @@ pg_stop() {
   local name="\${1:-primary}"
   local mode="\${2:-fast}"
   local d="$(_pgroast_node_dir "$name")"
-  pg_ctl -D "$d" -m "$mode" -w stop >/dev/null 2>&1 || true
+  if _pgroast_pid_owned "$d"; then
+    pg_ctl -D "$d" -m "$mode" -w stop >/dev/null 2>&1 || true
+  fi
 }
 
 pg_init_standby() {
@@ -358,9 +377,9 @@ export function runSingleRepro(opts: {
     }
 
     const code = res.status ?? 1;
-    // Never treat an unmarked exit 0 as proven OK; scripts must explicitly emit PGROAST_RESULT:*.
+    // Never treat unmarked exit 0 as proven OK or unmarked exit 2 (e.g. bash misuse) as CRASH!
     const fallbackStatus: ReproStatus =
-      code === 0 ? "SKIP" : code === 77 ? "SKIP" : code === 2 ? "CRASH" : "ERROR";
+      code === 0 ? "SKIP" : code === 77 ? "SKIP" : "ERROR";
     const lastLine =
       code === 0
         ? "Script exited 0 without calling result OK/BUG/CRASH/SKIP"

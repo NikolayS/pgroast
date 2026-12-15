@@ -179,4 +179,5 @@ test("patch list prefers highest revision and keeps pills concise", () => {
   );
   expect(entries2[0]?.review?.revision).toBe("v2");
   expect(entries2[0]?.review?.finding).toContain("New v2 review.");
+  expect(entries2[0]?.verdict).toBe("NEEDS-COMMITTER-EYES");
 });

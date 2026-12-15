@@ -553,7 +553,8 @@ test("Round-2 hardening: real RRF precedents survive filter, dry-run embeds patc
     expect(Buffer.byteLength(payload.report_json!, "utf8")).toBeLessThanOrEqual(120_000);
     expect(parsedPub.findings[0]!.repro_script).toBeUndefined();
     expect(parsedPub.checks.not_checked.some((n) => n.includes("omitted intact"))).toBe(true);
-    // Truncated markdown summary must never end with an unclosed code fence
+    // Omitted script must NOT leak into Markdown summary either, and fences must stay balanced
+    expect(payload.summary).not.toContain("xxxxxxxx");
     expect(((payload.summary.match(/```/g) ?? []).length) % 2).toBe(0);
   } finally {
     rmSync(dryDir, { recursive: true, force: true });
@@ -570,6 +571,9 @@ test("repro-lib enforces strict result marker vs exit code", () => {
     // Unmarked exit 0 must NOT claim OK (returns SKIP)
     const unmarked = runSingleRepro({ script: "#!/usr/bin/env bash\nexit 0\n", pgInstDir: fakeInst });
     expect(unmarked.status).toBe("SKIP");
+    // Unmarked exit 2 must return ERROR (NEVER CRASH without actual crash log / marker!)
+    const exit2 = runSingleRepro({ script: "#!/usr/bin/env bash\nexit 2\n", pgInstDir: fakeInst });
+    expect(exit2.status).toBe("ERROR");
     // Contradictory marker (PGROAST_RESULT:BUG with exit 0) must return ERROR
     const mismatch = runSingleRepro({
       script: "#!/usr/bin/env bash\necho 'PGROAST_RESULT:BUG:fake'\nexit 0\n",
@@ -581,7 +585,7 @@ test("repro-lib enforces strict result marker vs exit code", () => {
   }
 });
 
-test("mergeFindingsAcrossAgents prefers introduced (patched=BUG, master=OK) proof when deduplicating cross-agent findings", () => {
+test("mergeFindingsAcrossAgents prefers introduced (patched=BUG, master=OK) proof AND keeps coherent prose", () => {
   const merged = mergeFindingsAcrossAgents(
     [
       {
@@ -622,5 +626,62 @@ test("mergeFindingsAcrossAgents prefers introduced (patched=BUG, master=OK) proo
   expect(merged.length).toBe(1);
   expect(merged[0]!.origin).toBe("introduced");
   expect(merged[0]!.repro_result?.master?.status).toBe("OK");
+  expect(merged[0]!.summary).toContain("Introduced regression");
   expect(merged[0]!.found_by.sort()).toEqual(["Claude", "Gemini"]);
+});
+
+test("cross-revision stable IDs are order-independent, never swap distinct same-file bugs, and match single-agent rewordings", () => {
+  const fStats = {
+    severity: "BUG" as const,
+    origin: "introduced" as const,
+    evidence: "reproduced" as const,
+    location: "src/bin/pg_dump/pg_dump_sort.c: repairBoundaryLoops()",
+    title: "Unresolvable loop through a table using a matview row type: pg_dump --statistics now errors out",
+    summary: "POST_DATA_BOUNDARY fallback leaves SECTION_DATA stats sorted after SECTION_POST_DATA stats.",
+    mechanism: "pg_fatal statistics dumped out of order.",
+    found_by: ["Claude", "Gemini"],
+    precedent_ids: [],
+  };
+  const fFunc = {
+    severity: "BUG" as const,
+    origin: "pre-existing" as const,
+    evidence: "reproduced" as const,
+    location: "src/bin/pg_dump/pg_dump_sort.c: repairMatViewBoundaryMultiLoop()",
+    title: "Function that reads a postponed matview keeps its pre-data section label, so pg_restore -j fails",
+    summary: "BEGIN ATOMIC function reading a postponed matview stays SECTION_PRE_DATA and fails parallel restore.",
+    mechanism: "repairMatViewBoundaryMultiLoop only postpones matviews.",
+    found_by: ["Claude"],
+    precedent_ids: [],
+  };
+
+  const prior = mergeFindingsAcrossAgents([fStats, fFunc], "v4");
+  expect(prior.map((f) => [f.id, f.title])).toEqual([
+    ["F001", fStats.title],
+    ["F002", fFunc.title],
+  ]);
+
+  // Reversed input order [fFunc, fStats] MUST preserve F001=stats, F002=func without swapping!
+  const rev = mergeFindingsAcrossAgents([fFunc, fStats], "v5", prior);
+  expect(rev.find((f) => f.title === fStats.title)?.id).toBe("F001");
+  expect(rev.find((f) => f.title === fFunc.title)?.id).toBe("F002");
+
+  // Partial re-report [fFunc only] MUST match F002 (NOT F001!)
+  const partial = mergeFindingsAcrossAgents([fFunc], "v5", prior);
+  expect(partial.length).toBe(1);
+  expect(partial[0]!.id).toBe("F002");
+
+  // Single-agent rewording of fFunc across revisions MUST keep F002 (not mint F003)
+  const reworded = mergeFindingsAcrossAgents(
+    [
+      {
+        ...fFunc,
+        title: "SQL-body function depending on a postponed matview stays labelled pre-data and breaks parallel restore",
+        found_by: ["Claude"],
+      },
+    ],
+    "v5",
+    prior,
+  );
+  expect(reworded.length).toBe(1);
+  expect(reworded[0]!.id).toBe("F002");
 });
