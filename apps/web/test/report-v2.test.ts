@@ -95,35 +95,39 @@ const sampleV2: ReportViewV2 = {
   created_at: "2026-12-15T20:00:00Z",
 };
 
-test("report v2 view parses, escapes XSS, renders 3-axis verdicts, dual-build table, reproducer, and fixed items", () => {
+test("report v2 view parses defensively, escapes XSS, renders unified findings, patched-vs-master, reproducer, and fixed items", () => {
   const parsed = parseReportV2(JSON.stringify(sampleV2));
   expect(parsed?.schema_version).toBe(2);
   expect(parseReportV2("{}")).toBeNull();
+  // Partial/malformed v2 payload must normalize cleanly instead of throwing during render
+  const partial = parseReportV2(JSON.stringify({ schema_version: 2, verdicts: {}, findings: [{}] }));
+  expect(partial?.schema_version).toBe(2);
+  expect(() => renderReportV2Body(partial!, 123)).not.toThrow();
 
   const html = renderReportV2Body(sampleV2, 999);
   expect(html).toContain("PLAUSIBLE");
   expect(html).toContain("OPEN QUESTIONS");
   expect(html).toContain("NEEDS WORK");
   expect(html).toContain("F002");
-  expect(html).toContain("Dual-Build Verification");
+  expect(html).toContain("Patched vs master");
   expect(html).toContain("Fixed Since Earlier Revision");
   expect(html).toContain("FIXED in v4");
-  expect(html).toContain("Prior Attempts");
+  expect(html).toContain("Prior Attempts on pgsql-hackers");
   expect(html).toContain("tests/F002.sh");
   expect(html).toContain("&lt;script&gt;xss&lt;/script&gt;");
   expect(html).not.toContain("<script>xss</script>");
 });
 
-test("patch list carries revision and structured finding counts pills", () => {
+test("patch list prefers highest revision and keeps pills concise", () => {
   const pills = renderFindingCountsPills(
     { open: 2, bug: 1, risky: 1, design: 0, nitpick: 0, reproduced: 1, fixed: 0 },
     "v4",
   );
   expect(pills).toContain("v4");
   expect(pills).toContain("1 BUG");
-  expect(pills).toContain("1 RISKY");
   expect(pills).toContain("1 reproduced");
 
+  // v4 medium must beat older v2 dark review on the list row
   const entries = attachReviews(
     [{ cf_id: 7797, title: "Slot sync", status: "Needs review", authors: "Dmitry", verdict: "NEEDS-COMMITTER-EYES" }],
     [
@@ -131,6 +135,15 @@ test("patch list carries revision and structured finding counts pills", () => {
         cf_id: 7797,
         verdict: "NEEDS-COMMITTER-EYES",
         roast_level: "dark",
+        summary_preview: "Old v2 dark review.",
+        revision_label: "v2",
+        finding_counts: { open: 3, bug: 2, risky: 1, design: 0, nitpick: 0, reproduced: 2, fixed: 0 },
+        created_at: "2026-12-10T20:00:00Z",
+      },
+      {
+        cf_id: 7797,
+        verdict: "NEEDS-COMMITTER-EYES",
+        roast_level: "medium",
         summary_preview: "v4 fixes catalog_xmin.",
         revision_label: "v4",
         finding_counts: { open: 1, bug: 0, risky: 1, design: 0, nitpick: 0, reproduced: 1, fixed: 1 },
@@ -139,5 +152,6 @@ test("patch list carries revision and structured finding counts pills", () => {
     ],
   );
   expect(entries[0]?.review?.revision).toBe("v4");
+  expect(entries[0]?.review?.findingCounts?.bug).toBe(0);
   expect(entries[0]?.review?.findingCounts?.risky).toBe(1);
 });

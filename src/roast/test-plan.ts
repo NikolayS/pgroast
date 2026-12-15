@@ -43,6 +43,9 @@ export function mesonPlan(files: string[], listed: string, fallback: string[]) {
     if (/src\/backend\/utils\/adt\/ruleutils\.c$|src\/bin\/pg_dump\//.test(file)) {
       extraSuites.add("pg_dump");
     }
+    if (/src\/backend\/parser\/gram\.y$/.test(file)) {
+      extraSuites.add("ecpg");
+    }
     if (/^src\/backend\/replication\/logical\/(?:worker|tablesync|applyparallelworker|proto|origin)/.test(file)) {
       extraSuites.add("subscription");
     }
@@ -64,12 +67,17 @@ export function mesonPlan(files: string[], listed: string, fallback: string[]) {
   const missing = [...wanted].filter((name) => !tests.has(name));
   const selected = [...wanted].filter((name) => tests.has(name));
   const combinedFallback = [...new Set([...fallback, ...extraSuites])];
+  const touchesCoreNonReplBackend = files.some(
+    (f) => /^src\/backend\//.test(f) && !/^src\/backend\/replication\//.test(f),
+  );
 
   // Positional names and --suite would intersect. Expand explicit suites
   // to names so selecting a TAP test still covers other touched components.
   if (selected.length) {
     for (const [name, suite] of tests) {
-      if (suite !== "regress" && combinedFallback.includes(suite) && !wanted.has(name)) selected.push(name);
+      if ((suite !== "regress" || touchesCoreNonReplBackend) && combinedFallback.includes(suite) && !wanted.has(name)) {
+        selected.push(name);
+      }
     }
   }
   const suites = new Set(tests.values());

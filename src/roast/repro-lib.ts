@@ -12,7 +12,7 @@
 //    temp WORKDIR against patched binaries AND (optionally) unpatched master binaries.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -67,7 +67,7 @@ pg_cleanup() {
     fi
   done
 }
-trap pg_cleanup EXIT
+trap pg_cleanup EXIT INT TERM
 
 pg_init() {
   local name="\${1:-primary}"
@@ -205,6 +205,39 @@ function parseResultLine(text: string): { status: ReproStatus; reason: string } 
   return null;
 }
 
+const SENSITIVE_ENV_RE =
+  /^(?:PG(?:DATABASE|HOST|HOSTADDR|PORT|USER|PASSWORD|PASSFILE|OPTIONS|SSL\w*|APPNAME|SERVICE|REQUIRE\w*)|(?:OPENAI|ANTHROPIC|GEMINI|GOOGLE|GITHUB|GITLAB|AWS|AZURE|CLOUDFLARE|CF_ACCESS|OPENROUTER|PGROAST)_\w+|.*(?:TOKEN|SECRET|API_KEY|PASSWORD|COOKIE|CREDENTIAL).*)$/i;
+
+function sanitizedReproEnv(extra?: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v == null || SENSITIVE_ENV_RE.test(k)) continue;
+    clean[k] = v;
+  }
+  return { ...clean, ...(extra ?? {}) };
+}
+
+function killRemainingPostmasters(workDir: string): void {
+  try {
+    for (const entry of readdirSync(workDir)) {
+      if (!entry.startsWith("node_")) continue;
+      const pidFile = join(workDir, entry, "postmaster.pid");
+      if (!existsSync(pidFile)) continue;
+      const firstLine = readFileSync(pidFile, "utf8").split("\n")[0]?.trim() || "";
+      const pid = Number(firstLine);
+      if (Number.isInteger(pid) && pid > 1) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // already exited
+        }
+      }
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
 export function runSingleRepro(opts: {
   script: string;
   pgInstDir: string;
@@ -238,28 +271,25 @@ export function runSingleRepro(opts: {
       timeout: opts.timeoutMs ?? 60_000,
       encoding: "utf8",
       maxBuffer: 4 * 1024 * 1024,
-      env: {
-        ...process.env,
+      env: sanitizedReproEnv({
         PG_BIN: binDir,
         WORKDIR: workDir,
         REPRO_LIB: libPath,
         ...(opts.env ?? {}),
-      },
+      }),
     });
     const durationMs = Date.now() - t0;
     const timedOut = Boolean(res.error && (res.error as NodeJS.ErrnoException).code === "ETIMEDOUT");
     const combined = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
 
-    // Also inspect any postgres log files left in workDir for crashes
+    // Scan ALL node_*.log files left in workDir for crashes/assertions (primary, standby, pub, sub, etc.)
     let logCrashText = "";
     try {
-      for (const name of ["node_primary.log", "node_standby.log"]) {
+      for (const name of readdirSync(workDir).filter((f) => /^node_.*\.log$/.test(f)).sort()) {
         const lf = join(workDir, name);
-        if (existsSync(lf)) {
-          const txt = readFileSync(lf, "utf8");
-          if (CRASH_RE.test(txt)) {
-            logCrashText += `\n[${name}]\n${txt.slice(-1200)}`;
-          }
+        const txt = readFileSync(lf, "utf8");
+        if (CRASH_RE.test(txt)) {
+          logCrashText += `\n[${name}]\n${txt.slice(-1200)}`;
         }
       }
     } catch {
@@ -316,6 +346,7 @@ export function runSingleRepro(opts: {
       crashDetected,
     };
   } finally {
+    killRemainingPostmasters(workDir);
     try {
       rmSync(workDir, { recursive: true, force: true });
     } catch {

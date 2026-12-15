@@ -500,7 +500,7 @@ async function verifyInPool(opts: VerificationOptions, capture: (packet: Record<
       log(`verify: running initial meson setup in ${buildDir} (one-time per slot)...`);
       const setup = runCmd(
         "meson",
-        ["setup", buildDir, slotDir, `--prefix=${instDir}`, "-Dcassert=true", "-Ddebug=false", "-Doptimization=1", "-Ddocs=disabled"],
+        ["setup", buildDir, slotDir, `--prefix=${instDir}`, "-Dcassert=true", "-Dinjection_points=true", "-Ddebug=false", "-Doptimization=1", "-Ddocs=disabled"],
         { cwd: slotDir, timeoutMs: 120_000 },
       );
       if (setup.status !== 0) {
@@ -816,7 +816,9 @@ export interface DualBuildSession {
   baseSha: string;
   slotDir: string;
   buildDir: string;
-  patchedInstDir: string;
+  /** Non-null ONLY when git apply, meson compile, AND meson install all succeeded for THIS patch. */
+  patchedInstDir: string | null;
+  patchedReady: boolean;
   masterInstDir: string | null;
   appliedFiles: string[];
   patchFiles: string[];
@@ -836,6 +838,56 @@ export interface DualBuildSession {
   cleanup: () => void;
 }
 
+function ensureInjectionPointsConfigured(buildDir: string, cwd: string, log: (m: string) => void): void {
+  const optsPath = join(buildDir, "meson-info", "intro-buildoptions.json");
+  if (!existsSync(optsPath)) return;
+  try {
+    const opts = JSON.parse(readFileSync(optsPath, "utf8")) as Array<{ name?: string; value?: unknown }>;
+    const ip = opts.find((o) => o.name === "injection_points");
+    if (ip && ip.value === false) {
+      log(`verify: enabling -Dinjection_points=true on existing meson build ${buildDir}...`);
+      runCmd("meson", ["configure", buildDir, "-Dinjection_points=true"], { cwd, timeoutMs: 60_000 });
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+function acquireNamedLock(lockDir: string, timeoutMs = 60_000): boolean {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      mkdirSync(lockDir);
+      writeFileSync(join(lockDir, "pid"), `${process.pid}\n`);
+      return true;
+    } catch {
+      // Reclaim stale lock from dead PID or older than 45 minutes
+      try {
+        const st = statSync(lockDir);
+        const pidFile = join(lockDir, "pid");
+        let alive = true;
+        if (existsSync(pidFile)) {
+          const pid = Number(readFileSync(pidFile, "utf8").trim());
+          if (pid > 0) {
+            try {
+              process.kill(pid, 0);
+            } catch {
+              alive = false;
+            }
+          }
+        }
+        if (!alive || Date.now() - st.mtimeMs > 45 * 60_000) {
+          rmSync(lockDir, { recursive: true, force: true });
+        }
+      } catch {
+        // ignore race
+      }
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  }
+  return false;
+}
+
 function ensureMasterBuild(
   pgRepo: string,
   baseRef: string,
@@ -848,42 +900,36 @@ function ensureMasterBuild(
   const buildDir = join(masterDir, "build");
   const instDir = join(masterDir, "inst");
   const stampFile = join(instDir, ".pgroast-base-sha");
+  const expectedStamp = baseSha ? `${baseSha}+ip1` : "";
 
-  // Fast path: already built at exact baseSha
+  // Fast path: already built at exact baseSha with injection_points=true
   if (
-    baseSha &&
+    expectedStamp &&
     existsSync(join(instDir, "bin", "postgres")) &&
     existsSync(stampFile) &&
-    readFileSync(stampFile, "utf8").trim() === baseSha
+    readFileSync(stampFile, "utf8").trim() === expectedStamp
   ) {
     log(`verify: reusing cached master baseline build (${baseSha})`);
     return instDir;
   }
 
-  // Acquire master lock briefly
-  const deadline = Date.now() + 60_000;
-  let locked = false;
-  while (Date.now() < deadline) {
-    try {
-      mkdirSync(lockDir);
-      writeFileSync(join(lockDir, "pid"), `${process.pid}\n`);
-      locked = true;
-      break;
-    } catch {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
-    }
-  }
-  if (!locked) {
+  // Acquire master lock with stale-PID reclamation
+  if (!acquireNamedLock(lockDir, 60_000)) {
     log("verify: master baseline lock busy; proceeding without master comparison build");
-    return existsSync(join(instDir, "bin", "postgres")) ? instDir : null;
+    return existsSync(join(instDir, "bin", "postgres")) &&
+      expectedStamp &&
+      existsSync(stampFile) &&
+      readFileSync(stampFile, "utf8").trim() === expectedStamp
+      ? instDir
+      : null;
   }
 
   try {
     if (
-      baseSha &&
+      expectedStamp &&
       existsSync(join(instDir, "bin", "postgres")) &&
       existsSync(stampFile) &&
-      readFileSync(stampFile, "utf8").trim() === baseSha
+      readFileSync(stampFile, "utf8").trim() === expectedStamp
     ) {
       return instDir;
     }
@@ -906,20 +952,22 @@ function ensureMasterBuild(
       if (wt.status !== 0) return null;
     }
     if (!existsSync(join(buildDir, "build.ninja"))) {
-      log("verify: configuring master baseline meson build (-Dcassert=true)...");
+      log("verify: configuring master baseline meson build (-Dcassert=true -Dinjection_points=true)...");
       const setup = runCmd(
         "meson",
         ["setup", buildDir, masterDir, `--prefix=${instDir}`, "-Dcassert=true", "-Dinjection_points=true", "-Ddebug=false", "-Doptimization=1", "-Ddocs=disabled"],
         { cwd: masterDir, timeoutMs: 180_000 },
       );
       if (setup.status !== 0) return null;
+    } else {
+      ensureInjectionPointsConfigured(buildDir, masterDir, log);
     }
     log("verify: compiling & installing master baseline build...");
     const comp = runCmd("meson", ["compile", "-C", buildDir], { cwd: masterDir, timeoutMs: 300_000 });
     if (comp.status !== 0) return null;
     const inst = runCmd("meson", ["install", "-C", buildDir, "--no-rebuild", "--quiet"], { timeoutMs: 90_000 });
     if (inst.status !== 0) return null;
-    if (baseSha) writeFileSync(stampFile, `${baseSha}\n`, "utf8");
+    if (expectedStamp) writeFileSync(stampFile, `${expectedStamp}\n`, "utf8");
     return instDir;
   } finally {
     releasePoolSlot(lockDir);
@@ -1002,7 +1050,8 @@ export function prepareDualBuild(opts: {
       baseSha,
       slotDir,
       buildDir,
-      patchedInstDir,
+      patchedInstDir: null,
+      patchedReady: false,
       masterInstDir: null,
       appliedFiles: [],
       patchFiles: rawPatchFiles.map((p) => p.attachment.name),
@@ -1072,6 +1121,8 @@ export function prepareDualBuild(opts: {
         session.compileDetail = `meson setup failed: ${(setup.stderr || setup.stdout).slice(-600)}`;
         return session;
       }
+    } else {
+      ensureInjectionPointsConfigured(buildDir, slotDir, log);
     }
 
     const t0 = Date.now();
@@ -1091,6 +1142,9 @@ export function prepareDualBuild(opts: {
     const inst = runCmd("meson", ["install", "-C", buildDir, "--no-rebuild", "--quiet"], { timeoutMs: 90_000 });
     if (inst.status !== 0) {
       coverageNotes.push("Patched meson install failed; live reproducers unavailable.");
+    } else if (existsSync(join(patchedInstDir, "bin", "postgres"))) {
+      session.patchedInstDir = patchedInstDir;
+      session.patchedReady = true;
     }
 
     // 4. Targeted Meson tests (excluding setup jobs from pass count!)

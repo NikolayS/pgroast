@@ -474,6 +474,81 @@ export function buildOpinionPayloadFromRoast(
   };
 }
 
+function sanitizeStringsDeep<T>(value: T): T {
+  if (typeof value === "string") {
+    return value
+      .replace(/\/Users\/[^\s"':;,)]+/g, "<local-path>")
+      .replace(/\/home\/[^\s"':;,)]+/g, "<local-path>")
+      .replace(/\/var\/folders\/[^\s"':;,)]+/g, "<tmp>") as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeStringsDeep(item)) as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeStringsDeep(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function serializeBoundedReportV2(report: ReviewReportV2, maxBytes = 120_000): string {
+  // Deep-clone, strip raw internal agent error text, and scrub local paths recursively
+  const clean: ReviewReportV2 = sanitizeStringsDeep({
+    ...report,
+    agents: {
+      ...report.agents,
+      runs: (report.agents?.runs ?? []).map((r) => ({
+        agent: r.agent,
+        display_name: r.display_name,
+        status: r.status,
+        duration_ms: r.duration_ms,
+        findings_raw: r.findings_raw,
+      })),
+    },
+  });
+
+  const fits = (obj: ReviewReportV2) => {
+    const s = JSON.stringify(obj);
+    return Buffer.byteLength(s, "utf8") <= maxBytes ? s : null;
+  };
+  let out = fits(clean);
+  if (out) return out;
+
+  // Step 1: trim verbose execution log excerpts cleanly (whole fields, never mid-JSON!)
+  for (const f of clean.findings) {
+    if (f.repro_result?.patched?.outputExcerpt) {
+      f.repro_result.patched.outputExcerpt = f.repro_result.patched.outputExcerpt.slice(0, 400);
+    }
+    if (f.repro_result?.master?.outputExcerpt) {
+      f.repro_result.master.outputExcerpt = f.repro_result.master.outputExcerpt.slice(0, 400);
+    }
+  }
+  out = fits(clean);
+  if (out) return out;
+
+  // Step 2: trim code excerpts and non-reproduced scripts
+  for (const f of clean.findings) {
+    if (f.code_excerpt && f.code_excerpt.length > 600) f.code_excerpt = f.code_excerpt.slice(0, 600);
+    if (f.repro_script && f.evidence !== "reproduced") delete f.repro_script;
+  }
+  out = fits(clean);
+  if (out) return out;
+
+  // Step 3: drop raw log excerpts entirely and cap repro scripts at 4KB
+  for (const f of clean.findings) {
+    if (f.repro_result?.patched) f.repro_result.patched.outputExcerpt = "";
+    if (f.repro_result?.master) f.repro_result.master.outputExcerpt = "";
+    if (f.repro_script && f.repro_script.length > 4000) f.repro_script = f.repro_script.slice(0, 4000);
+  }
+  out = fits(clean);
+  if (out) return out;
+
+  throw new Error(`Structured v2 report exceeds ${maxBytes} bytes even after trimming excerpts.`);
+}
+
 export function buildOpinionPayloadFromReportV2(
   report: ReviewReportV2,
   opts?: { cfIdOverride?: number; unpublished?: boolean; patchRef?: string },
@@ -482,7 +557,10 @@ export function buildOpinionPayloadFromReportV2(
   if (!Number.isInteger(cfId) || cfId <= 0) {
     throw new Error("Could not determine CommitFest patch ID from report.json (pass --cf-id <id>).");
   }
-  const okAgents = report.agents.runs.filter((r) => r.status === "ok");
+  const okAgents = (report.agents?.runs ?? []).filter((r) => r.status === "ok");
+  if (okAgents.length === 0) {
+    throw new Error("Refusing to publish a v2 review with 0 completed agents.");
+  }
   const agentNames = [...new Set(okAgents.map((r) => r.display_name))];
   const backend =
     okAgents.length > 1 ? "multi-agent" : okAgents[0]?.agent || report.agents.runs[0]?.agent || "agentic";
@@ -508,23 +586,20 @@ export function buildOpinionPayloadFromReportV2(
     ...(evidenceParts.length ? { evidence: evidenceParts.join(" | ") } : {}),
     ...(report.revision.label ? { revision: report.revision.label } : {}),
   };
-  if (opts?.unpublished || opts?.patchRef) {
+  const isUnpublished = Boolean(opts?.unpublished || opts?.patchRef?.trim());
+  const cleanPatchRef = (opts?.patchRef || "").trim().slice(0, 160);
+  if (isUnpublished) {
     cleanModels.unpublished = "true";
-    if (opts.patchRef && checkPublishConfidentiality(opts.patchRef).ok) {
-      cleanModels.patch_ref = opts.patchRef.trim().slice(0, 160);
+    if (cleanPatchRef && checkPublishConfidentiality(cleanPatchRef).ok) {
+      cleanModels.patch_ref = cleanPatchRef;
     }
   }
 
-  const summary = renderReportV2Markdown(report).slice(0, 15_800).trim();
-  // Strip any local paths from report_json before publishing
-  const sanitizedReport: ReviewReportV2 = {
-    ...report,
-    checks: {
-      ...report.checks,
-      checked: report.checks.checked.map((s) => s.replace(/\/Users\/[^\s"']+/g, "<local>")),
-      not_checked: report.checks.not_checked.map((s) => s.replace(/\/Users\/[^\s"']+/g, "<local>")),
-    },
-  };
+  const baseSummary = sanitizeStringsDeep(renderReportV2Markdown(report)).slice(0, 15_400).trim();
+  const summary = isUnpublished
+    ? `**[UNPUBLISHED PATCH]**${cleanPatchRef ? ` (${cleanPatchRef})` : ""} This review evaluated a local or fork branch rather than a patch posted to CommitFest/pgsql-hackers.\n\n${baseSummary}`.slice(0, 16_000)
+    : baseSummary;
+  const reportJson = serializeBoundedReportV2(report, 120_000);
 
   return {
     cf_id: cfId,
@@ -548,7 +623,7 @@ export function buildOpinionPayloadFromReportV2(
     confidence: report.verdicts.confidence,
     summary,
     revision_label: report.revision.label || "",
-    report_json: JSON.stringify(sanitizedReport).slice(0, 120_000),
+    report_json: reportJson,
   };
 }
 
@@ -591,7 +666,13 @@ export async function publishReportV2Opinion(opts: {
       ...getCfAccessHeaders(),
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(20_000),
   });
+  if (isCloudflareAccessResponse(res)) {
+    throw new Error(
+      `Cloudflare Access intercepted ${hubBase}. Set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (or CF_ACCESS_JWT) and retry.`,
+    );
+  }
   const body = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean };
   if (!res.ok) {
     throw new Error(`Publish failed (HTTP ${res.status}): ${body.error || res.statusText}`);

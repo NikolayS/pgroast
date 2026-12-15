@@ -34,6 +34,7 @@ import {
   type PriorAttemptV2,
   type ReadinessStatus,
   type ReviewReportV2,
+  type VerifiedFixV2,
 } from "./report-v2.ts";
 import { REPRO_LIB_SH, runDualRepro, type DualReproResult } from "./repro-lib.ts";
 import { prepareDualBuild, type DualBuildSession } from "./verify.ts";
@@ -101,6 +102,7 @@ export interface AgenticReviewOptions {
   focusPrompt?: string;
   timeoutMs?: number;
   skipBuild?: boolean;
+  dryRun?: boolean;
   withMasterBaseline?: boolean;
   search?: SearchFn;
   runner?: AgentRunnerFn;
@@ -214,15 +216,61 @@ function stripFences(raw: string): string {
   return m?.[1]?.trim() ?? s;
 }
 
+/** Extract a valid JSON object from raw agent output using a balanced-brace scanner
+ * (checks fenced ```json blocks first, then scans balanced {...} candidates from the end). */
 function extractFirstJsonObject(raw: string): unknown {
   const trimmed = stripFences(raw);
   try {
     return JSON.parse(trimmed);
   } catch {
-    const start = trimmed.indexOf("{");
-    const end = trimmed.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      return JSON.parse(trimmed.slice(start, end + 1));
+    // 1. Check fenced ```json ... ``` blocks from last to first
+    const fenceMatches = Array.from(raw.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n```/gi));
+    for (let i = fenceMatches.length - 1; i >= 0; i--) {
+      try {
+        return JSON.parse(fenceMatches[i]![1]!.trim());
+      } catch {
+        // try next
+      }
+    }
+    // 2. Scan balanced top-level {...} objects from right to left (respecting JSON strings/escapes)
+    const candidates: string[] = [];
+    let depth = 0;
+    let start = -1;
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i]!;
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === "\\") {
+          esc = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === "{") {
+        if (depth === 0) start = i;
+        depth++;
+      } else if (ch === "}") {
+        if (depth > 0) {
+          depth--;
+          if (depth === 0 && start >= 0) {
+            candidates.push(raw.slice(start, i + 1));
+            start = -1;
+          }
+        }
+      }
+    }
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      try {
+        return JSON.parse(candidates[i]!);
+      } catch {
+        // keep searching
+      }
     }
     throw new Error("Response did not contain valid JSON");
   }
@@ -251,13 +299,24 @@ export function parseAgentRawResponse(rawStdout: string): AgentRawResponse {
   const validOrigin = new Set(["introduced", "pre-existing", "design"]);
   const validEv = new Set(["reproduced", "from_hunk", "static", "design_question"]);
 
-  const idea = validIdea.has(String(candidate.idea_verdict)) ? (String(candidate.idea_verdict) as IdeaVerdictStatus) : "PLAUSIBLE";
+  // Strictly reject empty or malformed JSON objects (never accept `{}` as a completed review!)
+  if (
+    !candidate ||
+    typeof candidate !== "object" ||
+    !validIdea.has(String(candidate.idea_verdict)) ||
+    !validDesign.has(String(candidate.design_verdict)) ||
+    !validReady.has(String(candidate.readiness)) ||
+    typeof candidate.assessment !== "string" ||
+    !candidate.assessment.trim()
+  ) {
+    throw new Error("Agent JSON missing required verdict or assessment fields");
+  }
+
+  const idea = String(candidate.idea_verdict) as IdeaVerdictStatus;
   const basisRaw = String(candidate.idea_basis || "own");
   const ideaBasis = (basisRaw === "thread" || basisRaw === "precedents" ? basisRaw : "own") as "thread" | "own" | "precedents";
-  const design = validDesign.has(String(candidate.design_verdict))
-    ? (String(candidate.design_verdict) as DesignVerdictStatus)
-    : "OPEN_QUESTIONS";
-  const readiness = validReady.has(String(candidate.readiness)) ? (String(candidate.readiness) as ReadinessStatus) : "NEEDS_WORK";
+  const design = String(candidate.design_verdict) as DesignVerdictStatus;
+  const readiness = String(candidate.readiness) as ReadinessStatus;
 
   const rawFindings = Array.isArray(candidate.findings) ? candidate.findings : [];
   const findings: AgentRawFinding[] = [];
@@ -305,26 +364,29 @@ function spawnAsync(
     const child = spawn(bin, args, {
       cwd: opts.cwd,
       env: opts.env,
+      detached: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
 
+    const killGroup = (sig: NodeJS.Signals) => {
+      try {
+        if (child.pid) process.kill(-child.pid, sig);
+      } catch {
+        try {
+          child.kill(sig);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill("SIGTERM");
-        setTimeout(() => {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // ignore
-          }
-        }, 3000);
-      } catch {
-        // ignore
-      }
+      killGroup("SIGTERM");
+      setTimeout(() => killGroup("SIGKILL"), 3000);
     }, opts.timeoutMs);
 
     child.stdout.on("data", (d: Buffer) => {
@@ -371,11 +433,14 @@ export async function defaultAgentRunner(inv: AgentInvocation): Promise<{
   };
 
   try {
+    const resultFile = join(inv.scratchDir, "result.json");
+    const promptFile = join(inv.scratchDir, "prompt.md");
+    writeFileSync(promptFile, inv.prompt, "utf8");
+
     if (inv.agent === "agy") {
       const model =
         inv.model || (inv.effort === "xhigh" ? "gemini-4-neon-xhigh" : "gemini-4-neon-high");
       const timeoutSecs = Math.max(60, Math.round(inv.timeoutMs / 1000));
-      const resultFile = join(inv.scratchDir, "result.json");
       const args = [
         "--model",
         model,
@@ -391,7 +456,7 @@ export async function defaultAgentRunner(inv: AgentInvocation): Promise<{
       if (inv.effort && !model.endsWith(`-${inv.effort}`)) args.push("--effort", inv.effort);
       args.push(
         "-p",
-        `${inv.prompt}\n\nAlso write the exact same JSON object to \`${resultFile}\` before finishing.`,
+        `Read and follow every instruction in ${promptFile}. Write your final JSON object to ${resultFile} and return ONLY that same valid JSON object in your final reply.`,
       );
       const res = await spawnAsync("agy", args, {
         cwd: inv.cwd,
@@ -451,6 +516,13 @@ export async function defaultAgentRunner(inv: AgentInvocation): Promise<{
         timeoutMs: inv.timeoutMs,
       });
       const durationMs = Date.now() - t0;
+      if (existsSync(resultFile)) {
+        try {
+          return { ok: true, response: parseAgentRawResponse(readFileSync(resultFile, "utf8")), durationMs };
+        } catch {
+          // fall through
+        }
+      }
       if (res.timedOut) return { ok: false, error: `codex timed out after ${Math.round(inv.timeoutMs / 1000)}s`, durationMs };
       const raw = existsSync(lastMsgFile) ? readFileSync(lastMsgFile, "utf8") : res.stdout;
       if (!raw.trim()) {
@@ -459,8 +531,8 @@ export async function defaultAgentRunner(inv: AgentInvocation): Promise<{
       return { ok: true, response: parseAgentRawResponse(raw), durationMs };
     }
 
-    // Claude Code (cc or cw) — defaults to latest frontier Fable model (overridable via --model / PGROAST_AGENTIC_CLAUDE_MODEL)
-    const model = inv.model || process.env.PGROAST_AGENTIC_CLAUDE_MODEL?.trim() || "fable";
+    // Claude Code (cc or cw) — defaults to public "opus" (override via --model fable or PGROAST_AGENTIC_CLAUDE_MODEL=fable)
+    const model = inv.model || process.env.PGROAST_AGENTIC_CLAUDE_MODEL?.trim() || "opus";
     const effort = inv.effort || "high";
     const args = [
       "-p",
@@ -481,11 +553,26 @@ export async function defaultAgentRunner(inv: AgentInvocation): Promise<{
       timeoutMs: inv.timeoutMs,
     });
     const durationMs = Date.now() - t0;
+    if (existsSync(resultFile)) {
+      try {
+        return { ok: true, response: parseAgentRawResponse(readFileSync(resultFile, "utf8")), durationMs };
+      } catch {
+        // fall through
+      }
+    }
     if (res.timedOut) return { ok: false, error: `claude timed out after ${Math.round(inv.timeoutMs / 1000)}s`, durationMs };
     if (res.status !== 0 && !res.stdout.trim()) {
       return { ok: false, error: `claude exited ${res.status}: ${res.stderr.slice(-400)}`, durationMs };
     }
-    return { ok: true, response: parseAgentRawResponse(res.stdout), durationMs };
+    try {
+      return { ok: true, response: parseAgentRawResponse(res.stdout), durationMs };
+    } catch (e) {
+      return {
+        ok: false,
+        error: `${e instanceof Error ? e.message : String(e)} (exit=${res.status}, stdout=${res.stdout.slice(-260).replace(/\s+/g, " ")})`,
+        durationMs,
+      };
+    }
   } catch (err) {
     return {
       ok: false,
@@ -542,9 +629,9 @@ function buildAgentPrompt(args: {
           `- **git apply:** ${session.gitApply} — ${session.applyDetail}`,
           `- **meson compile (-Dcassert=true):** ${session.mesonCompile} — ${session.compileDetail}`,
           `- **meson test (${session.testSuites.join(", ") || "none"}):** ${session.testsStatus} — ${session.testDetail}`,
-          ...(session.patchedInstDir && existsSync(join(session.patchedInstDir, "bin", "postgres"))
+          ...(session.patchedReady && session.patchedInstDir
             ? [`- **PATCHED_BIN:** \`${join(session.patchedInstDir, "bin")}\``]
-            : []),
+            : ["- **PATCHED_BIN:** unavailable (patch did not apply/compile/install cleanly)"]),
           ...(session.masterInstDir && existsSync(join(session.masterInstDir, "bin", "postgres"))
             ? [`- **MASTER_BIN:** \`${join(session.masterInstDir, "bin")}\``]
             : []),
@@ -613,8 +700,10 @@ function combineThreeAxisVerdicts(responses: AgentRawResponse[]): {
   const worstDesign = [...responses].sort((a, b) => designRank[a.design_verdict] - designRank[b.design_verdict])[0]!;
   const worstReady = [...responses].sort((a, b) => readyRank[a.readiness] - readyRank[b.readiness])[0]!;
 
-  // Pick richest assessment (prefer one with the most findings or longest substantive text)
-  const bestAssessment = [...responses].sort((a, b) => b.findings.length - a.findings.length || b.assessment.length - a.assessment.length)[0]!;
+  // Pick richest assessment (prefer one with verified BUG/RISKY findings over raw count of nitpicks)
+  const scoreRes = (r: AgentRawResponse) =>
+    r.findings.reduce((s, f) => s + (f.severity === "BUG" ? 10 : f.severity === "RISKY" ? 6 : 1) + (f.evidence === "reproduced" ? 5 : 0), 0);
+  const bestAssessment = [...responses].sort((a, b) => scoreRes(b) - scoreRes(a) || b.assessment.length - a.assessment.length)[0]!;
 
   return {
     idea: { status: worstIdea.idea_verdict, basis: worstIdea.idea_basis, reason: worstIdea.idea_reason },
@@ -662,18 +751,22 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
       search: opts.search,
     });
     if (precRes.precedents.length > 0) {
-      precedentsBlock = renderPrecedentsForPrompt(precRes.precedents);
-      priorAttempts = precRes.precedents.map((p) => {
-        const cleanReason = (p.objection || p.summary || "").replace(/\s+/g, " ").trim();
-        return {
-          id: p.id,
-          title: p.title,
-          outcome: p.status || "unknown",
-          date: p.date || "",
-          reason: cleanReason.length > 220 ? `${cleanReason.slice(0, 219).trimEnd()}…` : cleanReason,
-          url: p.url || "",
-        };
-      });
+      // Keep only high-relevance precedents to avoid keyword noise
+      const relevant = precRes.precedents.filter((p) => (p.score ?? 1) >= 0.25).slice(0, 4);
+      if (relevant.length > 0) {
+        precedentsBlock = renderPrecedentsForPrompt(relevant);
+        priorAttempts = relevant.map((p) => {
+          const cleanReason = (p.objection || p.summary || "").replace(/\s+/g, " ").trim();
+          return {
+            id: p.id,
+            title: p.title,
+            outcome: p.status || "unknown",
+            date: p.date || "",
+            reason: cleanReason.length > 220 ? `${cleanReason.slice(0, 219).trimEnd()}…` : cleanReason,
+            url: p.url || "",
+          };
+        });
+      }
     }
   } catch (err) {
     log(`agentic: precedent lookup skipped (${err instanceof Error ? err.message : String(err)})`);
@@ -690,6 +783,74 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     }
   } catch {
     // non-fatal
+  }
+
+  // Dry-run mode: write prompt + schema locally and return without compiling or calling any model!
+  if (opts.dryRun) {
+    const dryDir = opts.outDir || mkdtempSync(join(tmpdir(), "pgroast-dry-"));
+    mkdirSync(dryDir, { recursive: true });
+    const systemPromptDry = readFileSync(join(REPO_ROOT, "prompts", "agentic-review.md"), "utf8").trim();
+    const dryPrompt = buildAgentPrompt({
+      systemPrompt: systemPromptDry,
+      proposal: opts.proposal,
+      revLabel,
+      session: null,
+      precedentsBlock,
+      invariantsBlock,
+      priorFindings: (opts.priorReport?.findings ?? []).filter((f) => f.state === "open"),
+      focusPrompt: opts.focusPrompt,
+      scratchDir: dryDir,
+      reproLibPath: join(dryDir, "repro-lib.sh"),
+    });
+    writeFileSync(join(dryDir, "dry-run-prompt.md"), dryPrompt, "utf8");
+    writeFileSync(join(dryDir, "agent-schema.json"), JSON.stringify(AGENT_RESPONSE_JSON_SCHEMA, null, 2), "utf8");
+    return {
+      schema_version: 2,
+      cf_id: opts.proposal.cf?.id,
+      title: opts.proposal.cf?.title || opts.proposal.thread.subject || "PostgreSQL patch",
+      authors: opts.proposal.cf?.authors || opts.proposal.thread.messages[0]?.from || undefined,
+      revision: {
+        label: revLabel,
+        date: revDate,
+        attachments: attachmentNames,
+        base_ref: "",
+        base_sha: "",
+        thread_url: opts.proposal.thread.threadUrl || "",
+        thread_cutoff: latestMsg?.date ? latestMsg.date.slice(0, 10) : now().toISOString().slice(0, 10),
+        message_count: opts.proposal.thread.messages.length,
+      },
+      verdicts: {
+        idea: { status: "PLAUSIBLE", basis: "own", reason: "Dry run — no model called." },
+        design: { status: "OPEN_QUESTIONS", reason: "Dry run — no model called." },
+        readiness: { status: "NEEDS_WORK", summary: "Dry run — no model called." },
+        legacy_verdict: "NEEDS-COMMITTER-EYES",
+        confidence: "low",
+      },
+      assessment: "Dry run completed locally. Prompt and schema written without calling any model or compiling Postgres.",
+      findings: [],
+      checks: {
+        git_apply: "skipped",
+        apply_detail: "Dry run",
+        meson_compile: "skipped",
+        compile_duration_ms: 0,
+        compile_detail: "Dry run",
+        test_suites: [],
+        tests_status: "skipped",
+        tests_run: 0,
+        tests_passed: 0,
+        tests_failed: 0,
+        tests_skipped: 0,
+        test_detail: "Dry run",
+        checked: ["Dry run: generated prompt and JSON schema only."],
+        not_checked: ["No build, tests, or live agents executed (--dry-run)."],
+      },
+      prior_attempts: priorAttempts,
+      agents: {
+        runs: opts.agents.map((a) => ({ agent: a, display_name: publicAgentLabel(a), status: "skipped" as const, duration_ms: 0, findings_raw: 0 })),
+        elapsed_ms: Date.now() - tStart,
+      },
+      created_at: now().toISOString(),
+    };
   }
 
   // 3. Prepare isolated dual-build worktree (patched + unpatched master baseline)
@@ -716,9 +877,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
   try {
     const workCwd = session?.slotDir && existsSync(session.slotDir) ? session.slotDir : rootScratch;
     const patchedBinDir =
-      session?.patchedInstDir && existsSync(join(session.patchedInstDir, "bin", "postgres"))
-        ? join(session.patchedInstDir, "bin")
-        : null;
+      session?.patchedReady && session.patchedInstDir ? join(session.patchedInstDir, "bin") : null;
     const masterBinDir =
       session?.masterInstDir && existsSync(join(session.masterInstDir, "bin", "postgres"))
         ? join(session.masterInstDir, "bin")
@@ -793,6 +952,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
 
     // 5. Deterministically verify EVERY reproducer script against patched + master builds!
     const verifiedCandidates: Array<Omit<FindingV2, "id" | "state" | "first_seen_rev">> = [];
+    const verifiedFixes: VerifiedFixV2[] = [];
     const checkedItems = new Set<string>();
     const notCheckedItems = new Set<string>();
 
@@ -809,15 +969,22 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     }
 
     for (const { display, res } of responses) {
-      for (const c of res.checked) checkedItems.add(c);
-      for (const n of res.not_checked) notCheckedItems.add(n);
+      for (const c of res.checked) {
+        const clean = c.replace(/\s+/g, " ").trim();
+        if (clean) checkedItems.add(clean.length > 320 ? `${clean.slice(0, 319)}…` : clean);
+      }
+      for (const n of res.not_checked) {
+        const clean = n.replace(/\s+/g, " ").trim();
+        if (clean) notCheckedItems.add(clean.length > 320 ? `${clean.slice(0, 319)}…` : clean);
+      }
 
       for (const f of res.findings) {
         let evidence: FindingEvidence = f.evidence;
         let origin: FindingOrigin = f.origin;
         let reproResult: DualReproResult | undefined;
+        let reproScript: string | undefined = f.repro_script;
 
-        if (f.repro_script && session?.patchedInstDir && existsSync(join(session.patchedInstDir, "bin", "postgres"))) {
+        if (f.repro_script && session?.patchedReady && session.patchedInstDir) {
           log(`agentic: independently verifying reproducer for "${f.title.slice(0, 60)}"...`);
           reproResult = reproExec({
             script: f.repro_script,
@@ -835,14 +1002,27 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
               `Reproducer verified "${f.title.slice(0, 70)}": patched=${pStatus}${mStatus ? `, master=${mStatus}` : ""}`,
             );
           } else if (pStatus === "OK" && (mStatus === "BUG" || mStatus === "CRASH")) {
-            // Reproducer proved master fails and patched passes — this is a verified fix, NOT an open bug!
+            // Reproducer proved master fails and patched passes — verified fix, NOT an open bug!
+            verifiedFixes.push({
+              title: f.title,
+              repro_script: f.repro_script,
+              patched: reproResult.patched,
+              master: reproResult.master,
+            });
             checkedItems.add(
               `Verified patch fixes "${f.title.slice(0, 70)}": patched=OK, master=${mStatus}`,
             );
             continue;
+          } else if (pStatus === "OK" && mStatus === "OK") {
+            // Script explicitly disproved the claimed defect on both builds — do not ship as open BUG!
+            checkedItems.add(
+              `Disproved candidate "${f.title.slice(0, 70)}": reproducer returned OK on both patched and master`,
+            );
+            continue;
           } else {
-            // Agent claimed reproduction, but independent execution did NOT reproduce!
+            // Setup error / SKIP / TIMEOUT — downgrade to static and never ship broken script in tests/
             if (evidence === "reproduced") evidence = "static";
+            reproScript = undefined;
             notCheckedItems.add(
               `Reproducer for "${f.title.slice(0, 60)}" did not reproduce on independent run (patched=${pStatus}: ${reproResult.patched.reason})`,
             );
@@ -850,6 +1030,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
         } else if (evidence === "reproduced") {
           // Never allow "reproduced" without an independently verified reproducer script!
           evidence = "static";
+          if (!session?.patchedReady) reproScript = undefined;
         }
 
         verifiedCandidates.push({
@@ -861,7 +1042,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
           summary: f.summary,
           mechanism: f.mechanism,
           code_excerpt: f.code_excerpt,
-          repro_script: f.repro_script,
+          repro_script: reproScript,
           repro_result: reproResult,
           found_by: [display],
           precedent_ids: f.precedent_ids ?? [],
@@ -872,12 +1053,17 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     // 6. Merge across agents & preserve stable IDs from prior revision
     let findings = mergeFindingsAcrossAgents(verifiedCandidates, revLabel, opts.priorReport?.findings ?? []);
 
-    // 7. Re-run carried-over reproducers from prior revision to prove fixes deterministically!
-    if (opts.priorReport && session?.patchedInstDir && existsSync(join(session.patchedInstDir, "bin", "postgres"))) {
-      const openIdsNow = new Set(findings.map((f) => f.id));
+    // 7. Carry forward prior fixed findings AND re-check carried-over open findings!
+    if (opts.priorReport) {
+      const seenIdsNow = new Set(findings.map((f) => f.id));
       for (const prev of opts.priorReport.findings) {
-        if (prev.state !== "open" || openIdsNow.has(prev.id)) continue;
-        if (prev.repro_script) {
+        if (seenIdsNow.has(prev.id)) continue;
+        if (prev.state === "fixed") {
+          findings.push(prev);
+          continue;
+        }
+        if (prev.state !== "open") continue;
+        if (prev.repro_script && session?.patchedReady && session.patchedInstDir) {
           log(`agentic: checking if carried finding ${prev.id} is fixed in ${revLabel}...`);
           const recheck = reproExec({
             script: prev.repro_script,
@@ -897,7 +1083,6 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
                 (recheck.master ? ` (master=${recheck.master.status})` : ""),
             );
           } else if (recheck.patched.status === "BUG" || recheck.patched.status === "CRASH") {
-            // Still fails on the new revision even if agents didn't re-report it!
             findings.push({
               ...prev,
               state: "open",
@@ -911,27 +1096,36 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
       findings = sortFindings(findings);
     }
 
-    // Assign clean repro filenames for any finding with a reproducer script
+    // Assign clean repro filenames ONLY for verified/valid reproducer scripts
     for (const f of findings) {
-      if (f.repro_script) f.repro_filename = `tests/${f.id}.sh`;
+      if (f.repro_script && f.evidence === "reproduced") f.repro_filename = `tests/${f.id}.sh`;
+      else f.repro_filename = undefined;
     }
 
     // 8. Combine 3-axis verdicts & map legacy verdict
     const combined = combineThreeAxisVerdicts(responses.map((r) => r.res));
-    const openReproBugs = findings.filter((f) => f.state === "open" && f.severity === "BUG" && f.evidence === "reproduced");
-    if (openReproBugs.length > 0 && combined.readiness.status === "READY") {
+    const openReproImportant = findings.filter(
+      (f) => f.state === "open" && (f.severity === "BUG" || f.severity === "RISKY") && f.evidence === "reproduced",
+    );
+    if (openReproImportant.length > 0 && combined.readiness.status === "READY") {
       combined.readiness = {
         status: "NEEDS_WORK",
-        summary: `${openReproBugs.length} reproduced bug(s) remain open (${openReproBugs.map((f) => f.id).join(", ")}).`,
+        summary: `${openReproImportant.length} reproduced issue(s) remain open (${openReproImportant.map((f) => f.id).join(", ")}).`,
       };
     }
+
+    // Keep only cited or top-3 high-relevance historical precedents
+    const citedPrecIds = new Set(findings.flatMap((f) => f.precedent_ids));
+    const finalPriorAttempts = priorAttempts
+      .filter((p, idx) => citedPrecIds.has(p.id) || idx < 3)
+      .slice(0, 4);
 
     const legacyVerdict = mapToLegacyVerdict(
       { idea: combined.idea.status, design: combined.design.status, readiness: combined.readiness.status },
       findings,
     );
     const confidence =
-      openReproBugs.length > 0 || (responses.length >= 2 && session?.mesonCompile === "pass")
+      openReproImportant.length > 0 || (responses.length >= 2 && session?.mesonCompile === "pass")
         ? "high"
         : responses.length >= 1
           ? "medium"
@@ -964,6 +1158,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
       },
       assessment: combined.assessment,
       findings,
+      ...(verifiedFixes.length > 0 ? { verified_fixes: verifiedFixes } : {}),
       checks: {
         git_apply: session?.gitApply ?? "skipped",
         apply_detail: session?.applyDetail ?? "",
@@ -980,7 +1175,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
         checked: [...checkedItems],
         not_checked: [...notCheckedItems],
       },
-      prior_attempts: priorAttempts,
+      prior_attempts: finalPriorAttempts,
       agents: {
         runs: agentRuns,
         elapsed_ms: Date.now() - tStart,
@@ -988,21 +1183,31 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
       created_at: now().toISOString(),
     };
 
-    // 9. Persist clean local artifacts if outDir specified
+    // 9. Persist clean local artifacts if outDir specified — NEVER overwrite prior report.json if 0 agents succeeded!
     if (opts.outDir) {
       mkdirSync(opts.outDir, { recursive: true });
-      writeFileSync(join(opts.outDir, "report.json"), JSON.stringify(report, null, 2) + "\n", "utf8");
-      writeFileSync(join(opts.outDir, "summary.md"), renderReportV2Markdown(report), "utf8");
-      const withRepro = findings.filter((f) => f.repro_script);
-      if (withRepro.length > 0) {
-        const testsDir = join(opts.outDir, "tests");
-        mkdirSync(testsDir, { recursive: true });
-        writeFileSync(join(testsDir, "repro-lib.sh"), REPRO_LIB_SH, "utf8");
-        chmodSync(join(testsDir, "repro-lib.sh"), 0o755);
-        for (const f of withRepro) {
-          const p = join(testsDir, `${f.id}.sh`);
-          writeFileSync(p, f.repro_script! + "\n", "utf8");
-          chmodSync(p, 0o755);
+      if (responses.length === 0) {
+        writeFileSync(join(opts.outDir, "failed-run.json"), JSON.stringify(report, null, 2) + "\n", "utf8");
+      } else {
+        writeFileSync(join(opts.outDir, "report.json"), JSON.stringify(report, null, 2) + "\n", "utf8");
+        writeFileSync(join(opts.outDir, "summary.md"), renderReportV2Markdown(report), "utf8");
+        const withVerifiedRepro = findings.filter((f) => f.repro_script && f.repro_filename);
+        if (withVerifiedRepro.length > 0 || verifiedFixes.some((vf) => vf.repro_script)) {
+          const testsDir = join(opts.outDir, "tests");
+          mkdirSync(testsDir, { recursive: true });
+          writeFileSync(join(testsDir, "repro-lib.sh"), REPRO_LIB_SH, "utf8");
+          chmodSync(join(testsDir, "repro-lib.sh"), 0o755);
+          for (const f of withVerifiedRepro) {
+            const p = join(testsDir, `${f.id}.sh`);
+            writeFileSync(p, f.repro_script! + "\n", "utf8");
+            chmodSync(p, 0o755);
+          }
+          verifiedFixes.forEach((vf, idx) => {
+            if (!vf.repro_script) return;
+            const p = join(testsDir, `fix-${idx + 1}.sh`);
+            writeFileSync(p, vf.repro_script + "\n", "utf8");
+            chmodSync(p, 0o755);
+          });
         }
       }
     }

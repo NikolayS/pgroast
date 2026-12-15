@@ -1612,5 +1612,45 @@ describe("pgroast-web public companion API & security gates", () => {
     const detV2Data = (await detV2.json()) as { opinions: Array<{ revision_label?: string; report_json?: string }> };
     expect(detV2Data.opinions[0]?.revision_label).toBe("v4");
     expect(detV2Data.opinions[0]?.report_json).toContain('"schema_version":2');
+
+    // 14. Malformed report_json -> 400; oversized report_json (>128KB) -> 413 (no silent truncation)
+    const badJsonV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        backend: "multi-agent",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        summary: "Invalid report json.",
+        report_json: "{not valid json",
+      }),
+    });
+    expect(badJsonV2.status).toBe(400);
+
+    const badSchemaV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        backend: "multi-agent",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        summary: "Missing required v2 fields.",
+        report_json: JSON.stringify({ schema_version: 2, cf_id: 9302 }),
+      }),
+    });
+    expect(badSchemaV2.status).toBe(400);
+
+    const oversizedV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        backend: "multi-agent",
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        summary: "Oversized report json.",
+        report_json: JSON.stringify({ ...v2Report, assessment: "x".repeat(132_000) }),
+      }),
+    });
+    expect(oversizedV2.status).toBe(413);
   });
 });

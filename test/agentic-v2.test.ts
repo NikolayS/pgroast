@@ -249,18 +249,18 @@ test("multi-agent merge deduplicates findings, preserves stable IDs, and never a
     expect(report.findings).toHaveLength(2);
 
     // Deduplicated finding keeps both agents in found_by, and because skipBuild=true had no binary verification,
-    // evidence is honestly downgraded to static rather than claiming reproduction!
+    // evidence is honestly downgraded to static rather than claiming reproduction (and unverified repro is not shipped in tests/)!
     const f1 = report.findings.find((f) => f.id === "F001")!;
     expect(f1.found_by.sort()).toEqual(["Claude", "Gemini"]);
     expect(f1.evidence).toBe("static");
-    expect(f1.repro_filename).toBe("tests/F001.sh");
+    expect(f1.repro_filename).toBeUndefined();
 
     const f2 = report.findings.find((f) => f.id === "F002")!;
     expect(f2.evidence).toBe("static"); // Downgraded because no repro script
 
     expect(existsSync(join(outDir, "report.json"))).toBe(true);
     expect(existsSync(join(outDir, "summary.md"))).toBe(true);
-    expect(existsSync(join(outDir, "tests", "F001.sh"))).toBe(true);
+    expect(existsSync(join(outDir, "tests", "F001.sh"))).toBe(false);
     expect(readFileSync(join(outDir, "summary.md"), "utf8")).toContain("Idea verdict:** PLAUSIBLE");
 
     // Verify publish payload passes confidentiality gate and carries report_json + revision_label
@@ -415,5 +415,38 @@ test("verified-fix reproducer (patched=OK, master=BUG) is recorded under checked
     expect(report.findings[0]?.evidence).toBe("static");
   } finally {
     rmSync(fakeInst, { recursive: true, force: true });
+  }
+});
+
+test("P0 hardening: rejects empty JSON, extracts JSON past C braces, honors dryRun, blocks 0-ok publish", async () => {
+  expect(() => parseAgentRawResponse("{}")).toThrow(/missing required/i);
+
+  const noisy = `I checked if (a) { b(); } and ${"{REPRO_LIB}"}.\n{"idea_verdict":"PLAUSIBLE","idea_basis":"own","idea_reason":"ok","design_verdict":"SOUND","design_reason":"ok","readiness":"READY","readiness_summary":"ok","assessment":"Clean patch.","findings":[],"checked":["Checked code"],"not_checked":[]}`;
+  const parsed = parseAgentRawResponse(noisy);
+  expect(parsed.idea_verdict).toBe("PLAUSIBLE");
+  expect(parsed.assessment).toBe("Clean patch.");
+
+  // dryRun must never invoke runner
+  let called = 0;
+  const dryDir = mkdtempSync(join(tmpdir(), "pgroast-dryrun-test-"));
+  try {
+    const dryRep = await runAgenticReview({
+      proposal: makeProposal(["v2-0001.patch"]),
+      agents: ["claude"],
+      dryRun: true,
+      outDir: dryDir,
+      runner: async () => {
+        called++;
+        throw new Error("must not be called");
+      },
+      search: async () => [],
+    });
+    expect(called).toBe(0);
+    expect(dryRep.agents.runs[0]?.status).toBe("skipped");
+    expect(existsSync(join(dryDir, "dry-run-prompt.md"))).toBe(true);
+    // Refuses to publish a 0-ok-agent report
+    expect(() => buildOpinionPayloadFromReportV2(dryRep)).toThrow(/0 completed agents/i);
+  } finally {
+    rmSync(dryDir, { recursive: true, force: true });
   }
 });

@@ -59,6 +59,13 @@ export interface PriorAttemptV2 {
   url: string;
 }
 
+export interface VerifiedFixV2 {
+  title: string;
+  repro_script?: string;
+  patched: ReproRunResult;
+  master?: ReproRunResult;
+}
+
 export interface ReviewReportV2 {
   schema_version: 2;
   cf_id?: number;
@@ -83,6 +90,7 @@ export interface ReviewReportV2 {
   };
   assessment: string;
   findings: FindingV2[];
+  verified_fixes?: VerifiedFixV2[];
   checks: {
     git_apply: "clean" | "conflict" | "no_patch" | "skipped";
     apply_detail: string;
@@ -218,13 +226,13 @@ export function isSameFinding(a: Pick<FindingV2, "location" | "title" | "mechani
   const fa = fileOf(a.location);
   const fb = fileOf(b.location);
   const titleSim = jaccard(normTokens(a.title), normTokens(b.title));
-  if (titleSim >= 0.55) return true;
+  if (titleSim >= 0.45) return true;
   if (fa && fb && fa === fb) {
     const combinedSim = jaccard(
       normTokens(`${a.title} ${a.mechanism}`),
       normTokens(`${b.title} ${b.mechanism}`),
     );
-    if (combinedSim >= 0.35) return true;
+    if (combinedSim >= 0.22) return true;
   }
   return false;
 }
@@ -328,7 +336,19 @@ export function renderReportV2Markdown(r: ReviewReportV2): string {
   out.push("");
 
   const important = counts.bug + counts.risky;
-  out.push(`**Important:** ${important} finding${important === 1 ? "" : "s"}${counts.reproduced ? ` (${counts.reproduced} reproduced)` : ""}`);
+  const openImportantRepro = r.findings.filter(
+    (f) => f.state === "open" && (f.severity === "BUG" || f.severity === "RISKY") && f.evidence === "reproduced",
+  ).length;
+  const okCount = r.agents?.runs?.filter((x) => x.status === "ok").length ?? 0;
+  const totalCount = r.agents?.runs?.length ?? 0;
+  const coverageTag =
+    totalCount > 0 && okCount < totalCount ? ` · degraded (${okCount}/${totalCount} agents completed)` : "";
+
+  out.push(
+    `**Important:** ${important} finding${important === 1 ? "" : "s"}` +
+      (openImportantRepro > 0 ? ` (${openImportantRepro} reproduced)` : counts.reproduced > 0 ? ` · ${counts.reproduced} total reproduced` : "") +
+      coverageTag,
+  );
   out.push(`**Idea verdict:** ${r.verdicts.idea.status} (basis: ${r.verdicts.idea.basis}) -- ${r.verdicts.idea.reason}`);
   out.push(`**Design verdict:** ${r.verdicts.design.status} -- ${r.verdicts.design.reason}`);
   out.push(`**Readiness:** ${r.verdicts.readiness.status.toLowerCase().replace("_", " ")} -- ${r.verdicts.readiness.summary}`);
@@ -383,6 +403,17 @@ export function renderReportV2Markdown(r: ReviewReportV2): string {
     out.push("## Fixed Since Earlier Revision", "");
     for (const f of fixedFindings) {
       out.push(`- **${f.id}** (${f.severity}, since ${f.first_seen_rev}, fixed in ${f.fixed_in_rev || r.revision.label}): ${f.title}`);
+    }
+    out.push("");
+  }
+
+  if (r.verified_fixes && r.verified_fixes.length > 0) {
+    out.push("## Verified Patch Fixes (Master vs Patched)", "");
+    for (const vf of r.verified_fixes) {
+      out.push(
+        `- **${vf.title}**: patched \`${vf.patched.status}\` (${vf.patched.reason})` +
+          (vf.master ? ` · master \`${vf.master.status}\` (${vf.master.reason})` : ""),
+      );
     }
     out.push("");
   }

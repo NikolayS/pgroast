@@ -1070,13 +1070,18 @@ export class WebDatabase {
     }
     const modelsJson = typeof input.models === "string" ? input.models : JSON.stringify(input.models ?? {});
     let reportJson = "{}";
-    if (typeof input.report_json === "string" && input.report_json.trim().startsWith("{")) {
-      try {
-        JSON.parse(input.report_json);
-        reportJson = input.report_json.slice(0, 128 * 1024);
-      } catch {
-        reportJson = "{}";
+    if (typeof input.report_json === "string" && input.report_json.trim()) {
+      const raw = input.report_json.trim();
+      if (Buffer.byteLength(raw, "utf8") > 128 * 1024) {
+        throw new Error("report_json exceeds 128KB maximum size");
       }
+      const parsed = JSON.parse(raw) as { schema_version?: unknown; verdicts?: unknown; findings?: unknown };
+      if (parsed && typeof parsed === "object" && parsed.schema_version === 2) {
+        if (!parsed.verdicts || typeof parsed.verdicts !== "object" || !Array.isArray(parsed.findings)) {
+          throw new Error("Invalid v2 report_json: verdicts object and findings array are required");
+        }
+      }
+      reportJson = raw;
     }
     const revLabel = (input.revision_label || "").trim().slice(0, 32);
     const rows = (await this.sql.unsafe(

@@ -2449,10 +2449,13 @@ export async function createWebHandler(opts?: {
             db.listCoordination(cfId),
           ]);
           if (!entry) {
-            const live = await fetchLiveCommitfestPatch(cfId);
-            if (live) {
-              await db.upsertPublicEntry(live);
-              entry = await db.getEntry(cfId);
+            const liveRl = enforceRateLimit(`cfmiss:${getClientIp(req)}`);
+            if (!liveRl) {
+              const live = await fetchLiveCommitfestPatch(cfId);
+              if (live) {
+                await db.upsertPublicEntry(live);
+                entry = await db.getEntry(cfId);
+              }
             }
           }
           const [peopleLinks, feedbackMap] = await Promise.all([
@@ -2615,6 +2618,24 @@ export async function createWebHandler(opts?: {
         const safety = checkPublicPayloadSafe(body);
         if (!safety.safe) {
           return errJson(`Public-Confidentiality HARD BLOCK: ${safety.reasons.join("; ")}`, 422);
+        }
+        if (typeof body.report_json === "string" && body.report_json.trim()) {
+          if (Buffer.byteLength(body.report_json, "utf8") > 128 * 1024) {
+            return errJson("report_json exceeds 128 KB maximum size; trim excerpts before publishing.", 413);
+          }
+          try {
+            const parsedRep = JSON.parse(body.report_json) as { schema_version?: unknown; verdicts?: unknown; findings?: unknown };
+            if (
+              parsedRep &&
+              typeof parsedRep === "object" &&
+              parsedRep.schema_version === 2 &&
+              (!parsedRep.verdicts || typeof parsedRep.verdicts !== "object" || !Array.isArray(parsedRep.findings))
+            ) {
+              return errJson("Invalid v2 report_json structure.", 400);
+            }
+          } catch {
+            return errJson("Malformed report_json: must be valid JSON.", 400);
+          }
         }
         const sanitizedEntry = body.entry
           ? {

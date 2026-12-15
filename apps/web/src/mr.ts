@@ -922,6 +922,20 @@ export interface LiveCommitfestPatchMeta {
 const liveCfMissCache = new Map<number, number>();
 const liveCfInflight = new Map<number, Promise<LiveCommitfestPatchMeta | null>>();
 
+function setLiveCfMiss(cfId: number): void {
+  const now = Date.now();
+  if (liveCfMissCache.size >= 500) {
+    for (const [k, exp] of liveCfMissCache) {
+      if (exp <= now) liveCfMissCache.delete(k);
+    }
+    if (liveCfMissCache.size >= 500) {
+      const oldest = liveCfMissCache.keys().next().value;
+      if (oldest !== undefined) liveCfMissCache.delete(oldest);
+    }
+  }
+  liveCfMissCache.set(cfId, now + NEGATIVE_CACHE_TTL_MS);
+}
+
 /**
  * Fetch a CommitFest patch page live when it is not yet cached in public_entries
  * (for example, a newly created patch in PG20-4 or an archived older CF).
@@ -940,13 +954,13 @@ export async function fetchLiveCommitfestPatch(cfId: number): Promise<LiveCommit
         signal: AbortSignal.timeout(8_000),
       });
       if (!res.ok) {
-        liveCfMissCache.set(cfId, Date.now() + NEGATIVE_CACHE_TTL_MS);
+        setLiveCfMiss(cfId);
         return null;
       }
       const html = await res.text();
       const parsed = parsePatch(html);
       if (!parsed || !parsed.title) {
-        liveCfMissCache.set(cfId, Date.now() + NEGATIVE_CACHE_TTL_MS);
+        setLiveCfMiss(cfId);
         return null;
       }
       const status = finalStatus(parsed) || "Needs review";
