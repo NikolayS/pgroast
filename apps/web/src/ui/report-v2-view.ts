@@ -346,6 +346,18 @@ function reproTone(status: string): string {
   return "rv2-pill-muted";
 }
 
+function renderDualRow(labelHtml: string, run: ReproRunView): string {
+  return `
+    <div class="rv2-cmp-row">
+      <div class="rv2-cmp-head">
+        <span class="rv2-cmp-build">${labelHtml}</span>
+        <span class="rv2-pill ${reproTone(run.status)}">${escHtml(run.status)}</span>
+        <span class="mono muted rv2-cmp-time">${escHtml(formatDurationSec(run.durationMs))}</span>
+      </div>
+      <div class="rv2-cmp-detail">${escHtml(run.reason)}</div>
+    </div>`;
+}
+
 function renderDualTable(
   revLabel: string,
   baseSha: string,
@@ -355,28 +367,9 @@ function renderDualTable(
   return `
     <div class="rv2-repro-box">
       <div class="rv2-sublabel">Patched vs master</div>
-      <div class="rv2-cmp-scroll">
-        <table class="rv2-cmp-table">
-          <thead><tr><th>Build</th><th>Outcome</th><th>Time</th><th>Detail</th></tr></thead>
-          <tbody>
-            <tr>
-              <td><strong>Patched (${escHtml(revLabel || "patch")})</strong></td>
-              <td><span class="rv2-pill ${reproTone(patched.status)}">${escHtml(patched.status)}</span></td>
-              <td class="mono">${escHtml(formatDurationSec(patched.durationMs))}</td>
-              <td>${escHtml(patched.reason)}</td>
-            </tr>
-            ${
-              master
-                ? `<tr>
-                    <td>Master (${escHtml(baseSha || "base")})</td>
-                    <td><span class="rv2-pill ${reproTone(master.status)}">${escHtml(master.status)}</span></td>
-                    <td class="mono">${escHtml(formatDurationSec(master.durationMs))}</td>
-                    <td>${escHtml(master.reason)}</td>
-                  </tr>`
-                : ""
-            }
-          </tbody>
-        </table>
+      <div class="rv2-cmp-list">
+        ${renderDualRow(`<strong>Patched (${escHtml(revLabel || "patch")})</strong>`, patched)}
+        ${master ? renderDualRow(`Master (${escHtml(baseSha || "base")})`, master) : ""}
       </div>
       ${
         patched.outputExcerpt || master?.outputExcerpt
@@ -403,6 +396,13 @@ export function renderReportV2Body(report: ReportViewV2, opinionId: number): str
   if (report.revision.base_sha) revBits.push(`base <code class="mono">${escHtml(report.revision.base_sha)}</code>`);
   if (report.revision.attachments.length) {
     revBits.push(`${report.revision.attachments.length} patch file${report.revision.attachments.length === 1 ? "" : "s"}`);
+  }
+  if (report.checks.git_apply === "conflict") {
+    revBits.push(`<span class="rv2-pill rv2-sev-risky">Apply conflict</span>`);
+  } else if (report.checks.meson_compile === "fail") {
+    revBits.push(`<span class="rv2-pill rv2-sev-bug">Build failed</span>`);
+  } else if (report.checks.meson_compile === "skipped") {
+    revBits.push(`<span class="rv2-pill rv2-pill-muted">Static only</span>`);
   }
   if (degraded) {
     revBits.push(`<span class="rv2-pill rv2-sev-risky">Partial: ${okRuns.length}/${totalRuns} agents</span>`);

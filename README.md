@@ -10,7 +10,7 @@ Every roast starts by scrutinizing the **idea and design** (Review Pyramid + 2,5
 
 Needs **Node.js ≥ 18 (`npx`)** and one signed-in AI CLI (`claude`, `codex`, or `agy`).
 
-Run a full build-and-repro review against a CommitFest entry:
+Run a full build-and-repro review against a CommitFest entry (requires a local PostgreSQL git clone + `meson` + `ninja`; without a local clone, or with `--skip-verify`, it falls back to diff-only static review):
 
 ```bash
 npx pgroast@latest review 7581
@@ -18,7 +18,9 @@ npx pgroast@latest review 7581
 
 This applies the patch series onto a PostgreSQL `-Dcassert=true` build alongside an unpatched `master` baseline, runs subsystem-targeted Meson tests, hunts for bugs with your coding agent, and independently re-runs every reproducer script against both builds. Add `--agents claude,agy` for parallel multi-model review, or `--publish` to share on `pgroast.dev`.
 
-No PostgreSQL clone yet? Run a fast idea-and-precedent check right away (no DB or build needed):
+> **Security & isolation note:** `pgroast review` compiles untrusted patch C code, runs coding agents against the worktree, and executes agent-generated bash reproducers. For untrusted third-party patches, run `pgroast review` inside a disposable container or VM with no host credentials mounted.
+
+No PostgreSQL clone yet? Run a fast idea-and-precedent check right away (no DB, clone, or build needed):
 
 ```bash
 npx pgroast@latest 7388 --level light

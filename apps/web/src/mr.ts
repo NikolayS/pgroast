@@ -980,7 +980,7 @@ export async function fetchLiveCommitfestPatch(cfId: number): Promise<LiveCommit
         kind: isBug ? "bugfix" : "feature",
       };
     } catch {
-      liveCfMissCache.set(cfId, Date.now() + 60_000);
+      setLiveCfMiss(cfId);
       return null;
     } finally {
       liveCfInflight.delete(cfId);

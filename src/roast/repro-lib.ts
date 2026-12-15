@@ -225,17 +225,28 @@ function killRemainingPostmasters(workDir: string): void {
       if (!existsSync(pidFile)) continue;
       const firstLine = readFileSync(pidFile, "utf8").split("\n")[0]?.trim() || "";
       const pid = Number(firstLine);
-      if (Number.isInteger(pid) && pid > 1) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // already exited
+      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+        // Verify PID is actually a postgres server belonging to this workDir before signalling
+        const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+        const cmd = (ps.stdout || "").trim();
+        if (ps.status === 0 && /postgres/i.test(cmd) && cmd.includes(workDir)) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // already exited
+          }
         }
       }
     }
   } catch {
     // ignore cleanup errors
   }
+}
+
+function makeShortReproWorkDir(): string {
+  // Prefer /tmp when tmpdir() is long (e.g. macOS /var/folders/...) to stay well below Unix 104-byte sun_path limit.
+  const base = tmpdir().length > 24 && existsSync("/tmp") ? "/tmp" : tmpdir();
+  return mkdtempSync(join(base, "pgr-"));
 }
 
 export function runSingleRepro(opts: {
@@ -256,7 +267,7 @@ export function runSingleRepro(opts: {
     };
   }
 
-  const workDir = mkdtempSync(join(tmpdir(), "pgroast-repro-"));
+  const workDir = makeShortReproWorkDir();
   const libPath = join(workDir, "repro-lib.sh");
   const scriptPath = join(workDir, "repro.sh");
   const t0 = Date.now();
@@ -323,9 +334,22 @@ export function runSingleRepro(opts: {
     }
 
     if (parsed) {
+      const code = res.status;
+      const expectedCode =
+        parsed.status === "OK" ? 0 : parsed.status === "BUG" ? 1 : parsed.status === "CRASH" ? 2 : 77;
+      if (code != null && code !== expectedCode) {
+        return {
+          status: "ERROR",
+          exitCode: code,
+          reason: `Reproducer emitted ${parsed.status} but exited with code ${code} (expected ${expectedCode})`,
+          durationMs,
+          outputExcerpt: excerpt,
+          crashDetected,
+        };
+      }
       return {
         status: parsed.status,
-        exitCode: res.status ?? (parsed.status === "OK" ? 0 : parsed.status === "SKIP" ? 77 : 1),
+        exitCode: code ?? expectedCode,
         reason: parsed.reason,
         durationMs,
         outputExcerpt: excerpt,
@@ -334,9 +358,13 @@ export function runSingleRepro(opts: {
     }
 
     const code = res.status ?? 1;
+    // Never treat an unmarked exit 0 as proven OK; scripts must explicitly emit PGROAST_RESULT:*.
     const fallbackStatus: ReproStatus =
-      code === 0 ? "OK" : code === 77 ? "SKIP" : code === 2 ? "CRASH" : "ERROR";
-    const lastLine = combined.split("\n").filter(Boolean).slice(-1)[0] || `Exited with status ${code}`;
+      code === 0 ? "SKIP" : code === 77 ? "SKIP" : code === 2 ? "CRASH" : "ERROR";
+    const lastLine =
+      code === 0
+        ? "Script exited 0 without calling result OK/BUG/CRASH/SKIP"
+        : combined.split("\n").filter(Boolean).slice(-1)[0] || `Exited with status ${code}`;
     return {
       status: fallbackStatus,
       exitCode: code,

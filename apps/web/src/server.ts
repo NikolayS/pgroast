@@ -650,6 +650,7 @@ export async function createWebHandler(opts?: {
     join(WEB_ROOT, "src", "ui", "app.ts"),
     join(WEB_ROOT, "src", "ui", "home-progress-view.ts"),
     join(WEB_ROOT, "src", "ui", "patch-list.ts"),
+    join(WEB_ROOT, "src", "ui", "report-v2-view.ts"),
     join(WEB_ROOT, "src", "ui", "hackers-view.ts"),
     join(WEB_ROOT, "src", "ui", "docs-view.ts"),
     join(WEB_ROOT, "src", "ui", "api-docs-view.ts"),
@@ -2596,67 +2597,126 @@ export async function createWebHandler(opts?: {
         const rl = enforceRateLimit(`pub:${contributor.id}:${getClientIp(req)}`);
         if (rl) return rl;
 
-        const body = await readJson<{
-          cf_id?: number;
-          entry?: Partial<PublicEntryRecord>;
-          backend?: string;
-          roast_level?: string;
-          roast_flavour?: string;
-          focus_prompt?: string;
-          models?: Record<string, string> | string;
-          models_json?: Record<string, string> | string;
-          verdict?: string;
-          confidence?: string;
-          summary?: string;
-          revision_label?: string;
-          report_json?: string;
-        }>(req, 256 * 1024);
-        const cfId = parsePositivePgInt(body.cf_id);
-        if (!cfId || !body.verdict?.trim()) {
-          return errJson("Valid positive cf_id and verdict are required", 400);
+        const rawBody = await readJson<unknown>(req, 256 * 1024);
+        if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+          return errJson("JSON object body is required.", 400);
         }
+        const body = rawBody as {
+          cf_id?: unknown;
+          entry?: unknown;
+          backend?: unknown;
+          roast_level?: unknown;
+          roast_flavour?: unknown;
+          focus_prompt?: unknown;
+          models?: unknown;
+          models_json?: unknown;
+          verdict?: unknown;
+          confidence?: unknown;
+          summary?: unknown;
+          revision_label?: unknown;
+          report_json?: unknown;
+        };
+        const cfId = parsePositivePgInt(body.cf_id);
+        if (!cfId || typeof body.verdict !== "string" || !body.verdict.trim()) {
+          return errJson("Valid positive cf_id and string verdict are required.", 400);
+        }
+        const optStr = (v: unknown, name: string): string | Response => {
+          if (v === undefined || v === null) return "";
+          if (typeof v !== "string") return errJson(`Field "${name}" must be a string.`, 400);
+          return v;
+        };
+        const backendStr = optStr(body.backend, "backend");
+        if (backendStr instanceof Response) return backendStr;
+        const levelStr = optStr(body.roast_level, "roast_level");
+        if (levelStr instanceof Response) return levelStr;
+        const flavourStr = optStr(body.roast_flavour, "roast_flavour");
+        if (flavourStr instanceof Response) return flavourStr;
+        const focusStr = optStr(body.focus_prompt, "focus_prompt");
+        if (focusStr instanceof Response) return focusStr;
+        const confStr = optStr(body.confidence, "confidence");
+        if (confStr instanceof Response) return confStr;
+        const summaryStr = optStr(body.summary, "summary");
+        if (summaryStr instanceof Response) return summaryStr;
+        const revLabelStr = optStr(body.revision_label, "revision_label");
+        if (revLabelStr instanceof Response) return revLabelStr;
+        const reportJsonStr = optStr(body.report_json, "report_json");
+        if (reportJsonStr instanceof Response) return reportJsonStr;
+
         const safety = checkPublicPayloadSafe(body);
         if (!safety.safe) {
           return errJson(`Public-Confidentiality HARD BLOCK: ${safety.reasons.join("; ")}`, 422);
         }
-        if (typeof body.report_json === "string" && body.report_json.trim()) {
-          if (Buffer.byteLength(body.report_json, "utf8") > 128 * 1024) {
+
+        if (reportJsonStr.trim()) {
+          if (Buffer.byteLength(reportJsonStr, "utf8") > 128 * 1024) {
             return errJson("report_json exceeds 128 KB maximum size; trim excerpts before publishing.", 413);
           }
+          let parsedRep: unknown;
           try {
-            const parsedRep = JSON.parse(body.report_json) as { schema_version?: unknown; verdicts?: unknown; findings?: unknown };
-            if (
-              parsedRep &&
-              typeof parsedRep === "object" &&
-              parsedRep.schema_version === 2 &&
-              (!parsedRep.verdicts || typeof parsedRep.verdicts !== "object" || !Array.isArray(parsedRep.findings))
-            ) {
-              return errJson("Invalid v2 report_json structure.", 400);
-            }
+            parsedRep = JSON.parse(reportJsonStr);
           } catch {
             return errJson("Malformed report_json: must be valid JSON.", 400);
           }
+          if (!parsedRep || typeof parsedRep !== "object" || Array.isArray(parsedRep)) {
+            return errJson("Invalid report_json: top-level value must be a JSON object.", 400);
+          }
+          // Run confidentiality gate on decoded report_json as well (prevents JSON-escape bypasses!)
+          const decodedSafety = checkPublicPayloadSafe(parsedRep);
+          if (!decodedSafety.safe) {
+            return errJson(`Public-Confidentiality HARD BLOCK (report_json): ${decodedSafety.reasons.join("; ")}`, 422);
+          }
+          const rep = parsedRep as Record<string, unknown>;
+          if (rep.schema_version === 2) {
+            const validVerdicts =
+              Boolean(rep.verdicts) && typeof rep.verdicts === "object" && !Array.isArray(rep.verdicts);
+            const validFindings =
+              Array.isArray(rep.findings) &&
+              rep.findings.every(
+                (f) =>
+                  Boolean(f) &&
+                  typeof f === "object" &&
+                  !Array.isArray(f) &&
+                  typeof (f as Record<string, unknown>).id === "string" &&
+                  typeof (f as Record<string, unknown>).title === "string",
+              );
+            const validAgents =
+              rep.agents === undefined ||
+              (Boolean(rep.agents) &&
+                typeof rep.agents === "object" &&
+                !Array.isArray(rep.agents) &&
+                Array.isArray((rep.agents as Record<string, unknown>).runs) &&
+                ((rep.agents as Record<string, unknown>).runs as unknown[]).every(
+                  (r) => Boolean(r) && typeof r === "object" && !Array.isArray(r) && typeof (r as Record<string, unknown>).status === "string",
+                ));
+            if (!validVerdicts || !validFindings || !validAgents) {
+              return errJson("Invalid v2 report_json structure.", 400);
+            }
+          }
         }
-        const sanitizedEntry = body.entry
+        const entryObj =
+          body.entry && typeof body.entry === "object" && !Array.isArray(body.entry)
+            ? (body.entry as Partial<PublicEntryRecord>)
+            : undefined;
+        const sanitizedEntry = entryObj
           ? {
-              ...body.entry,
-              thread_url: body.entry.thread_url ? safeHttpUrl(body.entry.thread_url) : "",
+              ...entryObj,
+              thread_url: typeof entryObj.thread_url === "string" && entryObj.thread_url ? safeHttpUrl(entryObj.thread_url) : "",
             }
           : undefined;
         const saved = await db.publishOpinion({
           cf_id: cfId,
           entry: sanitizedEntry,
           contributor,
-          backend: (body.backend || "ai-harness").slice(0, 60),
-          roast_level: body.roast_level || "medium",
-          roast_flavour: body.roast_flavour || "default",
-          focus_prompt: body.focus_prompt || "",
-          models: body.models ?? body.models_json,
+          backend: (backendStr || "ai-harness").slice(0, 60),
+          roast_level: levelStr || "medium",
+          roast_flavour: flavourStr || "default",
+          focus_prompt: focusStr || "",
+          models: (body.models ?? body.models_json) as Record<string, string> | string | undefined,
           verdict: body.verdict.trim(),
-          confidence: body.confidence || "medium",
-          summary: body.summary || "",
-          revision_label: body.revision_label || "",
-          report_json: body.report_json || "",
+          confidence: confStr || "medium",
+          summary: summaryStr || "",
+          revision_label: revLabelStr || "",
+          report_json: reportJsonStr || "",
         });
         return json({ opinion: saved }, 201);
       }

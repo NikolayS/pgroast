@@ -550,8 +550,16 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
     const focusPrompt = focusParts.join("\n\n").trim() || undefined;
 
     const available = detectAvailableAgents();
-    // Default to 1 fast reliable reviewer unless --agents is explicitly specified
-    const agents: AgenticMember[] = args.agents ?? (available.length > 0 ? [available[0]!] : []);
+    // Honor explicit --agents, or fall back to --backend if given, else 1 fast reliable reviewer.
+    const backendAgentMap: Partial<Record<BackendName, AgenticMember[]>> = {
+      claude: ["claude"],
+      codex: ["codex"],
+      agy: ["agy"],
+      dual: ["claude", "agy"],
+    };
+    const backendDerived = effectiveBackendFlag ? backendAgentMap[effectiveBackendFlag] : undefined;
+    const agents: AgenticMember[] =
+      args.agents ?? backendDerived ?? (available.length > 0 ? [available[0]!] : []);
     if (!args.dryRun && agents.length === 0) {
       throw new Error("No coding agent CLI found on PATH (need at least one of: claude, codex, agy).");
     }
@@ -630,15 +638,21 @@ export async function main(rawArgs: string[] = process.argv.slice(2)): Promise<n
     log(`wrote ${join(outDir, "summary.md")}`);
     log(`wrote ${join(outDir, "report.json")}`);
     if (args.publish && publishAuth) {
-      const { publishReportV2Opinion } = await import("./publish.ts");
-      const pub = await publishReportV2Opinion({
-        report,
-        unpublished: Boolean(args.unpublished || args.proposal),
-        patchRef: args.patchRef,
-        hubUrl: publishAuth.hubUrl,
-        token: publishAuth.token,
-      });
-      log(`${st.bold(st.green("published:"))} ${pub.patchUrl}`);
+      try {
+        const { publishReportV2Opinion } = await import("./publish.ts");
+        const pub = await publishReportV2Opinion({
+          report,
+          unpublished: Boolean(args.unpublished || args.proposal),
+          patchRef: args.patchRef,
+          hubUrl: publishAuth.hubUrl,
+          token: publishAuth.token,
+        });
+        log(`${st.bold(st.green("published:"))} ${pub.patchUrl}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        warn(`publish failed (${msg}); local report is preserved at ${outDir}. Republish anytime with:\n  pgroast publish ${outDir}`);
+        return 1;
+      }
     }
     return 0;
   }

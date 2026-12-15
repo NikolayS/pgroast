@@ -1070,18 +1070,27 @@ export class WebDatabase {
     }
     const modelsJson = typeof input.models === "string" ? input.models : JSON.stringify(input.models ?? {});
     let reportJson = "{}";
-    if (typeof input.report_json === "string" && input.report_json.trim()) {
+    if (input.report_json !== undefined && input.report_json !== "") {
+      if (typeof input.report_json !== "string") {
+        throw new Error("Invalid report_json: must be a JSON string");
+      }
       const raw = input.report_json.trim();
-      if (Buffer.byteLength(raw, "utf8") > 128 * 1024) {
-        throw new Error("report_json exceeds 128KB maximum size");
-      }
-      const parsed = JSON.parse(raw) as { schema_version?: unknown; verdicts?: unknown; findings?: unknown };
-      if (parsed && typeof parsed === "object" && parsed.schema_version === 2) {
-        if (!parsed.verdicts || typeof parsed.verdicts !== "object" || !Array.isArray(parsed.findings)) {
-          throw new Error("Invalid v2 report_json: verdicts object and findings array are required");
+      if (raw) {
+        if (Buffer.byteLength(raw, "utf8") > 128 * 1024) {
+          throw new Error("report_json exceeds 128KB maximum size");
         }
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Invalid report_json: must be a JSON object");
+        }
+        const rec = parsed as Record<string, unknown>;
+        if (rec.schema_version === 2) {
+          if (!rec.verdicts || typeof rec.verdicts !== "object" || Array.isArray(rec.verdicts) || !Array.isArray(rec.findings)) {
+            throw new Error("Invalid v2 report_json: verdicts object and findings array are required");
+          }
+        }
+        reportJson = raw;
       }
-      reportJson = raw;
     }
     const revLabel = (input.revision_label || "").trim().slice(0, 32);
     const rows = (await this.sql.unsafe(

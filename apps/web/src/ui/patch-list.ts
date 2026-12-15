@@ -70,8 +70,10 @@ export function attachReviews(entries: EntryItem[], opinions: ReviewPreview[]): 
   return entries.map(entry => {
     const list = byPatch.get(entry.cf_id);
     if (!list?.length) return entry.review ? { ...entry, review: undefined } : entry;
-    const sameVerdict = list.filter(r => r.verdict === entry.verdict).sort(cmp);
-    const primary = sameVerdict[0] ?? [...list].sort(cmp)[0];
+    const maxRevRank = Math.max(...list.map(r => parseRevisionRank(r.revision_label)));
+    const latestPool = maxRevRank >= 0 ? list.filter(r => parseRevisionRank(r.revision_label) === maxRevRank) : list;
+    const sameVerdict = latestPool.filter(r => r.verdict === entry.verdict).sort(cmp);
+    const primary = sameVerdict[0] ?? [...latestPool].sort(cmp)[0];
     return { ...entry, review: {
       count: list.length,
       split: new Set(list.map(r => r.verdict).filter(Boolean)).size > 1,

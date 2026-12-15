@@ -548,7 +548,7 @@ Modes:
 
 Options:
   --backend NAME     claude, codex, agy, opencode, or cursor (default: all enabled backends in config)
-  --model NAME       Override model for the run (e.g. gpt-6.2-astra, opus)
+  --model NAME       Override model for the run (e.g. opus, sonnet)
   --effort LEVEL     Reasoning effort for claude/codex (low, medium, high, xhigh, max)
   --strategy S       unroasted-first | cross-model-second-opinion | ready-for-committer
   --level L          light | medium | dark

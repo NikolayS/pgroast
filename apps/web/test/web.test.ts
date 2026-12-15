@@ -1652,5 +1652,57 @@ describe("pgroast-web public companion API & security gates", () => {
       }),
     });
     expect(oversizedV2.status).toBe(413);
+
+    // 15. Strict runtime validation: null body, numeric verdict, object/array report_json, verdicts:[], and JSON-escaped secret inside report_json
+    const nullBody = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: "null",
+    });
+    expect(nullBody.status).toBe(400);
+
+    const numVerdict = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({ cf_id: 9302, verdict: 123 }),
+    });
+    expect(numVerdict.status).toBe(400);
+
+    const objReportJson = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({ cf_id: 9302, verdict: "NEEDS-COMMITTER-EYES", report_json: { schema_version: 2 } }),
+    });
+    expect(objReportJson.status).toBe(400);
+
+    const arrReportJson = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({ cf_id: 9302, verdict: "NEEDS-COMMITTER-EYES", report_json: "[]" }),
+    });
+    expect(arrReportJson.status).toBe(400);
+
+    const arrVerdictsV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-COMMITTER-EYES",
+        report_json: JSON.stringify({ schema_version: 2, verdicts: [], findings: [] }),
+      }),
+    });
+    expect(arrVerdictsV2.status).toBe(400);
+
+    const escapedLeakV2 = await req("/api/v1/publish/opinion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubToken}` },
+      body: JSON.stringify({
+        cf_id: 9302,
+        verdict: "NEEDS-COMMITTER-EYES",
+        summary: "Clean outer summary.",
+        report_json: `{"schema_version":2,"verdicts":{},"findings":[],"assessment":"\\u002fUsers\\u002fnik\\u002fsecret"}`,
+      }),
+    });
+    expect(escapedLeakV2.status).toBe(422);
   });
 });

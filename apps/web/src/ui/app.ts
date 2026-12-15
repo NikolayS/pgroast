@@ -721,6 +721,22 @@ async function loadMrDiff(cfId: number): Promise<void> {
   }
 }
 
+function selectRevisionForHash(opinions: OpinionItem[], hash: string): boolean {
+  const m = /^#(?:roast-(\d+)|rv2-(\d+)-[A-Za-z0-9_-]+)$/.exec(hash);
+  if (!m) return false;
+  const targetOpId = Number(m[1] || m[2]);
+  if (!Number.isInteger(targetOpId) || targetOpId <= 0) return false;
+  const op = opinions.find((o) => o.id === targetOpId);
+  if (!op) return false;
+  const rev = op.revision_label || parseReportV2(op.report_json)?.revision?.label || "";
+  const nextRev = rev || "all";
+  if (state.activePatchRev !== nextRev) {
+    state.activePatchRev = nextRev;
+    return true;
+  }
+  return false;
+}
+
 async function openPatchPage(cfId: number, pushHistory = true, initialMrTab: MrTabId = "overview", hash = ""): Promise<void> {
   if (!state.activePatchId && !state.activeHackerSlug) {
     state.returnTab = state.tab;
@@ -767,6 +783,7 @@ async function openPatchPage(cfId: number, pushHistory = true, initialMrTab: MrT
     if (state.activePatchId !== cfId) return;
     state.patchData = data;
     state.patchLoading = false;
+    selectRevisionForHash(data.opinions || [], location.hash);
     const title = data.entry?.title ? `CF ${cfId}: ${data.entry.title} — PgRoast` : `CF ${cfId} — PgRoast`;
     document.title = title;
     render();
@@ -2339,15 +2356,16 @@ function renderPatchPage(): string {
                       ? state.activePatchRev
                       : highestRev || "all";
 
-              const switcherHtml =
-                revLabels.length > 1
-                  ? `<div class="rv2-rev-switcher" role="group" aria-label="Filter by reviewed patch revision">
-                      ${revLabels.map((rv, idx) => `<button type="button" class="rv2-rev-btn ${resolvedRev === rv ? "active" : ""}" data-patch-rev="${esc(rv)}">${esc(rv)}${idx === 0 ? " · latest reviewed" : ""}</button>`).join("")}
-                      <button type="button" class="rv2-rev-btn ${resolvedRev === "all" ? "active" : ""}" data-patch-rev="all">All revisions (${opinions.length})</button>
-                    </div>`
-                  : opinions.length && revLabels.length === 0
-                    ? '<p class="revision-note">Revision not recorded. <a href="/patch/' + cfId + '?view=discussion" data-revision-thread>Check for updates in the thread</a></p>'
-                    : "";
+              const hasUnversioned = opinions.some((o) => !revOf(o));
+              const showRevSwitcher = revLabels.length > 1 || (revLabels.length === 1 && hasUnversioned);
+              const switcherHtml = showRevSwitcher
+                ? `<div class="rv2-rev-switcher" role="group" aria-label="Filter by reviewed patch revision">
+                    ${revLabels.map((rv, idx) => `<button type="button" class="rv2-rev-btn ${resolvedRev === rv ? "active" : ""}" data-patch-rev="${esc(rv)}">${esc(rv)}${idx === 0 ? " · latest reviewed" : ""}</button>`).join("")}
+                    <button type="button" class="rv2-rev-btn ${resolvedRev === "all" ? "active" : ""}" data-patch-rev="all">All reviews (${opinions.length})</button>
+                  </div>`
+                : opinions.length && revLabels.length === 0
+                  ? '<p class="revision-note">Revision not recorded. <a href="/patch/' + cfId + '?view=discussion" data-revision-thread>Check for updates in the thread</a></p>'
+                  : "";
 
               const visibleOpinions = opinions.filter((o) => resolvedRev === "all" || revOf(o) === resolvedRev);
               return (
@@ -3806,7 +3824,7 @@ function render(): void {
   if (state.activePatchId) {
     root.innerHTML = renderPatchPage();
     const cfId = state.activePatchId;
-    const publicShareHref = `${window.location.origin}/patch/${cfId}${location.hash.match(/^#roast-\d+$/)?.[0] || ""}`;
+    const publicShareHref = `${window.location.origin}/patch/${cfId}`;
 
     root.querySelector("[data-revision-thread]")?.addEventListener("click", ev => {
       ev.preventDefault();
@@ -5098,6 +5116,9 @@ window.addEventListener("popstate", () => {
   if (route.patchId) {
     // Hash-only navigation inside the same patch should NOT refetch or wipe open findings
     if (state.activePatchId === route.patchId && state.mrTab === (route.mrTab || "overview") && state.patchData) {
+      if (selectRevisionForHash(state.patchData.opinions || [], location.hash)) {
+        render();
+      }
       const anchor = location.hash.match(/^#(?:roast-\d+|rv2-\d+-[A-Za-z0-9_-]+)$/)?.[0];
       if (anchor) {
         const target = document.getElementById(anchor.slice(1));

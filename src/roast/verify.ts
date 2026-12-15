@@ -125,18 +125,91 @@ function runCmd(
   };
 }
 
-function resolveBaseRef(pgRepo: string): { ref: string; sha: string } {
-  let best: { ref: string; sha: string; ts: number } | null = null;
-  for (const ref of ["upstream/master", "origin/master", "master", "HEAD"]) {
-    const r = runCmd("git", ["-C", pgRepo, "show", "-s", "--format=%h %ct", ref], { timeoutMs: 5_000 });
+function resolveBaseRef(pgRepo: string): { ref: string; sha: string; fullSha: string } {
+  // Prefer canonical master tracking refs before falling back to local HEAD so a topic branch HEAD
+  // cannot accidentally masquerade as upstream master just because it has a newer commit timestamp.
+  let best: { ref: string; sha: string; fullSha: string; ts: number } | null = null;
+  for (const ref of ["upstream/master", "origin/master", "master"]) {
+    const r = runCmd("git", ["-C", pgRepo, "show", "-s", "--format=%h %H %ct", ref], { timeoutMs: 5_000 });
     if (r.status !== 0) continue;
-    const [sha = "", tsRaw = "0"] = r.stdout.trim().split(/\s+/);
+    const [sha = "", fullSha = "", tsRaw = "0"] = r.stdout.trim().split(/\s+/);
     const ts = Number(tsRaw) || 0;
     if (!best || ts > best.ts) {
-      best = { ref, sha, ts };
+      best = { ref, sha, fullSha, ts };
     }
   }
-  return best ? { ref: best.ref, sha: best.sha } : { ref: "HEAD", sha: "" };
+  if (best) return { ref: best.ref, sha: best.sha, fullSha: best.fullSha };
+  const head = runCmd("git", ["-C", pgRepo, "show", "-s", "--format=%h %H", "HEAD"], { timeoutMs: 5_000 });
+  if (head.status === 0) {
+    const [sha = "", fullSha = ""] = head.stdout.trim().split(/\s+/);
+    return { ref: "HEAD", sha, fullSha };
+  }
+  return { ref: "HEAD", sha: "", fullSha: "" };
+}
+
+function resetSlotWorktree(slotDir: string, commitRef: string): void {
+  runCmd("git", ["-C", slotDir, "reset", "--hard", commitRef], { timeoutMs: 20_000 });
+  runCmd("git", ["-C", slotDir, "clean", "-fdx", "-e", "build", "-e", "inst"], { timeoutMs: 20_000 });
+}
+
+function applyPatchSeriesCleanly(
+  slotDir: string,
+  baseCommit: string,
+  baseLabel: string,
+  rawPatchFiles: Array<{ attachment: { name: string }; rawText?: string }>,
+  tmpPatchDir: string,
+): { ok: boolean; alreadyApplied: boolean; errors: string[] } {
+  const errors: string[] = [];
+  let alreadyApplied = false;
+
+  for (let i = 0; i < rawPatchFiles.length; i++) {
+    const pf = rawPatchFiles[i]!;
+    const pFile = join(tmpPatchDir, `${String(i).padStart(2, "0")}-${pf.attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`);
+    writeFileSync(pFile, pf.rawText!);
+
+    // Check already-applied BEFORE --3way, because `git apply --3way` exits 0 with an empty diff
+    // when a patch with index headers is already committed on baseCommit.
+    const preRev = runCmd("git", ["-C", slotDir, "apply", "--reverse", "--check", pFile], { timeoutMs: 10_000 });
+    if (preRev.status === 0) {
+      alreadyApplied = true;
+      errors.push(`${pf.attachment.name}: patch appears ALREADY APPLIED / committed on ${baseLabel}`);
+      resetSlotWorktree(slotDir, baseCommit);
+      return { ok: false, alreadyApplied, errors };
+    }
+
+    let ap = runCmd("git", ["-C", slotDir, "apply", "--3way", pFile], { timeoutMs: 20_000 });
+    if (ap.status !== 0) {
+      // Clean up any conflict markers/index entries left by --3way before retrying with --recount
+      resetSlotWorktree(slotDir, baseCommit);
+      // Re-apply prior patches in series if i > 0
+      let reapplied = true;
+      for (let j = 0; j < i; j++) {
+        const prevFile = join(tmpPatchDir, `${String(j).padStart(2, "0")}-${rawPatchFiles[j]!.attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`);
+        const rp = runCmd("git", ["-C", slotDir, "apply", "--recount", prevFile], { timeoutMs: 20_000 });
+        if (rp.status !== 0) {
+          reapplied = false;
+          break;
+        }
+      }
+      if (reapplied) {
+        ap = runCmd("git", ["-C", slotDir, "apply", "--recount", pFile], { timeoutMs: 20_000 });
+      }
+    }
+    if (ap.status !== 0) {
+      const reason = (ap.stderr || ap.stdout).trim().split("\n").slice(0, 3).join(" | ").slice(0, 450);
+      errors.push(`${pf.attachment.name}: ${reason}`);
+      resetSlotWorktree(slotDir, baseCommit);
+      return { ok: false, alreadyApplied: false, errors };
+    }
+  }
+
+  // Verify the patch series actually changed the worktree (guards against silent empty 3-way no-ops)
+  const diffCheck = runCmd("git", ["-C", slotDir, "status", "--porcelain"], { timeoutMs: 10_000 });
+  if (diffCheck.status === 0 && diffCheck.stdout.trim().length === 0) {
+    errors.push(`Patch series produced no diff on ${baseLabel} (already applied or empty).`);
+    return { ok: false, alreadyApplied: true, errors };
+  }
+  return { ok: true, alreadyApplied: false, errors: [] };
 }
 
 function isBackbranchPatchName(name: string): boolean {
@@ -396,6 +469,7 @@ async function verifyInPool(opts: VerificationOptions, capture: (packet: Record<
   base.pgRepoUsed = pgRepo;
   const resolvedBase = resolveBaseRef(pgRepo);
   const baseRef = resolvedBase.ref;
+  const baseCommit = resolvedBase.fullSha || baseRef;
   const baseLabel = resolvedBase.sha ? `${baseRef} (${resolvedBase.sha})` : baseRef;
   base.baseRef = baseLabel;
 
@@ -414,11 +488,11 @@ async function verifyInPool(opts: VerificationOptions, capture: (packet: Record<
   const tmpPatchDir = mkdtempSync(join(tmpdir(), "pgroast-patch-"));
 
   try {
-    // 1. Ensure pooled isolated git worktree exists and is cleanly reset to newest master baseRef
+    // 1. Ensure pooled isolated git worktree exists and is cleanly reset to immutable baseCommit
     //    (preserving build/ for fast incremental compiles without touching the primary checkout!)
     let needCreate = !existsSync(join(slotDir, ".git"));
     if (!needCreate) {
-      const rst = runCmd("git", ["-C", slotDir, "reset", "--hard", baseRef], { timeoutMs: 30_000 });
+      const rst = runCmd("git", ["-C", slotDir, "reset", "--hard", baseCommit], { timeoutMs: 30_000 });
       if (rst.status !== 0) {
         log(`verify: worktree slot reset failed, pruning and recreating ${slotDir}...`);
         runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
@@ -431,7 +505,7 @@ async function verifyInPool(opts: VerificationOptions, capture: (packet: Record<
     if (needCreate) {
       log(`verify: creating isolated git worktree at ${slotDir} @ ${baseLabel}...`);
       runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
-      const wtAdd = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", slotDir, baseRef], { timeoutMs: 60_000 });
+      const wtAdd = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", slotDir, baseCommit], { timeoutMs: 60_000 });
       if (wtAdd.status !== 0) {
         base.applyDetail = `Could not create worktree: ${(wtAdd.stderr || wtAdd.stdout).trim().slice(0, 300)}`;
         log(`verify: worktree creation FAILED: ${base.applyDetail}`);
@@ -442,39 +516,14 @@ async function verifyInPool(opts: VerificationOptions, capture: (packet: Record<
     }
 
     // 2. Apply all latest master patch attachments in filename order
-    let applyFailed = false;
-    let alreadyApplied = false;
-    const applyErrors: string[] = [];
-    for (let i = 0; i < rawPatchFiles.length; i++) {
-      const pf = rawPatchFiles[i]!;
-      const pFile = join(tmpPatchDir, `${String(i).padStart(2, "0")}-${pf.attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`);
-      writeFileSync(pFile, pf.rawText!);
-      let ap = runCmd("git", ["-C", slotDir, "apply", "--3way", pFile], { timeoutMs: 20_000 });
-      if (ap.status !== 0) {
-        // Fallback without --3way for older/context diffs
-        ap = runCmd("git", ["-C", slotDir, "apply", "--recount", pFile], { timeoutMs: 20_000 });
-      }
-      if (ap.status !== 0) {
-        const rev = runCmd("git", ["-C", slotDir, "apply", "--reverse", "--check", pFile], { timeoutMs: 10_000 });
-        if (rev.status === 0) {
-          alreadyApplied = true;
-          applyErrors.push(`${pf.attachment.name}: patch appears ALREADY APPLIED / committed on ${baseLabel}`);
-        } else {
-          const reason = (ap.stderr || ap.stdout).trim().split("\n").slice(0, 3).join(" | ").slice(0, 450);
-          applyErrors.push(`${pf.attachment.name}: ${reason}`);
-        }
-        applyFailed = true;
-        break;
-      }
-    }
-
-    if (applyFailed) {
+    const appliedRes = applyPatchSeriesCleanly(slotDir, baseCommit, baseLabel, rawPatchFiles, tmpPatchDir);
+    if (!appliedRes.ok) {
       base.gitApply = "conflict";
-      base.applyDetail = applyErrors.join("\n");
+      base.applyDetail = appliedRes.errors.join("\n");
       log(
-        alreadyApplied
-          ? `verify: ALREADY APPLIED on ${baseLabel} (${applyErrors[0]})`
-          : `verify: git apply CONFLICT on ${baseLabel} (${applyErrors[0]})`,
+        appliedRes.alreadyApplied
+          ? `verify: ALREADY APPLIED on ${baseLabel} (${appliedRes.errors[0]})`
+          : `verify: git apply CONFLICT on ${baseLabel} (${appliedRes.errors[0]})`,
       );
       return { ...base, evidenceBadges: buildEvidenceBadges(base) };
     }
@@ -838,18 +887,21 @@ export interface DualBuildSession {
   cleanup: () => void;
 }
 
-function ensureInjectionPointsConfigured(buildDir: string, cwd: string, log: (m: string) => void): void {
+function ensureInjectionPointsConfigured(buildDir: string, cwd: string, log: (m: string) => void): boolean {
   const optsPath = join(buildDir, "meson-info", "intro-buildoptions.json");
-  if (!existsSync(optsPath)) return;
+  if (!existsSync(optsPath)) return false;
   try {
     const opts = JSON.parse(readFileSync(optsPath, "utf8")) as Array<{ name?: string; value?: unknown }>;
     const ip = opts.find((o) => o.name === "injection_points");
+    if (ip && ip.value === true) return true;
     if (ip && ip.value === false) {
       log(`verify: enabling -Dinjection_points=true on existing meson build ${buildDir}...`);
-      runCmd("meson", ["configure", buildDir, "-Dinjection_points=true"], { cwd, timeoutMs: 60_000 });
+      const cfg = runCmd("meson", ["configure", buildDir, "-Dinjection_points=true"], { cwd, timeoutMs: 60_000 });
+      return cfg.status === 0;
     }
+    return false;
   } catch {
-    // non-fatal
+    return false;
   }
 }
 
@@ -890,7 +942,7 @@ function acquireNamedLock(lockDir: string, timeoutMs = 60_000): boolean {
 
 function ensureMasterBuild(
   pgRepo: string,
-  baseRef: string,
+  baseCommit: string,
   baseSha: string,
   log: (m: string) => void,
 ): string | null {
@@ -898,17 +950,23 @@ function ensureMasterBuild(
   const masterDir = join(POOL_ROOT, "master");
   const lockDir = join(POOL_ROOT, "master.lock");
   const buildDir = join(masterDir, "build");
-  const instDir = join(masterDir, "inst");
+  // Immutable per-SHA install directory so concurrent reviews on newer commits never overwrite
+  // binaries out from under an active comparison.
+  const shaKey = (baseSha || "head").replace(/[^a-zA-Z0-9_-]/g, "");
+  const instDir = join(masterDir, `inst-${shaKey}`);
   const stampFile = join(instDir, ".pgroast-base-sha");
   const expectedStamp = baseSha ? `${baseSha}+ip1` : "";
 
-  // Fast path: already built at exact baseSha with injection_points=true
-  if (
-    expectedStamp &&
-    existsSync(join(instDir, "bin", "postgres")) &&
-    existsSync(stampFile) &&
-    readFileSync(stampFile, "utf8").trim() === expectedStamp
-  ) {
+  const isValidInstall = () =>
+    Boolean(
+      expectedStamp &&
+        existsSync(join(instDir, "bin", "postgres")) &&
+        existsSync(stampFile) &&
+        readFileSync(stampFile, "utf8").trim() === expectedStamp,
+    );
+
+  // Fast path: already built at exact immutable baseSha with injection_points=true
+  if (isValidInstall()) {
     log(`verify: reusing cached master baseline build (${baseSha})`);
     return instDir;
   }
@@ -916,41 +974,32 @@ function ensureMasterBuild(
   // Acquire master lock with stale-PID reclamation
   if (!acquireNamedLock(lockDir, 60_000)) {
     log("verify: master baseline lock busy; proceeding without master comparison build");
-    return existsSync(join(instDir, "bin", "postgres")) &&
-      expectedStamp &&
-      existsSync(stampFile) &&
-      readFileSync(stampFile, "utf8").trim() === expectedStamp
-      ? instDir
-      : null;
+    return isValidInstall() ? instDir : null;
   }
 
   try {
-    if (
-      expectedStamp &&
-      existsSync(join(instDir, "bin", "postgres")) &&
-      existsSync(stampFile) &&
-      readFileSync(stampFile, "utf8").trim() === expectedStamp
-    ) {
+    if (isValidInstall()) {
       return instDir;
     }
 
     let needCreate = !existsSync(join(masterDir, ".git"));
     if (!needCreate) {
-      const rst = runCmd("git", ["-C", masterDir, "reset", "--hard", baseRef], { timeoutMs: 30_000 });
+      const rst = runCmd("git", ["-C", masterDir, "reset", "--hard", baseCommit], { timeoutMs: 30_000 });
       if (rst.status !== 0) {
         runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
         rmSync(masterDir, { recursive: true, force: true });
         needCreate = true;
       } else {
-        runCmd("git", ["-C", masterDir, "clean", "-fdx", "-e", "build", "-e", "inst"], { timeoutMs: 30_000 });
+        runCmd("git", ["-C", masterDir, "clean", "-fdx", "-e", "build", "-e", "inst-*", "-e", "inst"], { timeoutMs: 30_000 });
       }
     }
     if (needCreate) {
-      log(`verify: creating persistent master baseline worktree @ ${baseSha || baseRef}...`);
+      log(`verify: creating persistent master baseline worktree @ ${baseSha || baseCommit}...`);
       runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
-      const wt = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", masterDir, baseRef], { timeoutMs: 60_000 });
+      const wt = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", masterDir, baseCommit], { timeoutMs: 60_000 });
       if (wt.status !== 0) return null;
     }
+    let ipReady = false;
     if (!existsSync(join(buildDir, "build.ninja"))) {
       log("verify: configuring master baseline meson build (-Dcassert=true -Dinjection_points=true)...");
       const setup = runCmd(
@@ -959,16 +1008,24 @@ function ensureMasterBuild(
         { cwd: masterDir, timeoutMs: 180_000 },
       );
       if (setup.status !== 0) return null;
+      ipReady = true;
     } else {
-      ensureInjectionPointsConfigured(buildDir, masterDir, log);
+      ipReady = ensureInjectionPointsConfigured(buildDir, masterDir, log);
+      runCmd("meson", ["configure", buildDir, `--prefix=${instDir}`], { cwd: masterDir, timeoutMs: 30_000 });
+    }
+    // Remove any stale stamp before installing
+    try {
+      rmSync(stampFile, { force: true });
+    } catch {
+      // ignore
     }
     log("verify: compiling & installing master baseline build...");
     const comp = runCmd("meson", ["compile", "-C", buildDir], { cwd: masterDir, timeoutMs: 300_000 });
     if (comp.status !== 0) return null;
     const inst = runCmd("meson", ["install", "-C", buildDir, "--no-rebuild", "--quiet"], { timeoutMs: 90_000 });
     if (inst.status !== 0) return null;
-    if (expectedStamp) writeFileSync(stampFile, `${expectedStamp}\n`, "utf8");
-    return instDir;
+    if (expectedStamp && ipReady) writeFileSync(stampFile, `${expectedStamp}\n`, "utf8");
+    return existsSync(join(instDir, "bin", "postgres")) ? instDir : null;
   } finally {
     releasePoolSlot(lockDir);
   }
@@ -999,6 +1056,7 @@ export function prepareDualBuild(opts: {
   const resolvedBase = resolveBaseRef(pgRepo);
   const baseRef = resolvedBase.ref;
   const baseSha = resolvedBase.sha;
+  const baseCommit = resolvedBase.fullSha || baseRef;
   const baseLabel = baseSha ? `${baseRef} (${baseSha})` : baseRef;
 
   const slot = acquirePoolSlot(log);
@@ -1016,17 +1074,16 @@ export function prepareDualBuild(opts: {
       // ignore
     }
     if (existsSync(join(slotDir, ".git"))) {
-      runCmd("git", ["-C", slotDir, "reset", "--hard", baseRef], { timeoutMs: 20_000 });
-      runCmd("git", ["-C", slotDir, "clean", "-fdx", "-e", "build", "-e", "inst"], { timeoutMs: 20_000 });
+      resetSlotWorktree(slotDir, baseCommit);
     }
     releasePoolSlot(lockDir);
   };
 
   try {
-    // 1. Reset pooled worktree to baseRef
+    // 1. Reset pooled worktree to immutable baseCommit
     let needCreate = !existsSync(join(slotDir, ".git"));
     if (!needCreate) {
-      const rst = runCmd("git", ["-C", slotDir, "reset", "--hard", baseRef], { timeoutMs: 30_000 });
+      const rst = runCmd("git", ["-C", slotDir, "reset", "--hard", baseCommit], { timeoutMs: 30_000 });
       if (rst.status !== 0) {
         runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
         rmSync(slotDir, { recursive: true, force: true });
@@ -1037,7 +1094,7 @@ export function prepareDualBuild(opts: {
     }
     if (needCreate) {
       runCmd("git", ["-C", pgRepo, "worktree", "prune"], { timeoutMs: 15_000 });
-      const wtAdd = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", slotDir, baseRef], { timeoutMs: 60_000 });
+      const wtAdd = runCmd("git", ["-C", pgRepo, "worktree", "add", "--detach", slotDir, baseCommit], { timeoutMs: 60_000 });
       if (wtAdd.status !== 0) {
         cleanup();
         return null;
@@ -1076,27 +1133,12 @@ export function prepareDualBuild(opts: {
       return session;
     }
 
-    // 2. Apply patches
-    const applyErrors: string[] = [];
-    for (let i = 0; i < rawPatchFiles.length; i++) {
-      const pf = rawPatchFiles[i]!;
-      const pFile = join(tmpPatchDir, `${String(i).padStart(2, "0")}-${pf.attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`);
-      writeFileSync(pFile, pf.rawText!);
-      let ap = runCmd("git", ["-C", slotDir, "apply", "--3way", pFile], { timeoutMs: 20_000 });
-      if (ap.status !== 0) {
-        ap = runCmd("git", ["-C", slotDir, "apply", "--recount", pFile], { timeoutMs: 20_000 });
-      }
-      if (ap.status !== 0) {
-        const rev = runCmd("git", ["-C", slotDir, "apply", "--reverse", "--check", pFile], { timeoutMs: 10_000 });
-        if (rev.status === 0) {
-          applyErrors.push(`${pf.attachment.name}: patch appears ALREADY APPLIED / committed on ${baseLabel}`);
-        } else {
-          applyErrors.push(`${pf.attachment.name}: ${(ap.stderr || ap.stdout).trim().split("\n").slice(0, 3).join(" | ").slice(0, 450)}`);
-        }
-        session.gitApply = "conflict";
-        session.applyDetail = applyErrors.join("\n");
-        return session;
-      }
+    // 2. Apply patches cleanly onto immutable baseCommit
+    const appliedRes = applyPatchSeriesCleanly(slotDir, baseCommit, baseLabel, rawPatchFiles, tmpPatchDir);
+    if (!appliedRes.ok) {
+      session.gitApply = "conflict";
+      session.applyDetail = appliedRes.errors.join("\n");
+      return session;
     }
 
     session.appliedFiles = [...new Set(rawPatchFiles.flatMap((p) => p.files))];
@@ -1181,7 +1223,7 @@ export function prepareDualBuild(opts: {
 
     // 5. Ensure unpatched master baseline build is cached & ready for patched-vs-master repros
     if (opts.withMasterBaseline !== false) {
-      session.masterInstDir = ensureMasterBuild(pgRepo, baseRef, baseSha, log);
+      session.masterInstDir = ensureMasterBuild(pgRepo, baseCommit, baseSha, log);
       if (!session.masterInstDir) {
         coverageNotes.push("Unpatched master baseline build unavailable; reproducers run on patched build only.");
       }

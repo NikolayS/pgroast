@@ -201,39 +201,95 @@ export function mapToLegacyVerdict(
   return "NO-FUNDAMENTAL-OBJECTION";
 }
 
-function normTokens(s: string): Set<string> {
-  return new Set(
-    (s || "")
-      .toLowerCase()
-      .replace(/[^a-z0-9_]+/g, " ")
-      .split(/\s+/)
-      .filter((t) => t.length >= 3),
-  );
+const DEDUP_STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "when", "now", "can", "are", "not",
+  "into", "does", "without", "because", "after", "before", "while", "which", "only", "also",
+  "then", "fail", "fails", "failed", "failing", "error", "bug", "patch", "master", "patched",
+  "build", "postgres", "postgresql", "type", "types", "value", "values", "check", "checks",
+  "function", "functions", "operator", "operators", "object", "objects", "work", "works",
+  "still", "stays", "causes", "using", "under", "during", "internal", "trigger", "triggers",
+  "breaking", "breaks", "break", "instead", "more", "than", "other", "same", "already",
+]);
+
+function stemToken(t: string): string {
+  if (t.length <= 4) return t;
+  return t
+    .replace(/(?:ing|ied|ies|ed|es|s)$/, "")
+    .replace(/e$/, "");
 }
 
-function jaccard(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 || b.size === 0) return 0;
+function normTokens(s: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of (s || "").toLowerCase().replace(/[^a-z0-9_]+/g, " ").split(/\s+/)) {
+    if (raw.length < 3 || DEDUP_STOPWORDS.has(raw)) continue;
+    const st = stemToken(raw);
+    if (st.length >= 3 && !DEDUP_STOPWORDS.has(st)) out.add(st);
+  }
+  return out;
+}
+
+function extractSymbols(s: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of (s || "").matchAll(/\b([A-Za-z_][A-Za-z0-9_]{4,})(?=\s*\()/g)) {
+    const sym = m[1]!.toLowerCase();
+    if (!DEDUP_STOPWORDS.has(sym)) out.add(sym);
+  }
+  return out;
+}
+
+function overlapStats(a: Set<string>, b: Set<string>): { inter: number; jaccard: number; containment: number } {
+  if (a.size === 0 || b.size === 0) return { inter: 0, jaccard: 0, containment: 0 };
   let inter = 0;
   for (const x of a) if (b.has(x)) inter++;
-  return inter / (a.size + b.size - inter);
+  return {
+    inter,
+    jaccard: inter / (a.size + b.size - inter),
+    containment: inter / Math.min(a.size, b.size),
+  };
 }
 
 function fileOf(loc: string): string {
-  return (loc || "").split(":")[0]!.trim().toLowerCase();
+  const raw = (loc || "").split(":")[0]!.trim().toLowerCase();
+  const base = raw.split("/").pop() || raw;
+  return base;
 }
 
-export function isSameFinding(a: Pick<FindingV2, "location" | "title" | "mechanism">, b: Pick<FindingV2, "location" | "title" | "mechanism">): boolean {
+export function isSameFinding(
+  a: Pick<FindingV2, "location" | "title" | "mechanism"> & { summary?: string; found_by?: string[] },
+  b: Pick<FindingV2, "location" | "title" | "mechanism"> & { summary?: string; found_by?: string[] },
+): boolean {
+  const sameAgentOnly =
+    Boolean(a.found_by?.length && b.found_by?.length) &&
+    a.found_by!.length === 1 &&
+    b.found_by!.length === 1 &&
+    a.found_by![0] === b.found_by![0];
+
+  const titleA = normTokens(a.title);
+  const titleB = normTokens(b.title);
+  const tStats = overlapStats(titleA, titleB);
+  if (tStats.jaccard >= 0.5) return true;
+  if (sameAgentOnly) return false;
+
   const fa = fileOf(a.location);
   const fb = fileOf(b.location);
-  const titleSim = jaccard(normTokens(a.title), normTokens(b.title));
-  if (titleSim >= 0.45) return true;
-  if (fa && fb && fa === fb) {
-    const combinedSim = jaccard(
-      normTokens(`${a.title} ${a.mechanism}`),
-      normTokens(`${b.title} ${b.mechanism}`),
-    );
-    if (combinedSim >= 0.22) return true;
-  }
+  const sameFile = Boolean(fa && fb && fa === fb);
+  if (tStats.containment >= 0.55 && tStats.inter >= 3) return true;
+  if (!sameFile) return false;
+
+  if (tStats.containment >= 0.4 && tStats.inter >= 2) return true;
+
+  // Same file + cross-agent: compare concise title+location+summary tokens (avoiding long mechanism prose dilution)
+  const conciseA = normTokens(`${a.location} ${a.title} ${a.summary || ""}`);
+  const conciseB = normTokens(`${b.location} ${b.title} ${b.summary || ""}`);
+  const cStats = overlapStats(conciseA, conciseB);
+  if (cStats.containment >= 0.38 && cStats.inter >= 4) return true;
+
+  // Shared C function symbol in title/location + at least 2 shared domain tokens
+  const symA = extractSymbols(`${a.location} ${a.title}`);
+  const symB = extractSymbols(`${b.location} ${b.title}`);
+  const symStats = overlapStats(symA, symB);
+  if (symStats.inter >= 1 && cStats.inter >= 3) return true;
+
   return false;
 }
 

@@ -479,6 +479,8 @@ function sanitizeStringsDeep<T>(value: T): T {
     return value
       .replace(/\/Users\/[^\s"':;,)]+/g, "<local-path>")
       .replace(/\/home\/[^\s"':;,)]+/g, "<local-path>")
+      .replace(/\/root\/[^\s"':;,)]+/g, "<local-path>")
+      .replace(/[A-Za-z]:\\Users\\[^\s"':;,)]+/g, "<local-path>")
       .replace(/\/var\/folders\/[^\s"':;,)]+/g, "<tmp>") as T;
   }
   if (Array.isArray(value)) {
@@ -494,9 +496,8 @@ function sanitizeStringsDeep<T>(value: T): T {
   return value;
 }
 
-function serializeBoundedReportV2(report: ReviewReportV2, maxBytes = 120_000): string {
-  // Deep-clone, strip raw internal agent error text, and scrub local paths recursively
-  const clean: ReviewReportV2 = sanitizeStringsDeep({
+function sanitizeReportV2ForPublish(report: ReviewReportV2): ReviewReportV2 {
+  return sanitizeStringsDeep({
     ...report,
     agents: {
       ...report.agents,
@@ -509,6 +510,23 @@ function serializeBoundedReportV2(report: ReviewReportV2, maxBytes = 120_000): s
       })),
     },
   });
+}
+
+function truncateMarkdownSafely(md: string, maxChars: number): string {
+  if (md.length <= maxChars) return md.trim();
+  let cut = md.slice(0, maxChars);
+  const lastNl = cut.lastIndexOf("\n");
+  if (lastNl > maxChars * 0.7) cut = cut.slice(0, lastNl);
+  // Close any unclosed triple-backtick code fence cleanly
+  const fences = (cut.match(/```/g) ?? []).length;
+  if (fences % 2 === 1) {
+    cut = `${cut.trimEnd()}\n\`\`\``;
+  }
+  return `${cut.trimEnd()}\n\n*(Summary truncated for compact display; full structured findings are in report_json.)*`;
+}
+
+function serializeBoundedReportV2(sanitizedReport: ReviewReportV2, maxBytes = 120_000): string {
+  const clean: ReviewReportV2 = JSON.parse(JSON.stringify(sanitizedReport)) as ReviewReportV2;
 
   const fits = (obj: ReviewReportV2) => {
     const s = JSON.stringify(obj);
@@ -526,56 +544,88 @@ function serializeBoundedReportV2(report: ReviewReportV2, maxBytes = 120_000): s
       f.repro_result.master.outputExcerpt = f.repro_result.master.outputExcerpt.slice(0, 400);
     }
   }
+  for (const vf of clean.verified_fixes ?? []) {
+    if (vf.patched?.outputExcerpt) vf.patched.outputExcerpt = vf.patched.outputExcerpt.slice(0, 400);
+    if (vf.master?.outputExcerpt) vf.master.outputExcerpt = vf.master.outputExcerpt.slice(0, 400);
+  }
   out = fits(clean);
   if (out) return out;
 
-  // Step 2: trim code excerpts and non-reproduced scripts
+  // Step 2: trim code excerpts and drop unverified scripts + raw log excerpts
   for (const f of clean.findings) {
     if (f.code_excerpt && f.code_excerpt.length > 600) f.code_excerpt = f.code_excerpt.slice(0, 600);
-    if (f.repro_script && f.evidence !== "reproduced") delete f.repro_script;
-  }
-  out = fits(clean);
-  if (out) return out;
-
-  // Step 3: drop raw log excerpts entirely and cap repro scripts at 4KB
-  for (const f of clean.findings) {
+    if (f.repro_script && f.evidence !== "reproduced") {
+      delete f.repro_script;
+      delete f.repro_filename;
+    }
     if (f.repro_result?.patched) f.repro_result.patched.outputExcerpt = "";
     if (f.repro_result?.master) f.repro_result.master.outputExcerpt = "";
-    if (f.repro_script && f.repro_script.length > 4000) f.repro_script = f.repro_script.slice(0, 4000);
+  }
+  for (const vf of clean.verified_fixes ?? []) {
+    if (vf.patched) vf.patched.outputExcerpt = "";
+    if (vf.master) vf.master.outputExcerpt = "";
   }
   out = fits(clean);
   if (out) return out;
 
-  throw new Error(`Structured v2 report exceeds ${maxBytes} bytes even after trimming excerpts.`);
+  // Step 3: NEVER truncate a bash script mid-file; omit oversized scripts intact and disclose omission!
+  const omittedIds: string[] = [];
+  const findingsByScriptSize = [...clean.findings]
+    .filter((f) => f.repro_script)
+    .sort((a, b) => (b.repro_script?.length || 0) - (a.repro_script?.length || 0));
+  for (const f of findingsByScriptSize) {
+    delete f.repro_script;
+    delete f.repro_filename;
+    omittedIds.push(f.id);
+    out = fits(clean);
+    if (out) break;
+  }
+  if (!out && clean.verified_fixes?.length) {
+    for (const vf of clean.verified_fixes) {
+      delete vf.repro_script;
+    }
+    out = fits(clean);
+  }
+  if (omittedIds.length > 0) {
+    clean.checks.not_checked = [
+      ...(clean.checks.not_checked ?? []),
+      `Inline reproducer script(s) for ${omittedIds.join(", ")} exceeded the 120 KB publish payload budget and were omitted intact from report_json.`,
+    ];
+    out = fits(clean);
+  }
+  if (out) return out;
+
+  throw new Error(`Structured v2 report exceeds ${maxBytes} bytes even after trimming excerpts and omitting scripts.`);
 }
 
 export function buildOpinionPayloadFromReportV2(
   report: ReviewReportV2,
   opts?: { cfIdOverride?: number; unpublished?: boolean; patchRef?: string },
 ): PublishOpinionPayload {
-  const cfId = opts?.cfIdOverride ?? report.cf_id ?? 0;
+  const cleanReport = sanitizeReportV2ForPublish(report);
+  const cfId = opts?.cfIdOverride ?? cleanReport.cf_id ?? 0;
   if (!Number.isInteger(cfId) || cfId <= 0) {
     throw new Error("Could not determine CommitFest patch ID from report.json (pass --cf-id <id>).");
   }
-  const okAgents = (report.agents?.runs ?? []).filter((r) => r.status === "ok");
+  const okAgents = (cleanReport.agents?.runs ?? []).filter((r) => r.status === "ok");
   if (okAgents.length === 0) {
     throw new Error("Refusing to publish a v2 review with 0 completed agents.");
   }
   const agentNames = [...new Set(okAgents.map((r) => r.display_name))];
   const backend =
-    okAgents.length > 1 ? "multi-agent" : okAgents[0]?.agent || report.agents.runs[0]?.agent || "agentic";
-  const counts = summarizeFindingCounts(report.findings);
+    okAgents.length > 1 ? "multi-agent" : okAgents[0]?.agent || cleanReport.agents.runs[0]?.agent || "agentic";
+  const counts = summarizeFindingCounts(cleanReport.findings);
   const evidenceParts: string[] = [];
-  if (report.revision.label) evidenceParts.push(report.revision.label);
-  if (report.checks.git_apply === "clean") evidenceParts.push("git apply ✓");
-  if (report.checks.meson_compile === "pass") {
-    evidenceParts.push(`meson compile ✓ (${Math.max(1, Math.round(report.checks.compile_duration_ms / 1000))}s)`);
+  if (cleanReport.revision.label) evidenceParts.push(cleanReport.revision.label);
+  if (cleanReport.checks.git_apply === "clean") evidenceParts.push("git apply ✓");
+  if (cleanReport.checks.meson_compile === "pass") {
+    evidenceParts.push(`meson compile ✓ (${Math.max(1, Math.round(cleanReport.checks.compile_duration_ms / 1000))}s)`);
   }
-  if (report.checks.tests_run > 0) {
+  if (cleanReport.checks.tests_run > 0) {
     evidenceParts.push(
-      report.checks.tests_status === "pass"
-        ? `tests ✓ (${report.checks.tests_passed}/${report.checks.tests_run})`
-        : `tests ✗ (${report.checks.tests_failed} failed)`,
+      cleanReport.checks.tests_status === "pass"
+        ? `tests ✓ (${cleanReport.checks.tests_passed}/${cleanReport.checks.tests_run})`
+        : `tests ✗ (${cleanReport.checks.tests_failed} failed)`,
     );
   }
   if (counts.reproduced > 0) evidenceParts.push(`${counts.reproduced} reproduced`);
@@ -584,7 +634,7 @@ export function buildOpinionPayloadFromReportV2(
     spec: agentNames.length ? `${agentNames.join(" + ")} (agentic)` : "agentic",
     engine: "agentic-v2",
     ...(evidenceParts.length ? { evidence: evidenceParts.join(" | ") } : {}),
-    ...(report.revision.label ? { revision: report.revision.label } : {}),
+    ...(cleanReport.revision.label ? { revision: cleanReport.revision.label } : {}),
   };
   const isUnpublished = Boolean(opts?.unpublished || opts?.patchRef?.trim());
   const cleanPatchRef = (opts?.patchRef || "").trim().slice(0, 160);
@@ -595,34 +645,37 @@ export function buildOpinionPayloadFromReportV2(
     }
   }
 
-  const baseSummary = sanitizeStringsDeep(renderReportV2Markdown(report)).slice(0, 15_400).trim();
+  const reportJson = serializeBoundedReportV2(cleanReport, 120_000);
+  const baseSummary = truncateMarkdownSafely(renderReportV2Markdown(cleanReport), 15_400);
   const summary = isUnpublished
-    ? `**[UNPUBLISHED PATCH]**${cleanPatchRef ? ` (${cleanPatchRef})` : ""} This review evaluated a local or fork branch rather than a patch posted to CommitFest/pgsql-hackers.\n\n${baseSummary}`.slice(0, 16_000)
+    ? truncateMarkdownSafely(
+        `**[UNPUBLISHED PATCH]**${cleanPatchRef ? ` (${cleanPatchRef})` : ""} This review evaluated a local or fork branch rather than a patch posted to CommitFest/pgsql-hackers.\n\n${baseSummary}`,
+        16_000,
+      )
     : baseSummary;
-  const reportJson = serializeBoundedReportV2(report, 120_000);
 
   return {
     cf_id: cfId,
     entry: {
       cf_id: cfId,
-      title: report.title,
+      title: cleanReport.title,
       status: "",
-      authors: report.authors || "",
+      authors: cleanReport.authors || "",
       reviewers: "",
       committer: "",
-      thread_url: report.revision.thread_url || "",
-      verdict: report.verdicts.legacy_verdict,
-      confidence: report.verdicts.confidence,
+      thread_url: cleanReport.revision.thread_url || "",
+      verdict: cleanReport.verdicts.legacy_verdict,
+      confidence: cleanReport.verdicts.confidence,
     },
     backend,
     roast_level: "dark",
     roast_flavour: "default",
     models: cleanModels,
     models_json: JSON.stringify(cleanModels),
-    verdict: report.verdicts.legacy_verdict,
-    confidence: report.verdicts.confidence,
+    verdict: cleanReport.verdicts.legacy_verdict,
+    confidence: cleanReport.verdicts.confidence,
     summary,
-    revision_label: report.revision.label || "",
+    revision_label: cleanReport.revision.label || "",
     report_json: reportJson,
   };
 }
@@ -668,12 +721,19 @@ export async function publishReportV2Opinion(opts: {
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(20_000),
   });
-  if (isCloudflareAccessResponse(res)) {
-    throw new Error(
-      `Cloudflare Access intercepted ${hubBase}. Set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (or CF_ACCESS_JWT) and retry.`,
-    );
+  const text = await res.text();
+  if (isCloudflareAccessResponse(res, text)) {
+    throw new Error(formatCloudflareAccessError(hubBase));
   }
-  const body = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean };
+  let body: { error?: string; ok?: boolean } = {};
+  try {
+    body = JSON.parse(text) as { error?: string; ok?: boolean };
+  } catch {
+    // non-json error response
+  }
+  if (res.status === 401) {
+    throw new Error(`Publish rejected (HTTP 401): ${body.error || "invalid or expired token"}. Run \`pgroast login --hub ${hubBase}\` to refresh.`);
+  }
   if (!res.ok) {
     throw new Error(`Publish failed (HTTP ${res.status}): ${body.error || res.statusText}`);
   }

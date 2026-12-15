@@ -13,6 +13,7 @@ import {
   renderReportV2Markdown,
   type ReviewReportV2,
 } from "../src/roast/report-v2.ts";
+import { runSingleRepro } from "../src/roast/repro-lib.ts";
 import { mesonPlan, requiresMultiNodeTopology } from "../src/roast/test-plan.ts";
 import type { ProposalInput } from "../src/thread/types.ts";
 
@@ -448,5 +449,134 @@ test("P0 hardening: rejects empty JSON, extracts JSON past C braces, honors dryR
     expect(() => buildOpinionPayloadFromReportV2(dryRep)).toThrow(/0 completed agents/i);
   } finally {
     rmSync(dryDir, { recursive: true, force: true });
+  }
+});
+
+test("Round-2 hardening: real RRF precedents survive filter, dry-run embeds patch diff, carry-over preserves static findings, publish omits oversized scripts intact", async () => {
+  const dryDir = mkdtempSync(join(tmpdir(), "pgroast-r2-"));
+  try {
+    const proposal = makeProposal(["v2-0001-cycle-fix.patch"]);
+    proposal.patchProse[0]!.rawText =
+      "diff --git a/src/backend/utils/adt/ruleutils.c b/src/backend/utils/adt/ruleutils.c\n--- a/src/backend/utils/adt/ruleutils.c\n+++ b/src/backend/utils/adt/ruleutils.c\n@@ -1 +1 @@\n-old_cycle_mark();\n+new_cycle_mark_sentinel();\n";
+
+    // Real single-query RRF score is 1/(10+0)*1.0..1.5 = 0.10..0.15 — MUST NOT be dropped!
+    const dryRep = await runAgenticReview({
+      proposal,
+      agents: ["claude"],
+      dryRun: true,
+      outDir: dryDir,
+      search: async () => [
+        {
+          id: "cf:1234",
+          source: "commitfest",
+          title: "CYCLE mark deparsing earlier attempt",
+          date: "2024-05-01",
+          status: "Returned with feedback",
+          url: "https://commitfest.postgresql.org/patch/1234/",
+          summary: "Earlier patch broke pg_dump restore.",
+          objection: "Implicit casts were dropped.",
+          objector: "Tom Lane",
+          rank: 0.9,
+        },
+      ],
+    });
+    expect(dryRep.prior_attempts.length).toBeGreaterThan(0);
+    expect(dryRep.prior_attempts[0]!.title).toContain("CYCLE mark");
+    const dryPrompt = readFileSync(join(dryDir, "dry-run-prompt.md"), "utf8");
+    expect(dryPrompt).toContain("new_cycle_mark_sentinel()");
+    expect(dryPrompt).toContain("Saved patch file(s) on disk");
+    expect(dryPrompt).toContain("CYCLE mark deparsing earlier attempt");
+
+    // Cross-revision carry-over preserves static open findings instead of erasing them when not re-reported
+    const priorReport: ReviewReportV2 = {
+      ...dryRep,
+      findings: [
+        {
+          id: "F001",
+          severity: "BUG",
+          origin: "introduced",
+          evidence: "static",
+          state: "open",
+          first_seen_rev: "v1",
+          location: "src/backend/commands/extension.c:543",
+          title: "WIN32 trailing double-quote bypass",
+          summary: "Windows assert failure.",
+          mechanism: "canonicalize_path rewrites trailing quote.",
+          found_by: ["Gemini"],
+          precedent_ids: [],
+        },
+      ],
+      agents: { runs: [{ agent: "agy", display_name: "Gemini", status: "ok", duration_ms: 100, findings_raw: 1 }], elapsed_ms: 100 },
+    };
+    const nextRep = await runAgenticReview({
+      proposal,
+      agents: ["claude"],
+      skipBuild: true,
+      priorReport,
+      runner: async () => ({
+        ok: true,
+        durationMs: 100,
+        response: {
+          idea_verdict: "PLAUSIBLE",
+          idea_basis: "own",
+          idea_reason: "Valid.",
+          design_verdict: "SOUND",
+          design_reason: "Clean.",
+          readiness: "READY",
+          readiness_summary: "Ready.",
+          assessment: "Clean.",
+          findings: [],
+          checked: ["Read diff"],
+          not_checked: [],
+        },
+      }),
+      search: async () => [],
+    });
+    expect(nextRep.findings.some((f) => f.id === "F001" && f.state === "open")).toBe(true);
+    expect(nextRep.checks.not_checked.some((n) => n.includes("F001"))).toBe(true);
+
+    // Oversized script (>120KB) must be omitted intact with disclosure (NEVER sliced into a broken 4KB script!)
+    const hugeScript = `#!/usr/bin/env bash\n${"# ".padEnd(80, "x") + "\n"}`.repeat(1700);
+    const bigReport: ReviewReportV2 = {
+      ...nextRep,
+      findings: [
+        {
+          ...priorReport.findings[0]!,
+          evidence: "reproduced",
+          repro_script: hugeScript,
+          repro_filename: "tests/F001.sh",
+        },
+      ],
+    };
+    const payload = buildOpinionPayloadFromReportV2(bigReport);
+    const parsedPub = JSON.parse(payload.report_json!) as ReviewReportV2;
+    expect(Buffer.byteLength(payload.report_json!, "utf8")).toBeLessThanOrEqual(120_000);
+    expect(parsedPub.findings[0]!.repro_script).toBeUndefined();
+    expect(parsedPub.checks.not_checked.some((n) => n.includes("omitted intact"))).toBe(true);
+    // Truncated markdown summary must never end with an unclosed code fence
+    expect(((payload.summary.match(/```/g) ?? []).length) % 2).toBe(0);
+  } finally {
+    rmSync(dryDir, { recursive: true, force: true });
+  }
+});
+
+test("repro-lib enforces strict result marker vs exit code", () => {
+  const fakeInst = mkdtempSync(join(tmpdir(), "pgroast-repro-strict-"));
+  const { mkdirSync, writeFileSync } = require("node:fs");
+  try {
+    mkdirSync(join(fakeInst, "bin"), { recursive: true });
+    writeFileSync(join(fakeInst, "bin", "postgres"), "#!/bin/sh\n");
+    writeFileSync(join(fakeInst, "bin", "initdb"), "#!/bin/sh\n");
+    // Unmarked exit 0 must NOT claim OK (returns SKIP)
+    const unmarked = runSingleRepro({ script: "#!/usr/bin/env bash\nexit 0\n", pgInstDir: fakeInst });
+    expect(unmarked.status).toBe("SKIP");
+    // Contradictory marker (PGROAST_RESULT:BUG with exit 0) must return ERROR
+    const mismatch = runSingleRepro({
+      script: "#!/usr/bin/env bash\necho 'PGROAST_RESULT:BUG:fake'\nexit 0\n",
+      pgInstDir: fakeInst,
+    });
+    expect(mismatch.status).toBe("ERROR");
+  } finally {
+    rmSync(fakeInst, { recursive: true, force: true });
   }
 });

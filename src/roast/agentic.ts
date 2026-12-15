@@ -9,7 +9,7 @@
 // claims can enter the report.
 
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../thread/fetch.ts";
@@ -587,6 +587,7 @@ function buildAgentPrompt(args: {
   proposal: ProposalInput;
   revLabel: string;
   session: DualBuildSession | null;
+  savedPatchPaths: string[];
   precedentsBlock: string;
   invariantsBlock: string;
   priorFindings: FindingV2[];
@@ -597,22 +598,37 @@ function buildAgentPrompt(args: {
   const { proposal, revLabel, session } = args;
   const cfTitle = proposal.cf?.title || proposal.thread.subject || "PostgreSQL patch";
   const authors = proposal.cf?.authors || proposal.thread.messages[0]?.from || "";
+  const threadUrl = proposal.thread.threadUrl || "";
   const latestMessages = proposal.thread.messages.slice(-10);
   const threadDigest = latestMessages
     .map((m) => `### Message #${m.index} (${m.date.slice(0, 10)}) from ${m.from}\n${m.body.slice(0, 2200)}`)
     .join("\n\n")
     .slice(0, 16_000);
 
+  const latestPatches = proposal.patchProse
+    .filter((p) => p.isLatest !== false)
+    .sort((a, b) => a.attachment.name.localeCompare(b.attachment.name));
   const patchFilesList =
     session?.patchFiles.length
       ? session.patchFiles.join(", ")
-      : proposal.patchProse.filter((p) => p.isLatest !== false).map((p) => p.attachment.name).join(", ") || "none";
+      : latestPatches.map((p) => p.attachment.name).join(", ") || "none";
 
-  const commitMsgs = proposal.patchProse
-    .filter((p) => p.isLatest !== false && p.commitMessages.length > 0)
+  const commitMsgs = latestPatches
+    .filter((p) => p.commitMessages.length > 0)
     .map((p) => `#### ${p.attachment.name}\n${p.commitMessages.map((c) => `${c.subject}\n${c.body}`.trim()).join("\n\n")}`)
     .join("\n\n")
     .slice(0, 5000);
+
+  // When no clean applied worktree exists, embed an inline diff excerpt in addition to saved patch paths
+  // so the agent can ALWAYS inspect the actual patch code even on apply conflict, --skip-verify, or dry-run.
+  const hasCleanAppliedWorktree = Boolean(session && session.gitApply === "clean");
+  const inlineDiffExcerpt = !hasCleanAppliedWorktree
+    ? latestPatches
+        .filter((p) => p.rawText)
+        .map((p) => `#### ${p.attachment.name}\n\`\`\`diff\n${(p.rawText || "").slice(0, 14_000)}\n\`\`\``)
+        .join("\n\n")
+        .slice(0, 28_000)
+    : "";
 
   const lines: string[] = [
     args.systemPrompt,
@@ -622,10 +638,14 @@ function buildAgentPrompt(args: {
     `## Target Patch: ${proposal.cf ? `CF #${proposal.cf.id} — ` : ""}${cfTitle}`,
     `- **Revision:** ${revLabel}`,
     ...(authors ? [`- **Author(s):** ${authors}`] : []),
+    ...(threadUrl ? [`- **Thread URL:** ${threadUrl}`] : []),
     `- **Patch files:** ${patchFilesList}`,
+    ...(args.savedPatchPaths.length > 0
+      ? [`- **Saved patch file(s) on disk:** ${args.savedPatchPaths.map((p) => `\`${p}\``).join(", ")}`]
+      : []),
     ...(session
       ? [
-          `- **Worktree:** \`${session.slotDir}\` (base \`${session.baseRef} ${session.baseSha}\`; run \`git diff HEAD\` to inspect the full applied patch)`,
+          `- **Worktree:** \`${session.slotDir}\` (base \`${session.baseRef} ${session.baseSha}\`${hasCleanAppliedWorktree ? "; run `git diff HEAD` to inspect the full applied patch" : "; patch did NOT apply cleanly — read the saved patch file(s) above!"})`,
           `- **git apply:** ${session.gitApply} — ${session.applyDetail}`,
           `- **meson compile (-Dcassert=true):** ${session.mesonCompile} — ${session.compileDetail}`,
           `- **meson test (${session.testSuites.join(", ") || "none"}):** ${session.testsStatus} — ${session.testDetail}`,
@@ -636,7 +656,7 @@ function buildAgentPrompt(args: {
             ? [`- **MASTER_BIN:** \`${join(session.masterInstDir, "bin")}\``]
             : []),
         ]
-      : ["- **Build environment:** No local build worktree; perform thorough static analysis of the diff and thread."]),
+      : ["- **Build environment:** No local build worktree; perform thorough static analysis of the saved patch file(s), inline diff below, and thread."]),
     `- **REPRO_LIB:** \`${args.reproLibPath}\``,
     `- **SCRATCH_DIR:** \`${args.scratchDir}\``,
     "",
@@ -648,6 +668,10 @@ function buildAgentPrompt(args: {
 
   if (commitMsgs) {
     lines.push("## Patch Commit Messages", commitMsgs, "");
+  }
+
+  if (inlineDiffExcerpt) {
+    lines.push("## Patch Diff (static inspection — worktree apply unavailable)", inlineDiffExcerpt, "");
   }
 
   if (args.priorFindings.length > 0) {
@@ -733,44 +757,70 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
   let priorAttempts: PriorAttemptV2[] = [];
   let precedentsBlock = "";
   try {
-    const queryText = [
-      opts.proposal.cf?.title || opts.proposal.thread.subject,
-      ...latestPatches.flatMap((p) => p.commitMessages.map((c) => `${c.subject} ${c.body}`.trim())).filter(Boolean),
-    ]
+    const titleQuery = (opts.proposal.cf?.title || opts.proposal.thread.subject || "").trim().slice(0, 260);
+    const commitQuery = latestPatches
+      .flatMap((p) => p.commitMessages.map((c) => `${c.subject} ${c.body}`.trim()))
+      .filter(Boolean)
       .join(" ")
-      .slice(0, 600);
+      .slice(0, 320);
+    const fileQuery = [...new Set(latestPatches.flatMap((p) => p.files))]
+      .map((f) => f.split("/").pop()?.replace(/\.[ch]$/, "") || "")
+      .filter((n) => n.length >= 3)
+      .slice(0, 6)
+      .join(" ");
+    const queries = [titleQuery, commitQuery, fileQuery].filter((q) => q.length >= 4);
     const cutoff = latestMsg?.date ? latestMsg.date.slice(0, 10) : now().toISOString().slice(0, 10);
-    const precRes = await retrievePrecedents({
-      queries: [queryText],
-      before: cutoff,
-      limit: 6,
-      self: {
-        cfId: opts.proposal.cf?.id,
-        messageIds: opts.proposal.thread.messages.map((m) => m.messageId).filter(Boolean),
-      },
-      search: opts.search,
-    });
-    if (precRes.precedents.length > 0) {
-      // Keep only high-relevance precedents to avoid keyword noise
-      const relevant = precRes.precedents.filter((p) => (p.score ?? 1) >= 0.25).slice(0, 4);
-      if (relevant.length > 0) {
-        precedentsBlock = renderPrecedentsForPrompt(relevant);
-        priorAttempts = relevant.map((p) => {
-          const cleanReason = (p.objection || p.summary || "").replace(/\s+/g, " ").trim();
-          return {
-            id: p.id,
-            title: p.title,
-            outcome: p.status || "unknown",
-            date: p.date || "",
-            reason: cleanReason.length > 220 ? `${cleanReason.slice(0, 219).trimEnd()}…` : cleanReason,
-            url: p.url || "",
-          };
-        });
+    if (queries.length > 0) {
+      const precRes = await retrievePrecedents({
+        queries,
+        before: cutoff,
+        limit: 6,
+        self: {
+          cfId: opts.proposal.cf?.id,
+          messageIds: opts.proposal.thread.messages.map((m) => m.messageId).filter(Boolean),
+        },
+        search: opts.search,
+      });
+      if (precRes.precedents.length > 0) {
+        // RRF score for 1..3 queries with RRF_K=10 and recencyBoost 1.0..1.5 lies in ~0.06..0.45.
+        // Keep the top-4 precedents that clear a realistic floor (>= 0.08).
+        const relevant = precRes.precedents.filter((p) => (p.score ?? 0.1) >= 0.08).slice(0, 4);
+        if (relevant.length > 0) {
+          precedentsBlock = renderPrecedentsForPrompt(relevant);
+          priorAttempts = relevant.map((p) => {
+            const cleanReason = (p.objection || p.summary || "").replace(/\s+/g, " ").trim();
+            return {
+              id: p.id,
+              title: p.title,
+              outcome: p.status || "unknown",
+              date: p.date || "",
+              reason: cleanReason.length > 220 ? `${cleanReason.slice(0, 219).trimEnd()}…` : cleanReason,
+              url: p.url || "",
+            };
+          });
+        }
       }
     }
   } catch (err) {
     log(`agentic: precedent lookup skipped (${err instanceof Error ? err.message : String(err)})`);
   }
+
+  // Save fetched latest patch files to disk so agents can ALWAYS inspect the real diff
+  // even when build/apply fails, --skip-verify is set, or --dry-run is used.
+  const savePatchFiles = (dir: string): string[] => {
+    const patchDir = join(dir, "patches");
+    const saved: string[] = [];
+    for (let i = 0; i < latestPatches.length; i++) {
+      const p = latestPatches[i]!;
+      if (!p.rawText) continue;
+      mkdirSync(patchDir, { recursive: true });
+      const safeName = `${String(i + 1).padStart(2, "0")}-${p.attachment.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+      const fullPath = join(patchDir, safeName);
+      writeFileSync(fullPath, p.rawText, "utf8");
+      saved.push(fullPath);
+    }
+    return saved;
+  };
 
   // 2. Load matching subsystem invariants
   let invariantsBlock = "";
@@ -785,16 +835,18 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     // non-fatal
   }
 
-  // Dry-run mode: write prompt + schema locally and return without compiling or calling any model!
+  // Dry-run mode: write prompt, patches, and schema locally and return without compiling or calling any model!
   if (opts.dryRun) {
     const dryDir = opts.outDir || mkdtempSync(join(tmpdir(), "pgroast-dry-"));
     mkdirSync(dryDir, { recursive: true });
+    const drySavedPatches = savePatchFiles(dryDir);
     const systemPromptDry = readFileSync(join(REPO_ROOT, "prompts", "agentic-review.md"), "utf8").trim();
     const dryPrompt = buildAgentPrompt({
       systemPrompt: systemPromptDry,
       proposal: opts.proposal,
       revLabel,
       session: null,
+      savedPatchPaths: drySavedPatches,
       precedentsBlock,
       invariantsBlock,
       priorFindings: (opts.priorReport?.findings ?? []).filter((f) => f.state === "open"),
@@ -872,6 +924,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
   writeFileSync(reproLibPath, REPRO_LIB_SH, "utf8");
   chmodSync(reproLibPath, 0o755);
 
+  const savedPatchPaths = savePatchFiles(rootScratch);
   const systemPrompt = readFileSync(join(REPO_ROOT, "prompts", "agentic-review.md"), "utf8").trim();
 
   try {
@@ -885,6 +938,22 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
 
     const priorOpen = (opts.priorReport?.findings ?? []).filter((f) => f.state === "open");
     const timeoutMs = opts.timeoutMs ?? 900_000;
+
+    // Fingerprint patched & master postgres binaries BEFORE launching agents so prompt-only rules
+    // cannot be silently subverted by an agent rebuilding or modifying install dirs.
+    const binFingerprint = (instDir: string | null | undefined): string | null => {
+      if (!instDir) return null;
+      const p = join(instDir, "bin", "postgres");
+      if (!existsSync(p)) return null;
+      try {
+        const st = statSync(p);
+        return `${st.size}:${Math.trunc(st.mtimeMs)}`;
+      } catch {
+        return null;
+      }
+    };
+    const patchedFpBefore = binFingerprint(session?.patchedInstDir);
+    const masterFpBefore = binFingerprint(session?.masterInstDir);
 
     // 4. Launch all requested coding agents in parallel!
     log(`agentic: launching ${opts.agents.length} agent(s) in parallel (${opts.agents.join(", ")}) on ${revLabel}...`);
@@ -900,6 +969,7 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
           proposal: opts.proposal,
           revLabel,
           session,
+          savedPatchPaths,
           precedentsBlock,
           invariantsBlock,
           priorFindings: priorOpen,
@@ -956,16 +1026,56 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
     const checkedItems = new Set<string>();
     const notCheckedItems = new Set<string>();
 
+    const patchedTampered =
+      Boolean(patchedFpBefore) && binFingerprint(session?.patchedInstDir) !== patchedFpBefore;
+    const masterTampered =
+      Boolean(masterFpBefore) && binFingerprint(session?.masterInstDir) !== masterFpBefore;
+    if (patchedTampered) {
+      notCheckedItems.add(
+        "Patched postgres binary changed during agent execution; independent reproducer verification skipped for integrity.",
+      );
+      if (session) session.patchedReady = false;
+    }
+    if (masterTampered) {
+      notCheckedItems.add(
+        "Master baseline postgres binary changed during agent execution; master comparison skipped for integrity.",
+      );
+      if (session) session.masterInstDir = null;
+    }
+
     if (session) {
-      if (session.gitApply === "clean") checkedItems.add(`git apply clean (${session.patchFiles.length} patch file(s)) on ${session.baseRef} ${session.baseSha}`);
-      if (session.mesonCompile === "pass") checkedItems.add(`meson compile (-Dcassert=true) in ${Math.round(session.compileDurationMs / 1000)}s`);
+      if (session.gitApply === "clean") {
+        checkedItems.add(`git apply clean (${session.patchFiles.length} patch file(s)) on ${session.baseRef} ${session.baseSha}`);
+      } else {
+        notCheckedItems.add(
+          `git apply ${session.gitApply}: ${(session.applyDetail || "patch did not apply cleanly").split("\n")[0]}`,
+        );
+      }
+      if (session.mesonCompile === "pass") {
+        checkedItems.add(`meson compile (-Dcassert=true) in ${Math.round(session.compileDurationMs / 1000)}s`);
+      } else {
+        notCheckedItems.add(
+          `meson compile ${session.mesonCompile}: ${(session.compileDetail || "build did not run").split("\n")[0]}`,
+        );
+      }
       if (session.testsRun > 0) {
         checkedItems.add(
           `meson test (${session.testSuites.join(", ")}): ${session.testsPassed}/${session.testsRun} passed` +
             (session.testsSkipped ? `, ${session.testsSkipped} skipped` : ""),
         );
+      } else if (session.testsStatus === "skipped") {
+        notCheckedItems.add("Targeted Meson test suites were not run.");
+      }
+      if (!session.patchedReady) {
+        notCheckedItems.add("Live patched PostgreSQL execution and reproducer verification did not run.");
       }
       for (const note of session.coverageNotes) notCheckedItems.add(note);
+    } else {
+      notCheckedItems.add(
+        opts.skipBuild
+          ? "Local PostgreSQL build, tests, and live reproducers skipped (--skip-verify)."
+          : "No local PostgreSQL git clone/build pool available; build, tests, and live reproducers did not run.",
+      );
     }
 
     for (const { display, res } of responses) {
@@ -997,7 +1107,9 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
           if (pStatus === "BUG" || pStatus === "CRASH") {
             evidence = "reproduced";
             if (mStatus === "OK") origin = "introduced";
-            else if (mStatus === "BUG" || mStatus === "CRASH") origin = "pre-existing";
+            else if (mStatus === pStatus) origin = "pre-existing";
+            // Note: if patched=BUG and master=CRASH, master crashed earlier before reaching the same path,
+            // so preserve the agent's origin assessment rather than claiming master proved the identical bug.
             checkedItems.add(
               `Reproducer verified "${f.title.slice(0, 70)}": patched=${pStatus}${mStatus ? `, master=${mStatus}` : ""}`,
             );
@@ -1013,10 +1125,10 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
               `Verified patch fixes "${f.title.slice(0, 70)}": patched=OK, master=${mStatus}`,
             );
             continue;
-          } else if (pStatus === "OK" && mStatus === "OK") {
-            // Script explicitly disproved the claimed defect on both builds — do not ship as open BUG!
+          } else if (pStatus === "OK" && (!mStatus || mStatus === "OK")) {
+            // Script explicitly disproved the claimed defect on the patched build — do not ship as open BUG!
             checkedItems.add(
-              `Disproved candidate "${f.title.slice(0, 70)}": reproducer returned OK on both patched and master`,
+              `Disproved candidate "${f.title.slice(0, 70)}": reproducer returned OK on patched${mStatus ? " and master" : " build"}`,
             );
             continue;
           } else {
@@ -1090,7 +1202,19 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
               repro_result: recheck,
             });
             checkedItems.add(`Carried reproducer ${prev.id} still FAILS on ${revLabel} (patched=${recheck.patched.status})`);
+          } else {
+            // Recheck skipped/errored/timed out — NEVER silently erase a prior open finding!
+            findings.push({ ...prev, state: "open" });
+            notCheckedItems.add(
+              `Prior finding ${prev.id} could not be re-verified on ${revLabel} (repro returned ${recheck.patched.status}); kept open.`,
+            );
           }
+        } else {
+          // Static finding or build unavailable — preserve open status honestly instead of dropping it
+          findings.push({ ...prev, state: "open" });
+          notCheckedItems.add(
+            `Prior open finding ${prev.id} (${prev.first_seen_rev}) was not re-verified automatically on ${revLabel}; kept open.`,
+          );
         }
       }
       findings = sortFindings(findings);
@@ -1102,11 +1226,20 @@ export async function runAgenticReview(opts: AgenticReviewOptions): Promise<Revi
       else f.repro_filename = undefined;
     }
 
-    // 8. Combine 3-axis verdicts & map legacy verdict
+    // 8. Combine 3-axis verdicts & reconcile against independently verified open findings
     const combined = combineThreeAxisVerdicts(responses.map((r) => r.res));
     const openReproImportant = findings.filter(
       (f) => f.state === "open" && (f.severity === "BUG" || f.severity === "RISKY") && f.evidence === "reproduced",
     );
+    const openIntroducedBugs = findings.filter(
+      (f) => f.state === "open" && f.severity === "BUG" && f.origin === "introduced",
+    );
+    if (openIntroducedBugs.length > 0 && combined.design.status === "SOUND") {
+      combined.design = {
+        status: "OPEN_QUESTIONS",
+        reason: `Overall approach is sound, but ${openIntroducedBugs.length} introduced bug(s) (${openIntroducedBugs.map((f) => f.id).join(", ")}) must be fixed before commit.`,
+      };
+    }
     if (openReproImportant.length > 0 && combined.readiness.status === "READY") {
       combined.readiness = {
         status: "NEEDS_WORK",

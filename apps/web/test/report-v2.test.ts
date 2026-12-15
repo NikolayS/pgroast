@@ -154,4 +154,29 @@ test("patch list prefers highest revision and keeps pills concise", () => {
   expect(entries[0]?.review?.revision).toBe("v4");
   expect(entries[0]?.review?.findingCounts?.bug).toBe(0);
   expect(entries[0]?.review?.findingCounts?.risky).toBe(1);
+
+  // Higher reviewed revision v2 MUST win even if older v1 matches entry.verdict
+  const entries2 = attachReviews(
+    [{ cf_id: 7901, title: "CYCLE marks", status: "Needs review", authors: "Nik", verdict: "NEEDS-DESIGN-DISCUSSION" }],
+    [
+      {
+        cf_id: 7901,
+        verdict: "NEEDS-DESIGN-DISCUSSION",
+        roast_level: "dark",
+        summary_preview: "Old v1 review.",
+        revision_label: "v1",
+        created_at: "2026-12-01T10:00:00Z",
+      },
+      {
+        cf_id: 7901,
+        verdict: "NEEDS-COMMITTER-EYES",
+        roast_level: "dark",
+        summary_preview: "New v2 review.",
+        revision_label: "v2",
+        created_at: "2026-12-02T10:00:00Z",
+      },
+    ],
+  );
+  expect(entries2[0]?.review?.revision).toBe("v2");
+  expect(entries2[0]?.review?.finding).toContain("New v2 review.");
 });
